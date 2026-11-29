@@ -54,7 +54,7 @@ for them, so that README line looks stale; how complete the addons are was not c
 | Reflection | `mid-reflect` plus the bridge in `mid-ecs` [src] | `bevy_reflect`, `ReflectComponent` [src] | The meta addon with a JSON serializer [doc] |
 | Remote access | None yet | `bevy_remote`: JSON-RPC 2.0 over HTTP, 20 methods [src] | A REST API, the explorer, statistics, alerts, shell sessions [doc] |
 | Platforms | Pure Rust; `cargo check` for `wasm32` passes (run 2026-11-22) | Pure Rust, including `wasm32` and Android | C core built by `cc`; `wasm32-unknown-unknown` "in progress" in the binding README [doc] |
-| Rust floor | Does not build on 1.75 today (checked 2026-11-22: `mid-collections` and `rayon`) | `rust-version` 1.95 [src] | `rust-version` 1.97, edition 2024 [src] |
+| Rust floor | Does not build on 1.75 today (checked 2026-11-22: `mid-collections` and `rayon`) | `rust-version` 1.95 [src] | `rust-version` 1.88 in the published 0.2.2, edition 2024 [crates.io, checked 2026-11-29]; an earlier reading of the repository gave 1.97 |
 
 ## Findings by area
 
@@ -343,28 +343,31 @@ Suggested order, from the editor's needs: 2 and 1 first (small, and they feed th
 6. The ranking changes if the maintainer prefers to finish ECS parity before tooling; items 5, 8 and
 10 are the parity ones.
 
-## A three-way benchmark, designed and not built
+## The three-way benchmark, built
 
-The performance comparison the maintainer asked about needs flecs in the same harness as the
-existing `benches/ecs-vs-bevy-ecs`.
+The performance comparison the maintainer asked about now has flecs in the same harness as the
+existing `benches/ecs-vs-bevy-ecs`. It was built on 2026-11-29 and has not run in CI yet. The full
+description is in `docs/ecs-vs-bevy-ecs.md`; this section records how it differs from the design
+that stood here before.
 
-- **Where.** A new crate beside it, outside the workspace's normal build, on the same CI pattern as
-  the Bevy comparison (rustc 1.99 on CI satisfies both `bevy_ecs` 1.95 and `flecs_ecs` 1.97; the
-  workspace floor is not involved). It runs on `ubuntu-latest`, macOS and the ARM Linux runner, as
-  build 30 did, and writes the CPU into the summary header.
-- **Workloads**, the same data and the same row counts in all three: spawn 10,000 entities with two
-  components; iterate two components and write one; add and remove a component on every entity;
-  random access `get`; a query with a filter; spawn and propagate a parent-child tree. Each engine
-  gets its own idiomatic fast path (`Iter2` or the mutable query for mid-ecs, `QueryState` for Bevy,
-  a cached query with `each` for flecs).
-- **Settings that change the answer**, to record in every result: flecs query caching on, the Rust
-  binding's `flecs_safety_locks` off for one run and on for another, flecs built by `cc` at the
-  profile the workflow states, no LTO for the engines (the `docs/mid-ecs.md` finding that LTO changes
-  the iteration results), single thread, criterion or the existing harness for both.
-- **Controls**: a raw-slice loop as the floor, as `ecs-vs-bevy-ecs` already has, so a ratio can be
-  read against the hardware.
-- **Reading the result**: a ratio inside one run is meaningful; across runs only on the same CPU
-  line, as the recorded builds 25 and 29 showed.
+- **Where.** Not a new crate. It is a second bench binary, `vs_flecs`, in the existing crate, behind
+  a `flecs` cargo feature, so the `vs_bevy_ecs` binary stays unchanged and a flecs build problem
+  cannot break the Bevy leg. It runs on the same workflow, which gained an `include_flecs` input and
+  a flecs step. The toolchain floors are rustc 1.95 for `bevy_ecs` and 1.88 for `flecs_ecs` 0.2.2
+  (the earlier text said 1.97 for flecs), so stable CI clears both.
+- **Workloads.** All fourteen groups of `vs_bevy_ecs.rs` that have an engine in them got a flecs
+  variant, with the same names, data and row counts. The spawn-and-propagate tree from the design
+  was not built, because the existing harness has no such group.
+- **Settings.** Queries are cached. The binding's `flecs_safety_locks` is on and cannot be turned
+  off: with it off, `try_get` crashed in `flecs_ecs` 0.2.2, so the planned on and off pair is not
+  possible. The C library is built in release mode. The flecs world is created outside every timed
+  region, with two exceptions that report it.
+- **Extra variants** where flecs has a second route: `flecs_ecs_batched` (changes wrapped in
+  `World::defer`), `flecs_ecs_uncached` (the binding's default query) and `flecs_ecs_with_world`.
+- **Controls.** `raw_slice_ceiling` stays as the floor and has no flecs row.
+- **Reading the result.** Unchanged: a ratio inside one run is meaningful; across runs only on the
+  same CPU line, as the recorded builds 25 and 29 showed. The flecs rows come from a separate
+  binary run after the Bevy one on the same runner.
 
 ## Questions for the maintainer
 
@@ -377,7 +380,7 @@ existing `benches/ecs-vs-bevy-ecs`.
 4. Entity numbers on the wire: plain numbers, or strings, given the 2^53 limit in JavaScript?
 5. Is gap 10 (queries across both storages) worth doing before the editor needs a general query, or
    should a query be allowed to see only the Archetype Core at first?
-6. Build the three-way harness now, or after the next ECS feature work?
+6. Build the three-way harness now, or after the next ECS feature work? Answered 2026-11-29: built, see the section above; its first CI run and three open choices are listed in `docs/ecs-vs-bevy-ecs.md`, "Open items".
 
 
 ## Addendum: blaze-ecs (2026-11-25)

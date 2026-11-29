@@ -763,7 +763,7 @@ not on this path.
 5. **Decide the project path** (`docs/mid-engine-app.md`, "Project storage") and a rotation plan.
 6. **C1, `mid-nodes` phase 1,** when convenient.
 7. **Research.** The ECS comparison is written (`docs/research-ecs-comparison.md`: mid-ecs, bevy_ecs
-   and flecs, thirteen gaps ranked, a three-way benchmark designed and not built). The UI comparison
+   and flecs, thirteen gaps ranked, a three-way benchmark built in `benches/ecs-vs-bevy-ecs`, first CI run pending). The UI comparison
    is written too (`docs/research-ui-comparison.md`: Slint, Iced, Dioxus Native, egui, msx and the
    canvas app, thirteen gaps ranked, a phone probe designed and not built, nine questions). The text
    comparison follows (`docs/research-ui-text.md`: Parley, HarfRust, Skrifa, cosmic-text, swash,
