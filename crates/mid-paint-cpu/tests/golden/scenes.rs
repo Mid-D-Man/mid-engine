@@ -1,0 +1,196 @@
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/mid-paint-cpu.md, section "render.rs"
+// ============================================================================
+//! The editor scenes the golden images are made from, one source for the native
+//! test (`tests/golden.rs`), the timing example and the wasm module of
+//! `tools/wasm-hash`.
+//!
+//! Each scene is the real editor at 411 by 891 pixels (its default screen), with
+//! a fixed-width text measure, driven by the same taps and frames a host sends.
+//! Text items are not drawn by this backend, so the images hold no text; they
+//! hold every rectangle, clip and line of the editor.
+
+#![allow(dead_code)]
+
+use mid_editor::{Editor, FixedWidth, Phase};
+use mid_paint_cpu::{render, PaintView};
+use mid_raster::{Canvas, Surface};
+
+pub const W: u32 = 411;
+pub const H: u32 = 891;
+
+/// The pinned hashes, in the order of [`scenes`]. Set from a run on x86_64.
+pub const HASHES: [u64; 7] = [
+    0xbc3b_d90b_38d7_5c6b, // default
+    0x03d1_4587_72f3_7361, // play
+    0x37ff_be28_301e_9e00, // selected
+    0xa046_3f0d_da67_08da, // 2d
+    0x5fee_60a9_f5b9_4bfa, // 200 cubes
+    0xa921_5f95_f6dd_601e, // 1000 cubes
+    0x9673_aecc_a6e6_d86f, // 5000 cubes
+];
+
+/// Whether a scene's paint list is bit-identical on every target. The 3D scenes
+/// are not: the editor projects its cubes with `mid-math` float code (trigonometry
+/// and a perspective divide) that differs by a few units in the last place between
+/// x86_64 and wasm32, at most 1/1024 pixel in a coordinate, which moves a few
+/// hundred pixels of 366,201 by one or two levels (measured, `docs/mid-paint-cpu.md`).
+/// The backend itself is exact for a given list.
+pub const EXACT: [bool; 7] = [false, false, false, true, false, false, false];
+
+/// A coarse description of an image: the number of bright pixels (any channel
+/// above 150, which is where the wire lines and highlights are) and the sum of each
+/// color channel over all pixels.
+pub type Signature = [u64; 4];
+
+/// The pinned signatures, in the order of [`scenes`]. Set from a run on x86_64.
+pub const SIGNATURES: [Signature; 7] = [
+    [12006, 11183195, 11616395, 13916629], // default
+    [11841, 11146104, 11582540, 13883541], // play
+    [12302, 12316336, 12713521, 15188165], // selected
+    [11738, 11749575, 12141688, 14489653], // 2d
+    [26133, 13337125, 13716471, 16364926], // 200 cubes
+    [35746, 14869832, 15231472, 18015050], // 1000 cubes
+    [47360, 16434988, 16693767, 19556096], // 5000 cubes
+];
+
+/// How far each component of a signature may be from its pinned value, in parts
+/// per million, where the exact hash is not required. The color sums differ by
+/// about 5 parts per million between x86_64 and wasm32 (measured), so 100 leaves
+/// room and still notices a missing cube; the bright-pixel count may move by half
+/// a percent, since a few pixels cross the threshold.
+pub const TOLERANCE_PPM: [u64; 4] = [5000, 100, 100, 100];
+
+pub fn signature(bytes: &[u8]) -> Signature {
+    let mut sig = [0u64; 4];
+    for p in bytes.chunks_exact(4) {
+        if p[0].max(p[1]).max(p[2]) > 150 {
+            sig[0] += 1;
+        }
+        sig[1] += p[0] as u64;
+        sig[2] += p[1] as u64;
+        sig[3] += p[2] as u64;
+    }
+    sig
+}
+
+pub fn close(got: &Signature, want: &Signature) -> bool {
+    (0..4).all(|k| got[k].abs_diff(want[k]) * 1_000_000 <= want[k].max(1) * TOLERANCE_PPM[k])
+}
+
+pub fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h = 0xCBF2_9CE4_8422_2325u64;
+    for &b in bytes {
+        h = (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+    }
+    h
+}
+
+pub fn editor() -> Editor {
+    let mut e = Editor::new(W as f32, H as f32, Box::new(FixedWidth(0.5)));
+    e.frame(0.016);
+    e
+}
+
+pub fn tap(e: &mut Editor, x: f32, y: f32) {
+    e.pointer(Phase::Down, 0, x, y);
+    e.frame(0.016);
+    e.pointer(Phase::Up, 0, x, y);
+    e.frame(0.016);
+}
+
+fn console_cubes(n_label_x: f32) -> Editor {
+    let mut e = editor();
+    tap(&mut e, 345.0, 552.0); // the Console tab
+    tap(&mut e, n_label_x + 8.0, 722.0); // a count button
+    e.frame(0.016);
+    e
+}
+
+pub fn default_scene() -> Editor {
+    editor()
+}
+
+pub fn play_mode() -> Editor {
+    let mut e = editor();
+    tap(&mut e, 90.0, 28.0); // Play
+    for _ in 0..30 {
+        e.frame(0.016);
+    }
+    e
+}
+
+pub fn selected_cube() -> Editor {
+    let mut e = editor();
+    tap(&mut e, 60.0, 687.0); // the row "Cube.001"
+    tap(&mut e, 140.0, 552.0); // the Inspector tab
+    e
+}
+
+pub fn view_2d() -> Editor {
+    let mut e = editor();
+    tap(&mut e, 240.0, 28.0); // 2D
+    e
+}
+
+pub fn cubes_200() -> Editor {
+    console_cubes(172.0)
+}
+
+pub fn cubes_1000() -> Editor {
+    console_cubes(254.0)
+}
+
+pub fn cubes_5000() -> Editor {
+    console_cubes(338.0)
+}
+
+/// A function that builds one scene's editor.
+pub type SceneBuilder = fn() -> Editor;
+
+/// Every scene, by name.
+pub fn scenes() -> Vec<(&'static str, SceneBuilder)> {
+    vec![
+        ("default", default_scene as fn() -> Editor),
+        ("play", play_mode),
+        ("selected", selected_cube),
+        ("2d", view_2d),
+        ("200 cubes", cubes_200),
+        ("1000 cubes", cubes_1000),
+        ("5000 cubes", cubes_5000),
+    ]
+}
+
+/// Renders an editor's paint list into a fresh surface cleared to black.
+pub fn draw(e: &Editor) -> (Surface, mid_paint_cpu::Report) {
+    let mut s = Surface::new(W, H);
+    s.as_mut().clear(mid_math::Color32::new(0, 0, 0, 255));
+    let p = e.paint();
+    let report = render(&mut Canvas::new(s.as_mut()), &PaintView { items: as_items(&p.items), glyphs: &[] });
+    (s, report)
+}
+
+/// The editor's own `PaintItem` as this crate's, which have the same layout
+/// (`tests/layout.rs` checks it field by field).
+pub fn as_items(items: &[mid_editor::PaintItem]) -> &[mid_paint_cpu::PaintItem] {
+    assert_eq!(std::mem::size_of::<mid_editor::PaintItem>(), std::mem::size_of::<mid_paint_cpu::PaintItem>());
+    // SAFETY-free conversion: copy instead of transmuting.
+    Box::leak(
+        items
+            .iter()
+            .map(|i| mid_paint_cpu::PaintItem {
+                kind: i.kind,
+                color: i.color,
+                a: i.a,
+                b: i.b,
+                c: i.c,
+                d: i.d,
+                extra: i.extra,
+                text_start: i.text_start,
+                text_len: i.text_len,
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice(),
+    )
+}

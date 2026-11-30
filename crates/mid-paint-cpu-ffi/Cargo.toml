@@ -1,0 +1,17 @@
+[package]
+name        = "mid-paint-cpu-ffi"
+version     = "0.1.0"
+edition     = "2021"
+description = "C ABI over mid-paint-cpu, for a native or wasm host. Kept out of mid-paint-cpu so the core stays free of unsafe."
+
+# No [lints] table on purpose: this crate is the unsafe boundary, as in
+# mid-editor-ffi and the other FFI crates in the workspace.
+
+[lib]
+name = "mid_paint_cpu_ffi"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[dependencies]
+mid-math      = { path = "../mid-math" }
+mid-paint-cpu = { path = "../mid-paint-cpu" }
+mid-raster    = { path = "../mid-raster" }

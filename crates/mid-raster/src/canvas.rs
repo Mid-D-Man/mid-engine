@@ -9,7 +9,7 @@ use mid_math::Color32;
 
 use crate::clip::{ClipStack, IRect};
 use crate::cover::{self, FillRule, Mask};
-use crate::fixed::from_f32;
+use crate::fixed::{floor_div, from_f32, ONE};
 use crate::path::Path;
 use crate::pixel::{over, BlendSpace, SurfaceMut};
 use crate::shapes::{self, rect_bounds, rect_coverage};
@@ -129,11 +129,45 @@ impl<'a> Canvas<'a> {
         if region.is_empty() {
             return;
         }
+        // The pixels whose whole width the rectangle covers all have the same
+        // coverage on one row, so a row is two short edges and one span. The
+        // result is the same as asking `rect_coverage` for every pixel.
+        let full_from = floor_div(x0 + ONE - 1, ONE) as i32;
+        let full_to = floor_div(x1, ONE) as i32;
+        let (lo, hi) = (full_from.max(region.x0), full_to.min(region.x1));
         for py in region.y0..region.y1 {
-            for px in region.x0..region.x1 {
-                let c = rect_coverage(x0, y0, x1, y1, px, py);
-                self.blend_at(px, py, color, c);
+            if lo < hi {
+                for px in region.x0..lo {
+                    self.blend_at(px, py, color, rect_coverage(x0, y0, x1, y1, px, py));
+                }
+                self.fill_span(lo, hi, py, color, rect_coverage(x0, y0, x1, y1, lo, py));
+                for px in hi..region.x1 {
+                    self.blend_at(px, py, color, rect_coverage(x0, y0, x1, y1, px, py));
+                }
+            } else {
+                for px in region.x0..region.x1 {
+                    self.blend_at(px, py, color, rect_coverage(x0, y0, x1, y1, px, py));
+                }
             }
+        }
+    }
+
+    // Blends one color of one coverage over the pixels `x0..x1` of row `y`.
+    fn fill_span(&mut self, x0: i32, x1: i32, y: i32, color: Color32, coverage: u8) {
+        if coverage == 0 {
+            return;
+        }
+        let src = color.scale_alpha_rounded(coverage);
+        if src.a == 0 {
+            return;
+        }
+        if src.a == 255 {
+            self.surface.fill_span(y as u32, x0 as u32, x1 as u32, src);
+            return;
+        }
+        for x in x0..x1 {
+            let dst = self.surface.pixel(x as u32, y as u32);
+            self.surface.set(x as u32, y as u32, over(dst, src, self.space));
         }
     }
 

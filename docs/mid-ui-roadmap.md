@@ -162,6 +162,13 @@ like `mid-editor-ffi` and a wasm export writing into `ImageData`. *Done when* th
 render to golden images in CI and in the wasm test, and the 1,000 and 5,000 cube scenes are timed against the
 raylib host on the phone through the Console (the probe of `docs/research-ui-raster.md`).
 
+*Status:* first slice built on 2026-11-28 as `mid-paint-cpu` and `mid-paint-cpu-ffi` (`docs/mid-paint-cpu.md`).
+The golden hashes hold natively; under wasm the 2D scene is byte-identical and the 3D scenes are within a stated
+tolerance, because the editor's 3D projection is not bit-identical across targets (measured, in the crate doc),
+which the done-when text did not foresee. The 1,000 and 5,000 cube scenes were timed on a sandbox core, not on
+the phone, so that part of the done-when is open. Text is missing until A4. The `ImageData` step was checked up
+to the typed array in node, not in a browser.
+
 ### A4. Text, tier T1 (roadmap U1, built properly)
 
 Needs A2 and the text types from B1. A font reader for `cmap`, `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`

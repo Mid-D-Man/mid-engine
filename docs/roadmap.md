@@ -38,7 +38,7 @@ deliveries). Anything below marked "sandbox only" has not run on real CI; that i
 | `tools/mid-cli` | Built (`docs/mid-cli.md`): the `mid` binary with `doctor`, `check`, `test`, `docs lint`, `apply` and `deliver`; its own workspace; 92 tests; sandbox only. The world commands wait for the ECS bridge and the remote protocol |
 | `mid-editor`, `mid-editor-ffi`, `apps/editor-android` | Built (`docs/mid-editor.md`, `docs/mid-editor-ffi.md`): the editor core (panels on `mid-ui`, a CPU-projected 3D and 2D viewport, touch gestures, edit and play modes, a demo scene held as a real `mid-ecs` world), its C API, and a raylib 6.0 host with the Android build script and workflow. 127 core tests plus the C API's, 30 script checks and an eight-screenshot desktop session; the first version ran on the phone, the world-backed one is sandbox only. Not built: scene files, editing and undo, gizmos |
 | `examples/`, `tools/` | `headless-server`, `custom-transport-demo`; `tools/mdix-compiler` |
-| `mid-nodes`, `mid-camera` | Not started. No crates, no design docs until this one (`docs/mid-nodes.md`) |
+| `mid-nodes`, `mid-camera` | Not started. No crates, no design docs until this one (`docs/mid-nodes.md`); `mid-camera` has a goal doc, `docs/goal-mid-camera.md` (Decision 20) |
 
 **Does not exist at all yet:** scene files (reflection is bridged to the ECS, `docs/mid-ecs-reflect.md`,
 but nothing saves or loads a world), assets, input, windowing, text and fonts, images, rendering, audio, scenes and
@@ -101,7 +101,7 @@ before what" from Bevy's own structure.
 | 5 | `window`, `diagnostic`, `clipboard`, `gilrs`, settings | **Windowing is missing**; `mid-trace` partly covers diagnostics |
 | 6 | `asset` | **Missing** |
 | 7 | `scene`, `animation`, `image`, `mesh`, `audio`, `shader` | `mid-anim` samples only; **scene (`mid-nodes`) missing**; the rest missing |
-| 8 | `camera`, `text`, `material` | camera math in `mid-math`, `mid-camera` not started; **text missing** |
+| 8 | `camera`, `text`, `material` | camera math in `mid-math`, `mid-camera` not started (goal doc `docs/goal-mid-camera.md`); **text missing** |
 | 9 | `picking`, `input_focus`, `ui`, `sprite`, `gizmos`, `world_serialization` | `mid-ui` core (its own design) with hit testing; **focus missing**; serialization missing |
 | 10 | `render`, `winit`, `gltf` | **Missing** |
 | 11 to 12 | `ui_widgets`, `dev_tools`, `pbr`, `core_pipeline` and others | Missing |
@@ -676,6 +676,21 @@ is built for the goal yet.
 
 ---
 
+### Decision 20 (decided on 2026-11-28): `mid-camera` goes on the list
+
+**Context:** `mid-camera` was listed as not started and never built. The maintainer asked for it as a separate
+package, the way Cinemachine is a layer above Unity's camera: it uses the camera math `mid-math` already has and
+adds its own convenience layer. `docs/goal-mid-camera.md` sets what exists (view and projection matrices,
+frustum culling, picking rays, cascaded shadow splits, no camera object) against what such a layer is.
+
+**Decided:** `mid-camera` is a goal, a separate crate on top of `mid-math`. Camera math stays in `mid-math`
+(Decision 4 is not undone).
+
+**Open:** the four questions at the end of `docs/goal-mid-camera.md` (core without the ECS, which pieces come
+first, shake in the first version, where it falls in the build order). Nothing is built.
+
+---
+
 ## The road to the engine app
 
 ### What "the engine app" is
@@ -763,7 +778,7 @@ not on this path.
 5. **Decide the project path** (`docs/mid-engine-app.md`, "Project storage") and a rotation plan.
 6. **C1, `mid-nodes` phase 1,** when convenient.
 7. **Research.** The ECS comparison is written (`docs/research-ecs-comparison.md`: mid-ecs, bevy_ecs
-   and flecs, thirteen gaps ranked, a three-way benchmark built in `benches/ecs-vs-bevy-ecs` (with parent-child groups), first CI run pending). The UI comparison
+   and flecs, thirteen gaps ranked, a three-way benchmark built in `benches/ecs-vs-bevy-ecs`, first CI run pending). The UI comparison
    is written too (`docs/research-ui-comparison.md`: Slint, Iced, Dioxus Native, egui, msx and the
    canvas app, thirteen gaps ranked, a phone probe designed and not built, nine questions). The text
    comparison follows (`docs/research-ui-text.md`: Parley, HarfRust, Skrifa, cosmic-text, swash,
@@ -838,6 +853,7 @@ above) is the reason reflection and input move up.
 - Real CI has not run `mid-ui` (per its doc), or `mid-reflect` and `mid-cli` (their workflows,
   `mid-reflect-test.yml` and `mid-cli-test.yml`, are new).
 - The docs site also has no pages for `mid-reflect`, `mid-cli` or the engine app docs.
+- `mid-camera` is not built (Decision 20); the raylib shaped entry (Decision 19) has nothing built either.
 
 ## Explicitly out of scope for this pass
 

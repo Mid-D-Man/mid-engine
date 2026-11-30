@@ -1,0 +1,21 @@
+[package]
+name        = "mid-paint-cpu"
+version     = "0.1.0"
+edition     = "2021"
+description = "CPU backend for Mid Engine's paint list: draws rectangles, lines and clips into an RGBA8 framebuffer with mid-raster. Safe code only; the C ABI is in mid-paint-cpu-ffi."
+
+[lib]
+name = "mid_paint_cpu"
+crate-type = ["lib"]
+
+[dependencies]
+mid-math   = { path = "../mid-math" }
+mid-raster = { path = "../mid-raster" }
+
+# The editor builds the real scenes the golden images are rendered from, and its
+# own PaintItem is compared with this crate's, field by field. Test-only.
+[dev-dependencies]
+mid-editor = { path = "../mid-editor" }
+
+[lints]
+workspace = true

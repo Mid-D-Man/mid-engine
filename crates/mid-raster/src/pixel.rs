@@ -99,12 +99,23 @@ impl<'a> SurfaceMut<'a> {
         self.data[i + 3] = c.a;
     }
 
+    /// Writes `c` to the pixels `x0..x1` of row `y`, with no blending. The span
+    /// must lie inside the surface.
+    pub fn fill_span(&mut self, y: u32, x0: u32, x1: u32, c: Color32) {
+        if x1 <= x0 {
+            return;
+        }
+        let start = self.index(x0, y);
+        let end = start + (x1 - x0) as usize * 4;
+        for px in self.data[start..end].chunks_exact_mut(4) {
+            px.copy_from_slice(&[c.r, c.g, c.b, c.a]);
+        }
+    }
+
     /// Sets every pixel to `c`.
     pub fn clear(&mut self, c: Color32) {
         for y in 0..self.height {
-            for x in 0..self.width {
-                self.set(x, y, c);
-            }
+            self.fill_span(y, 0, self.width, c);
         }
     }
 }

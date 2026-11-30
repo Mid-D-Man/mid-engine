@@ -76,7 +76,8 @@ bottom entry).
 ### `pixel.rs`
 
 **What it does:** `SurfaceMut` (a borrowed buffer with an explicit stride, validated at construction), `Surface`
-(an owned, tightly packed buffer), `BlendSpace` and `over(dst, src, space)`.
+(an owned, tightly packed buffer), `BlendSpace` and `over(dst, src, space)`. `SurfaceMut::fill_span` writes one
+color over part of a row with no blending, and `clear` uses it.
 
 **Decisions:**
 - The stride is never assumed to be `width * 4`. `SurfaceMut::new` returns `None` when the stride is below a
@@ -190,8 +191,12 @@ what had to be ignored or repaired (pops with nothing open, clips closed at the 
 as `docs/mid-ui-contracts.md` section 2.5 asks.
 
 **Decisions:**
-- A rectangle takes the closed-form path and writes each pixel by its own coverage; every other shape builds a
-  mask for the part of its bounds that lies inside the clip and blends it.
+- A rectangle takes the closed-form path. Since the A3 work a row of it is two short edges and one span: the
+  pixels whose whole width the rectangle covers have the same coverage, so the span is written in one go
+  (`SurfaceMut::fill_span`) when the color is opaque and blended with one precomputed source when it is not.
+  The output is identical to asking `rect_coverage` for every pixel, which the 69 tests and the golden hashes
+  confirm, and a full-screen clear or fill is about twice as fast. Every other shape builds a mask for the part of
+  its bounds that lies inside the clip and blends it.
 - Random garbage (3,000 shapes and clips built from random `f32` bit patterns, including NaN, infinities and
   huge values) neither panics nor hangs; that is tested.
 
@@ -203,7 +208,11 @@ hashes it computes with the pinned ones.
 
 ## Not built yet
 
-See the list in the overview. Also open: the tolerance against `tiny-skia` is a measurement on a fixed set, not a
+See the list in the overview. The cost of the dense accumulator shows in `docs/mid-paint-cpu.md`: the editor's 3D
+scenes, which are mostly long thin lines, take 5 to 10 ms per frame on one core here while the same screen drawn
+as rectangles takes under half a millisecond, and a line pays for the whole of its bounding box (*reasoned*,
+not profiled). A sparse form, keeping only the cells a shape touches and blending spans between them, is the
+next speed-up. Also open: the tolerance against `tiny-skia` is a measurement on a fixed set, not a
 bound; performance has not been measured at all; and the `PaintItem` list is not consumed yet (A3).
 
 ## Verification status
