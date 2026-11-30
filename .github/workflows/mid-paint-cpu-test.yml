@@ -1,0 +1,128 @@
+# .github/workflows/mid-paint-cpu-test.yml
+#
+# workflow_dispatch only, per docs/RUST_AND_CRATE_GUIDELINES.md section 7.
+# Cache keys are scoped to these crates and the runner OS, and ~/.cargo/bin/ is
+# not cached (same failure documented there for mid-ptr-test.yml).
+
+name: mid-paint-cpu — Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The crates depend on mid-math and, in tests, on mid-editor; both need a
+      # toolchain newer than the workspace's rustc-1.75 floor.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Toolchain check
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-paint-cpu-${{ runner.os }}-${{ hashFiles('crates/mid-paint-cpu/Cargo.toml', 'crates/mid-paint-cpu-ffi/Cargo.toml', 'crates/mid-raster/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-paint-cpu-${{ runner.os }}-
+
+      - name: Check formatting
+        run: cargo fmt -p mid-paint-cpu -p mid-paint-cpu-ffi -p mid-raster --check
+        continue-on-error: true
+
+      - name: Clippy
+        run: cargo clippy -p mid-paint-cpu -p mid-paint-cpu-ffi -p mid-raster --all-targets --no-deps -- -D warnings
+        continue-on-error: true
+
+      - name: Build
+        run: cargo build -p mid-paint-cpu -p mid-paint-cpu-ffi
+
+      - name: Run unit, integration and doc tests
+        run: |
+          set -o pipefail
+          cargo test -p mid-paint-cpu -p mid-paint-cpu-ffi -p mid-raster --color=never --no-fail-fast 2>&1 | tee mid-paint-cpu-test-raw.txt
+
+      # Prints the time of one render of each editor scene on the runner. A
+      # shared runner is noisy; this is for a rough look, not a benchmark.
+      - name: Time the editor scenes
+        run: cargo run --release -p mid-paint-cpu --example time_scenes | tee mid-paint-cpu-timing.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          read passed failed < <(awk '/^test result:/ { p += $4; f += $6 } END { print p + 0, f + 0 }' mid-paint-cpu-test-raw.txt)
+          {
+            echo "## mid-paint-cpu tests"
+            echo ""
+            echo "- Toolchain: $(rustc --version)"
+            echo "- Passed: ${passed}"
+            echo "- Failed: ${failed}"
+            echo ""
+            echo "### Render time per editor scene (ms)"
+            echo ""
+            echo '```'
+            cat mid-paint-cpu-timing.txt 2>/dev/null || echo "not run"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  wasm32-checks:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-paint-cpu-wasm-${{ runner.os }}-${{ hashFiles('crates/mid-paint-cpu/Cargo.toml', 'crates/mid-paint-cpu-ffi/Cargo.toml', 'crates/mid-paint-cpu/tools/wasm-hash/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-paint-cpu-wasm-${{ runner.os }}-
+
+      - name: Check the wasm32 build
+        run: cargo check -p mid-paint-cpu -p mid-paint-cpu-ffi --target wasm32-unknown-unknown
+
+      # The C ABI as a JavaScript host drives it: alloc, fill, render, hash.
+      - name: Build the C ABI for wasm32
+        run: cargo build --release --target wasm32-unknown-unknown -p mid-paint-cpu-ffi
+
+      - name: Run the C ABI under node
+        run: node crates/mid-paint-cpu-ffi/tools/check.mjs target/wasm32-unknown-unknown/release/mid_paint_cpu_ffi.wasm
+
+      # The editor scenes drawn inside a wasm32 module, compared with the pinned
+      # hashes (exact for the 2D scene, close for the 3D ones, see the crate doc).
+      - name: Build the editor scene module
+        run: >
+          cargo build --release --target wasm32-unknown-unknown
+          --manifest-path crates/mid-paint-cpu/tools/wasm-hash/Cargo.toml
+
+      - name: Compare the editor scenes under node
+        run: >
+          node crates/mid-paint-cpu/tools/wasm-hash/check.mjs
+          crates/mid-paint-cpu/tools/wasm-hash/target/wasm32-unknown-unknown/release/mid_paint_cpu_wasm_hash.wasm
