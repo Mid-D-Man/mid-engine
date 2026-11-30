@@ -38,11 +38,13 @@
 use std::any::TypeId;
 use std::fmt;
 
-use mid_collections::{FfiSpan, GenerationalIndex, GenerationalIndexAllocator, SparseSetIndex};
+use mid_collections::{FfiSpan, GenerationalIndex, SparseSetIndex};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use crate::archetype::{ArchetypeId, Archetypes, Bundle, ComponentFfiError, FfiSpanMut};
+use crate::commands::CommandQueue;
 use crate::component::{ComponentId, SparseShell};
+use crate::entity_alloc::{Entities, RemoteAllocator, ReservedEntity};
 use crate::hash::TypeIdMap;
 use crate::hooks::{
     ComponentHooks, DeferredWorld, HookContext, HookKind, HookRegistry, MAX_HOOK_ROUNDS,
@@ -211,7 +213,7 @@ impl StorageClaims {
 /// The ECS world. Owns entity lifecycle, the Sparse Shell, and the
 /// Archetype Core.
 pub struct World {
-    pub(crate) entities: GenerationalIndexAllocator,
+    pub(crate) entities: Entities,
     pub(crate) components: SparseShell,
     pub(crate) archetypes: Archetypes,
     pub(crate) sync: crate::sync::SyncRegistry,
@@ -236,8 +238,10 @@ pub struct World {
 impl World {
     /// Creates an empty world — no entities spawned yet.
     pub fn new() -> Self {
+        let entities = Entities::new();
         Self {
-            entities: GenerationalIndexAllocator::new(),
+            hooks: HookRegistry::new(entities.remote()),
+            entities,
             components: SparseShell::new(),
             archetypes: Archetypes::new(),
             sync: crate::sync::SyncRegistry::new(),
@@ -245,7 +249,6 @@ impl World {
             removals: RemovalLog::default(),
             messages: MessageRegistry::default(),
             observers: ObserverRegistry::default(),
-            hooks: HookRegistry::default(),
             hierarchy_enabled: false,
             storage_claims: StorageClaims::default(),
             change_tick: Tick::new(1),
@@ -256,8 +259,10 @@ impl World {
     /// Creates a world pre-sized for `capacity` entities before the next
     /// spawn past that would reallocate.
     pub fn with_capacity(capacity: usize) -> Self {
+        let entities = Entities::with_capacity(capacity);
         Self {
-            entities: GenerationalIndexAllocator::with_capacity(capacity),
+            hooks: HookRegistry::new(entities.remote()),
+            entities,
             components: SparseShell::new(),
             archetypes: Archetypes::new(),
             sync: crate::sync::SyncRegistry::new(),
@@ -265,7 +270,6 @@ impl World {
             removals: RemovalLog::default(),
             messages: MessageRegistry::default(),
             observers: ObserverRegistry::default(),
-            hooks: HookRegistry::default(),
             hierarchy_enabled: false,
             storage_claims: StorageClaims::default(),
             change_tick: Tick::new(1),
@@ -276,9 +280,50 @@ impl World {
     /// Spawns a new, live entity — into the empty archetype, with no
     /// components attached yet in either storage system.
     pub fn spawn(&mut self) -> Entity {
-        let entity = Entity(self.entities.allocate());
+        let entity = self.entities.spawn();
         self.archetypes.spawn(entity);
         entity
+    }
+
+    /// A handle that reserves entity ids for this world without holding a
+    /// reference to it. It is `Clone`, `Send` and `Sync`, so another thread
+    /// can reserve ids while the world is in use elsewhere. Each reservation
+    /// becomes an entity through [`Self::spawn_reserved`].
+    pub fn remote_allocator(&self) -> RemoteAllocator {
+        self.entities.remote()
+    }
+
+    /// Reserves an entity id. The id is not alive until it is passed to
+    /// [`Self::spawn_reserved`]; dropping the reservation hands it back.
+    pub fn reserve_entity(&self) -> ReservedEntity {
+        self.entities.reserve()
+    }
+
+    /// Spawns the entity a reservation holds, into the empty archetype with
+    /// no components, and returns it.
+    ///
+    /// # Panics
+    /// If the reservation was made for a different world.
+    pub fn spawn_reserved(&mut self, reservation: ReservedEntity) -> Entity {
+        self.check_reservation(&reservation);
+        let entity = self.entities.adopt(reservation);
+        self.archetypes.spawn(entity);
+        entity
+    }
+
+    #[inline]
+    fn check_reservation(&self, reservation: &ReservedEntity) {
+        assert!(
+            self.entities.owns(reservation),
+            "an entity reservation was made for a different World"
+        );
+    }
+
+    /// Whether `queue_source` is this world's id source: what a queued
+    /// spawn checks before it is applied.
+    #[inline]
+    pub(crate) fn is_entity_source(&self, queue_source: &RemoteAllocator) -> bool {
+        self.entities.is_source(queue_source)
     }
 
     /// Despawns `entity`, if it's still alive. Returns whether it
@@ -312,7 +357,7 @@ impl World {
             self.components.remove_entity_from_all(entity);
         }
         self.archetypes.despawn(entity);
-        let despawned = self.entities.deallocate(entity.0);
+        let despawned = self.entities.free(entity);
         if hooked {
             self.flush_hook_commands();
         }
@@ -341,7 +386,7 @@ impl World {
     /// Whether `entity` is still alive.
     #[inline]
     pub fn is_alive(&self, entity: Entity) -> bool {
-        self.entities.is_alive(entity.0)
+        self.entities.is_alive(entity)
     }
 
     /// Every live entity, once each. The order is by archetype and row, so
@@ -549,7 +594,29 @@ impl World {
     /// the two-call path costs that this avoids).
     #[allow(private_bounds)]
     pub fn spawn_bundle<B: Bundle>(&mut self, bundle: B) -> Entity {
-        let entity = Entity(self.entities.allocate());
+        let entity = self.entities.spawn();
+        self.place_spawned_bundle(entity, bundle);
+        entity
+    }
+
+    /// [`Self::spawn_bundle`] for the entity a reservation holds.
+    ///
+    /// # Panics
+    /// If the reservation was made for a different world.
+    #[allow(private_bounds)]
+    pub fn spawn_bundle_reserved<B: Bundle>(
+        &mut self,
+        reservation: ReservedEntity,
+        bundle: B,
+    ) -> Entity {
+        self.check_reservation(&reservation);
+        let entity = self.entities.adopt(reservation);
+        self.place_spawned_bundle(entity, bundle);
+        entity
+    }
+
+    #[allow(private_bounds)]
+    fn place_spawned_bundle<B: Bundle>(&mut self, entity: Entity, bundle: B) {
         self.archetypes
             .spawn_bundle(entity, bundle, self.change_tick);
         if self.hooks.is_active() {
@@ -557,7 +624,6 @@ impl World {
             self.fire_added(entity, &types);
             self.flush_hook_commands();
         }
-        entity
     }
 
     #[allow(private_bounds)]
@@ -845,13 +911,16 @@ impl World {
             rounds += 1;
             if rounds > MAX_HOOK_ROUNDS {
                 self.hooks.flushing = false;
-                self.hooks.pending = Default::default();
+                self.hooks.pending.clear();
                 panic!(
                     "commands queued by component hooks did not settle after {MAX_HOOK_ROUNDS} rounds: \
                      a hook that always queues a structural change whose own hook queues another?"
                 );
             }
-            let mut queue = std::mem::take(&mut self.hooks.pending);
+            let mut queue = std::mem::replace(
+                &mut self.hooks.pending,
+                CommandQueue::from_source(self.entities.remote()),
+            );
             queue.apply(self);
         }
         self.hooks.flushing = false;
@@ -3311,5 +3380,118 @@ mod tests {
         assert_eq!(listed, expected);
         assert!(w.entities().all(|e| w.is_alive(e)));
         assert_eq!(World::new().entities().count(), 0);
+    }
+
+    // Reserved entity ids: `reserve_entity`, `remote_allocator`,
+    // `spawn_reserved`, `spawn_bundle_reserved`. The allocator itself is
+    // tested in `entity_alloc.rs`; these check the `World` side of it.
+
+    #[test]
+    fn a_reserved_entity_is_alive_only_after_spawn_reserved() {
+        let mut w = World::new();
+        let r = w.reserve_entity();
+        let id = r.entity();
+        assert!(!w.is_alive(id));
+        assert_eq!(w.entity_count(), 0);
+        let e = w.spawn_reserved(r);
+        assert_eq!(e, id);
+        assert!(w.is_alive(e));
+        assert_eq!(w.entity_count(), 1);
+        assert_eq!(w.entities().collect::<Vec<_>>(), vec![e]);
+    }
+
+    #[test]
+    fn spawn_bundle_reserved_places_the_values_on_the_reserved_id() {
+        let mut w = World::new();
+        let r = w.reserve_entity();
+        let id = r.entity();
+        let e = w.spawn_bundle_reserved(r, (Mass(1.0), Charge(2.0)));
+        assert_eq!(e, id);
+        assert_eq!(w.get_static::<Mass>(e), Some(&Mass(1.0)));
+        assert_eq!(w.get_static::<Charge>(e), Some(&Charge(2.0)));
+    }
+
+    #[test]
+    fn spawn_and_reserve_never_issue_the_same_index() {
+        let mut w = World::new();
+        let a = w.spawn();
+        let r = w.reserve_entity();
+        let b = w.spawn();
+        let c = w.spawn_reserved(r);
+        let mut indices = [a.index(), b.index(), c.index()];
+        indices.sort_unstable();
+        assert_eq!(indices, [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_despawned_entitys_slot_is_reused_and_the_old_handle_stays_dead() {
+        let mut w = World::new();
+        let a = w.spawn();
+        assert!(w.despawn(a));
+        let b = w.spawn();
+        assert_eq!(b.index(), a.index());
+        assert_ne!(b, a);
+        assert!(!w.is_alive(a));
+        assert!(w.is_alive(b));
+        // A reserved id takes a freed slot the same way.
+        assert!(w.despawn(b));
+        let r = w.reserve_entity();
+        assert_eq!(r.entity().index(), a.index());
+        assert!(!w.is_alive(a) && !w.is_alive(b));
+        let c = w.spawn_reserved(r);
+        assert!(w.is_alive(c) && !w.is_alive(b));
+    }
+
+    #[test]
+    fn dropping_a_reservation_leaves_the_world_as_it_was() {
+        let mut w = World::new();
+        let kept = w.spawn();
+        let dropped = w.reserve_entity().entity();
+        // The id was never alive, and a later spawn must not be mistaken for it.
+        let next = w.spawn();
+        assert!(!w.is_alive(dropped));
+        assert_ne!(next, dropped);
+        assert_eq!(w.entity_count(), 2);
+        assert!(w.is_alive(kept) && w.is_alive(next));
+    }
+
+    #[test]
+    fn a_reservation_from_another_world_is_refused() {
+        let mut w = World::new();
+        let other = World::new();
+        let foreign = other.reserve_entity();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            w.spawn_reserved(foreign);
+        }));
+        assert!(result.is_err());
+        assert_eq!(w.entity_count(), 0);
+    }
+
+    #[test]
+    fn the_remote_allocator_reserves_while_the_world_is_borrowed_elsewhere() {
+        let mut w = World::new();
+        let remote = w.remote_allocator();
+        let mut reserved: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..4)
+                .map(|_| {
+                    let remote = remote.clone();
+                    scope.spawn(move || (0..50).map(|_| remote.reserve()).collect::<Vec<_>>())
+                })
+                .collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        });
+        let mut ids: Vec<u32> = reserved.iter().map(|r| r.entity().index()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 200, "every thread got distinct indices");
+        assert_eq!(w.entity_count(), 0);
+        for r in reserved.drain(..) {
+            let id = r.entity();
+            assert_eq!(w.spawn_reserved(r), id);
+        }
+        assert_eq!(w.entity_count(), 200);
     }
 }

@@ -208,6 +208,13 @@ calls `alloc()`, so `spawn_empty` returns a real `Entity` at once
 Implication: a reserved-entity allocator is a contained change in `mid-collections` and `commands.rs`
 and removes a real limitation; it also unlocks spawning from other threads.
 
+**Built 2026-11-30 (gap 5), differently from the implication above.** The allocator went into
+`mid-ecs` (`entity_alloc.rs`), not `mid-collections`, because it needs `std` and `mid-collections`
+is `no_std`. It is mutex-based and safe, not bevy's lock-free design. `Commands::spawn` now returns
+an `EntityCommands` whose `id()` is a real entity, and `CommandQueue::new` takes the world. The
+details, the breaking changes (including the C ABI) and the tests are in `docs/mid-ecs.md`, section
+"`entity_alloc.rs`".
+
 ### Names, paths, disabling and templates
 
 None of these exist in mid-ecs [gap]; each is planned elsewhere or not planned.
@@ -324,7 +331,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 | 2 | Statistics: entity, archetype and table counts, per-system time | Flecs `stats` and `tables` endpoints | The explorer's right-hand panels, the Console tab, a remote `stats` call | S |
 | 3 | A remote protocol over the reflect API (JSON-RPC 2.0, stdio first) | `bevy_remote`; flecs REST | The command line's world commands, a desktop editor attached to a game, `+watch` | M |
 | 4 | Names and paths | Flecs; Bevy has `Name` only | Addressing in the protocol, the inspector title, scenes (also `mid-nodes` N3) | M |
-| 5 | Reserved entity ids in `Commands` | Bevy; flecs | Handing a new id on within one system, spawning from other threads | M |
+| 5 | Reserved entity ids in `Commands` (**built 2026-11-30**) | Bevy; flecs | Handing a new id on within one system, spawning from other threads | M |
 | 6 | Disabling an entity | Bevy; flecs | The explorer's Disable button, Unity-style active toggles | S to M |
 | 7 | Entity remapping and cloning | Bevy `map_entities`, `clone_entities` | Scene files, restoring a despawned entity after play, undo | M |
 | 8 | A `Relationship` trait over the hooks | Bevy | Custom relations next to `ChildOf`, `linked_spawn` cleanup | M |
@@ -384,6 +391,12 @@ that stood here before.
 5. Is gap 10 (queries across both storages) worth doing before the editor needs a general query, or
    should a query be allowed to see only the Archetype Core at first?
 6. Build the three-way harness now, or after the next ECS feature work? Answered 2026-11-29: built, see the section above; its first CI run and three open choices are listed in `docs/ecs-vs-bevy-ecs.md`, "Open items".
+7. Answered 2026-11-30, for the ECS work that follows: parity first (gaps 5, 8, 10), then the tooling gaps
+   in the order above. Gap 5: the full concurrent allocator, `Commands` always returning real ids
+   (built). Gap 8 (question 1): a one-to-many `Relationship` and `RelationshipTarget` trait pair like
+   Bevy's, with `ChildOf` as one implementation and the cycle check opt-in (not built yet). Gap 10
+   (question 5): `With` and `Without` in typed filters should see Sparse Shell components too (not
+   built yet).
 
 
 ## Addendum: blaze-ecs (2026-11-25)

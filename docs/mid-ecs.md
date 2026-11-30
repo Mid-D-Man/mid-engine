@@ -6,8 +6,9 @@ Data-oriented ECS using Structure of Arrays (SoA) layout.
 
 **Entity allocation and the Sparse Shell are both real now.** `World`
 (`crates/mid-ecs/src/world.rs`) — `spawn`/`despawn`/`is_alive`,
-generation-checked handles via `Entity`/
-`mid_collections::GenerationalIndexAllocator`. `World::insert`/`get`/
+generation-checked handles via `Entity` (ids come from `entity_alloc.rs`; they came from
+`mid_collections::GenerationalIndexAllocator` until the reserved-id work, see "`entity_alloc.rs`"
+below). `World::insert`/`get`/
 `get_mut`/`remove`/`has` (`crates/mid-ecs/src/component.rs`'s
 `SparseShell`) — any `T: 'static` attachable to any entity, no upfront
 declaration, type-erased via a dense `ComponentId` (registered once per
@@ -3277,10 +3278,12 @@ entities to change. This records those changes and runs them after.
 Gap-list item 2 against bevy_ecs. The C counterpart covers queued spawns
 and despawns only, see "The C counterpart" below.
 
-**What it is.** `CommandQueue` owns an ordered `Vec` of commands.
-`CommandQueue::commands()` gives a `Commands` to record onto,
+**What it is.** `CommandQueue` owns an ordered `Vec` of commands and is made
+for one world, `CommandQueue::new(&World)`. `CommandQueue::commands()` gives a
+`Commands` to record onto,
 `Commands::spawn`/`spawn_bundle`/`entity` give an `EntityCommands` whose
-methods chain, and `CommandQueue::apply(&mut World)` runs everything
+methods chain (`EntityCommands::id()` is the real entity, see "`entity_alloc.rs`"
+below), and `CommandQueue::apply(&mut World)` runs everything
 first-queued-first, leaves the queue empty and reusable, and returns the
 entities its spawns produced, in spawn order. Covered: spawn, spawn with
 a bundle, despawn, `insert_static`/`remove_static`,
@@ -3295,21 +3298,18 @@ first value stays, as in `World::insert_static`). The second one was
 found by a failing test: the first draft asserted a later insert
 overwrites an earlier one, and it does not.
 
-**Decision: deferred spawn targets a slot, not a reserved entity.**
-`spawn()` cannot return a real `Entity`, because nothing is allocated
-until `apply`. It returns an `EntityCommands` aimed at "the nth entity
-this queue spawns", and `apply` hands back the real entities. The
-alternative is bevy's: reserve the entity id immediately through `&self`
-so `spawn()` can return it. Here that means making
-`GenerationalIndexAllocator::allocate` work without `&mut` (an atomic
-cursor over the free list, plus a flush step that creates the archetype
-row), a change to `mid-collections`, a foundational crate, for a benefit
-that only appears once systems hold `&World` and a command buffer at the
-same time, and there is no scheduler yet. Slots need no allocator
-change, and the move is additive later (an `EntityCommands::id()` is a
-new method, nothing existing breaks). The bevy side of this comparison
-is from knowledge of bevy_ecs, not from reading `Mid-D-Man/bevy` this
-pass.
+**Decision (superseded): deferred spawn targets a slot, not a reserved entity.**
+This is how the queue first worked, kept because the reasoning explains what
+changed. `spawn()` could not return a real `Entity`, because nothing was
+allocated until `apply`; it returned an `EntityCommands` aimed at "the nth entity
+this queue spawns" (`Target::Slot`), and `apply` handed back the real entities.
+The alternative, bevy's, was to reserve the id at once through `&self`, which
+needed an allocator that works without `&mut`. It was rejected then because it
+meant changing `mid-collections` for a benefit that only appears when systems hold
+`&World` and a buffer at the same time, and there was no scheduler. There is a
+scheduler now (`docs/mid-ecs-schedule-parallel.md`), and the user chose the full
+version for the parity pass: see "`entity_alloc.rs`" below. `Target::Slot`,
+`resolve` and `Commands::queued_spawn` are gone; `spawn()` returns a real id.
 
 **Decision: safe, boxed closures, not a byte buffer.** bevy's queue
 stores commands inline in one byte buffer with function-pointer
@@ -3332,7 +3332,10 @@ across threads is a decision for when parallel iteration exists.
 
 **Panic behaviour.** If a command panics during `apply`, the commands
 after it are dropped unrun, the queue is left empty and reusable with
-slot numbering reset, and the panic propagates. Covered by a test.
+its spawn count reset, and the panic propagates. The ids the unrun spawns
+reserved go back to the allocator (`a_failing_apply_hands_the_unrun_spawns_back`).
+Applying a queue to a world other than the one it was made for panics before
+anything runs (see "`entity_alloc.rs`").
 
 **Tests (29 in `commands.rs`, 356 default lib tests with the FFI ones below; 1 new doctest, 3 total).** Ordering
 (insert-then-remove vs remove-then-insert), chaining, interleaved spawns
@@ -3363,7 +3366,8 @@ doctests pass; the C smoke test passes against both the `.so` and the `.a`
 and is clean under valgrind. Not run on real CI.
 
 **The C counterpart.** `MidEcsCommands`, an opaque handle like
-`MidEcsWorld`: `mid_ecs_commands_new/free/len/spawn_count/clear`,
+`MidEcsWorld`: `mid_ecs_commands_new_for_world` (was `mid_ecs_commands_new`, removed:
+see "`entity_alloc.rs`") `/free/len/spawn_count/clear`,
 `mid_ecs_commands_spawn`, `mid_ecs_commands_despawn(commands, entity)` and
 `mid_ecs_commands_apply(commands, world, out_entities, out_capacity)`.
 `CommandQueue::spawn_count` was added to the Rust side for it, and is public.
@@ -3384,7 +3388,8 @@ and is clean under valgrind. Not run on real CI.
 - **Slots were not exposed in this pass.** The entities come back in spawn
   order from `apply`. Nothing in C could address a slot yet, because there was
   no queued insert to aim at one. There is now: see "Inserting a component from
-  C" below (`Commands::queued_spawn`, `..._insert_spawned`).
+  C" below (`..._insert_spawned`). Since the reserved-id work the queued spawn's
+  real entity is also readable at once, with `mid_ecs_commands_spawned_entity`.
 - **Tests.** 10 Rust-level (`commands_*` in `ffi.rs`) and 28 new C checks
   (101 to 129), run against both libraries, valgrind clean. Seven mutants, all
   caught: the capacity check removed (1 test), the NULL-buffer check removed
@@ -3400,13 +3405,154 @@ and is clean under valgrind. Not run on real CI.
 - **Queuing a component insert from C.** Built later, see "Inserting a
   component from C" below. (When this shipped it was an open design question:
   a byte-copy write into a registered type, like `write_resource_bytes`.)
-- Reserved entity ids (above), `spawn_batch`, an `Entity`-returning
-  `spawn()`.
+- `spawn_batch`. (Reserved entity ids and an `Entity`-returning `spawn()` were
+  built later: "`entity_alloc.rs`" below.)
 - A benchmark of `Commands` against bevy's, and of the per-insert box.
 - Dedicated Sparse Shell methods (`queue(closure)` covers them).
 - `RemovedComponents`, hooks and events: despawn and remove through a
   command behave exactly as through the `World` method, with no extra
   notification.
+
+### `entity_alloc.rs`: reserved entity ids, and real ids from `Commands`
+
+Gap 5 of `docs/research-ecs-comparison.md` (bevy's `RemoteAllocator`), built in the
+parity pass. Before it, `Commands::spawn` could not return an `Entity`: the id
+did not exist until `apply`, so a command could only address "the nth spawn of
+this queue", and nothing running beside the world could ask for an id at all.
+Now an id can be reserved through `&self`, from any thread, and
+`Commands::spawn().id()` is a real entity that other commands can name straight
+away.
+
+**Decisions the user made for this pass** (asked, not assumed): the full
+concurrent allocator (reserving from other threads allowed, not only through
+`&World`), and `Commands` always returning real ids, accepting the breaking
+changes below.
+
+**What it is.** Two halves, kept apart.
+- **The id source** (`Shared`, behind an `Arc`): `fresh`, an atomic counter of
+  indices never issued, and `free`, a mutex-guarded stack of freed ids, each
+  already carrying the generation it will be reissued with. `free_len`, an
+  atomic copy of the stack's length, lets a take skip the lock when nothing was
+  freed (the common case for a world that only grows).
+- **The live table** (`Entities`, owned by the `World`): `live[index]` is the
+  generation of the entity alive at that index, 0 if none, plus a count. Only
+  the world writes it, so it needs no synchronisation. `is_alive` is one bounds
+  check and one comparison, as before.
+
+A reserved id is a `ReservedEntity`. It is not alive (`World::is_alive` is
+`false`) until the world adopts it: `World::spawn_reserved`,
+`World::spawn_bundle_reserved`, or a queued spawn being applied. Dropping an
+unadopted reservation gives the id back with its generation advanced, so a copy
+of the `Entity` taken from it can never name a later occupant of that slot.
+`RemoteAllocator` (`World::remote_allocator()`) is the `Clone + Send + Sync`
+handle a loader thread keeps; `World::reserve_entity()` is the `&self` form.
+
+**Ids are the same ones as before.** Generations are odd, start at 1 and advance
+by 2 each time a slot is freed (wrapping), and freed slots are reused last in,
+first out. That is exactly the sequence `GenerationalIndexAllocator` issued, so
+a world that does not use reservations issues the same ids as it did, and the
+world-level stale-handle tests (`despawn_stale_handle_after_slot_reuse_...`,
+`reused_slot_does_not_inherit_...`) pass unchanged. Index `u32::MAX` is never issued;
+running out panics rather than wrapping (tested at the boundary).
+
+**Decision: a new module in `mid-ecs`, `mid-collections` untouched.**
+`GenerationalIndexAllocator` takes `&mut self`, is `no_std + alloc`, and is used by
+`mid-arena` and others; a thread-safe version needs `std` (`Mutex`, `Arc`). It
+stays as it is. The cost is that `mid-ecs` no longer uses it, so the "wired into
+`mid-ecs`'s `World` for real" claim in `docs/architecture.md` was out of date;
+that row is corrected.
+
+**Decision (a deviation from bevy, on purpose): a mutex, not a lock-free
+allocator.** bevy 0.19.1's `entity/remote_allocator.rs` was read. It is a
+lock-free design built on atomics and raw pointers: 1,198 lines, 41 mentions of
+`unsafe`. It was not ported: the workspace denies `unsafe_code`, and
+`entity_alloc.rs` has none. Reservation therefore takes a short lock when the
+free stack is non-empty and is a single atomic add otherwise. The lock is
+held for one `Vec` push or pop. Whether that matters under real contention is
+not measured; only the single-threaded spawn path was timed (below). If it ever
+does matter, the module boundary is the place to swap the implementation.
+
+**Breaking changes, all on purpose.**
+- `CommandQueue::new()` is now `CommandQueue::new(&World)`, `with_capacity` takes
+  the world too, and `Default` is gone: a queue reserves ids from one world's
+  source, so it must know its world. `HookRegistry` lost `Default` for the same
+  reason (`HookRegistry::new(source)`).
+- `CommandQueue::apply` panics if the queue was made for another world
+  (`is_for(&world)` is the non-panicking test). Without this a queue holding only
+  despawns or inserts would run against the wrong world's ids, so the check is
+  on `apply`, not only on the spawn (`a_queue_without_spawns_is_still_refused_by_another_world_and_runs_nothing`).
+- `Commands::queued_spawn` and the private `Target::Slot` are removed;
+  `Commands::spawn`/`spawn_bundle` return an `EntityCommands` whose
+  `id()` is the real entity.
+- C: `mid_ecs_commands_new(void)` is **removed** and replaced by
+  `mid_ecs_commands_new_for_world(const MidEcsWorld *world)`, which returns NULL
+  for a NULL world. Removing the symbol, instead of changing its signature in
+  place, is deliberate: an old caller then fails at link time. A caller built
+  against the old header and loaded against a new library with the same symbol
+  name but a different signature would pass garbage in a register and fail
+  silently. Added: `mid_ecs_commands_spawned_entity(commands, spawn_index,
+  out_entity)` (`OK`, `NULL_POINTER`, `NOT_FOUND`), which reads the id of the
+  nth queued spawn. `mid_ecs_commands_apply` returns `INVALID_ARGUMENT`, before
+  running anything, for a world the queue was not made for. The header
+  (`ffi-smoke-test/mid_ecs.h`) and every C call site in `test.c` were updated.
+  The ABI break is real and affects any C code outside this repository that
+  calls `mid_ecs_commands_new`; nothing in the repository does but the smoke test.
+
+**What did not change.** `World::spawn()`/`spawn_bundle()` allocate directly
+(`Shared::take`), with no `Arc` clone and no `ReservedEntity`. A queued spawn pays
+one `Arc` clone and drop on top (the reservation owns a reference so it can give
+its id back). `CommandQueue::apply` still returns `Vec<Entity>`, now the same
+ids `spawn().id()` already gave.
+
+**Tests.** `entity_alloc.rs` 11: sequential ids from generation 1; LIFO reuse with
+the next odd generation; freeing twice or freeing a stranger does nothing; a
+reservation is not alive until adopted; spawns and reservations never share an
+index; a dropped reservation returns its slot and the old id stays dead; a
+reservation from another world is refused; 8 threads reserving and adopting
+2,000 each get distinct ids; threads reuse freed slots rather than growing the
+index space; exhaustion panics; `u32::MAX - 1` is the last index issued.
+`world.rs` 7 (the world side of reserve/adopt, a foreign reservation refused,
+reserving from threads). `commands.rs` 8 new (real id alive only after apply; an
+id handed on within the queue; clear and drop give ids back; wrong-world apply,
+with and without a spawn; a failing apply hands back the unrun spawns; ids
+reserved from another thread). `ffi.rs` 2 new and the existing queue tests
+re-pointed at `new_for_world`; the C smoke test gained a block for
+`spawned_entity` and the wrong-world refusal. Lib tests: 1,227 now (1,267 with all features, which adds the reflect bridge); 40 doctests (41 with all features); the C smoke test passes against the `.so` and
+the `.a`, `-Wall -Wextra` clean, valgrind clean (sandbox, rustc 1.91.1).
+
+**Mutation testing (18 mutants, 17 caught, 1 equivalent in debug builds).** The
+generation not advanced on free; a dropped reservation not returning its id; the
+free stack never consulted; `owns` and `is_source` always true; the exhaustion
+check off by one; `free` leaving its live entry, and not decrementing the count;
+an adopted reservation still returning its id on drop; FIFO instead of LIFO; the
+first generation 3; `free_len` not updated; a queued spawn dropped instead of
+spawned; the spawn count not counted, not reset by `clear`, not reset by `apply`.
+Two survived the first run. (1) Removing the assert in `apply`: the only test
+used a queue with a spawn, and the spawn's own reservation check panicked with a
+message the test's `expected` text happened to match. Fixed with the
+no-spawn test above and a longer expected message. (2) Removing the
+`check_reservation` call in `spawn_reserved` survives in debug builds because
+`Entities::adopt` has a `debug_assert!` on the same condition; with that assert
+also removed the mutant is caught. So in a release build the world-level check is
+the only guard, and the test covers it there only through that overlap; no
+release-mode test run exists.
+
+**Timing (sandbox only, noisy).** `spawn_insert_bundle/mid-ecs/10000`, three
+alternating rounds, old and new binaries built from the same sources apart from
+this change: old 616, 631, 705 µs; new 561, 687, 719 µs. The spread between rounds
+is larger than the difference, so this says "no regression visible here", not
+"equal". An earlier draft of the allocator that took the lock on every spawn did
+show up: in the same alternating setup it measured 666 and 710 µs against 618 and
+638 µs for the old allocator, and criterion called two of the groups a
+significant regression of about 10%. That is why `free_len` (skip the lock when
+nothing was freed) and the `u64` counter exist. Not measured:
+`Commands::spawn` throughput (the `Arc` clone is new on that path), and
+contended reservation from several threads. Real-CI numbers for either do not
+exist yet.
+
+**Not done.** A lock-free allocator (above). Reserving ids in bulk
+(`reserve_many`). A `Commands` benchmark. Whether the `Arc` clone per queued spawn is worth removing.
+(`docs/architecture.md`'s row for `mid-collections` was corrected in the same pass.)
 
 ### Multi-term queries: `query_data.rs` (`QueryData`, `Has`, `World::query_data`)
 
@@ -5015,10 +5161,10 @@ difference from a queued spawn: the entity exists immediately and nothing takes
 it back; `mid_ecs_commands_clear` and `_free` do not despawn it, so an
 unused reservation must be despawned by the caller.
 
-What is *not* built is the queue-only version, an id handed out without the
-world being touched. That is bevy's design and needs
-`GenerationalIndexAllocator::allocate` to work without `&mut` (an atomic
-cursor over the free list and a flush step), a change to `mid-collections`.
+What was *not* built here was the queue-only version, an id handed out without the
+world being touched. That is bevy's design and needs an allocator that works
+without `&mut`. (Built later, outside `mid-collections`: see "`entity_alloc.rs`"
+above, and `mid_ecs_commands_spawned_entity` for the C side. What follows is the reasoning as it stood then.) The
 "Decision: deferred spawn targets a slot, not a reserved entity" in the command
 queue section rejected it for Rust for the benefit it buys only when systems
 hold `&World` and a buffer together. C changes nothing there: it always has the
@@ -5067,7 +5213,7 @@ cover it, and one Rust method makes the third possible.
 |---|---|---|
 | attach now | `World::insert_static_bytes(entity, component, bytes)` | `mid_ecs_world_static_component_insert(world, entity, component_id, bytes, len)` |
 | queue it | `EntityCommands::insert_static_bytes(component, bytes)` | `mid_ecs_commands_static_component_insert(commands, world, entity, component_id, bytes, len)` |
-| queue it onto a queued spawn | `Commands::queued_spawn(index) -> Option<EntityCommands>` | `mid_ecs_commands_static_component_insert_spawned(commands, world, spawn_index, component_id, bytes, len)` |
+| queue it onto a queued spawn | `Commands::queued_spawn(index) -> Option<EntityCommands>` (removed later: `commands.spawn().id()` is the real entity) | `mid_ecs_commands_static_component_insert_spawned(commands, world, spawn_index, component_id, bytes, len)` |
 
 Also `World::static_component_write_size(component) -> Result<usize, _>`, the
 size every write and insert must have. In C a new status,
@@ -5106,11 +5252,15 @@ header and the C checks. `ComponentFfiError` gains `AlreadyPresent`.
   that already has the component (the first value stays), or a world that does
   not know the component makes the command do nothing. None of these can
   panic, which matters because a panic mid-apply drops every remaining
-  command. The last case is the one place silence remains: applying a queue to
-  a different world than the one it was validated against is a caller error with
-  no channel to report it.
+  command. The last case was the one place silence remained: applying a queue to
+  a different world than the one it was validated against was a caller error with
+  no channel to report it. (Closed later: a queue is made for one world, and
+  `mid_ecs_commands_apply` returns `INVALID_ARGUMENT` before running anything for
+  any other. "`entity_alloc.rs`".)
 - **Spawn slots become addressable, through a Rust method that keeps the
-  invariant.** `Target::Slot` stays private because a slot only resolves if its
+  invariant.** (Superseded: spawns now reserve real ids, and `queued_spawn` and
+  `Target::Slot` are gone. The C `spawn_index` still works, as an index into the
+  ids the queue's spawns reserved.) `Target::Slot` stays private because a slot only resolves if its
   spawn was queued first (`resolve` indexes the spawned list). `queued_spawn(index)`
   returns `None` unless `index` is below the spawn count, so a queued command
   can never name a slot that will not exist; the C function reports that as
@@ -5169,7 +5319,8 @@ header and the C checks. `ComponentFfiError` gains `AlreadyPresent`.
 - **Reserved entity ids / an `Entity`-returning queued spawn.** Slots address
   the queued spawns, but the real entity is still only known after apply.
   (Settled later: `mid_ecs_world_spawn` is the reservation; see "In-place
-  mutable rows (`row_mut`)" below.)
+  mutable rows (`row_mut`)" below. And later again, the queued spawn's real id is
+  readable before apply: "`entity_alloc.rs`".)
 - **Removing a component from C.** Built in the next pass: "Removing a component
   from C" below, direct and queued.
 - **The Sparse Shell**, as for writes.
@@ -5277,7 +5428,8 @@ rustfmt wanted from the previous pass.
 - **Reserved entity ids / an `Entity`-returning queued spawn.** Slots address
   the queued spawns, but the real entity is still only known after apply.
   (Settled later: `mid_ecs_world_spawn` is the reservation; see "In-place
-  mutable rows (`row_mut`)" below.)
+  mutable rows (`row_mut`)" below. And later again, the queued spawn's real id is
+  readable before apply: "`entity_alloc.rs`".)
 - **The Sparse Shell.**
 - **No benchmark.** A queued removal boxes one closure. Optimization is paused.
 
@@ -5410,7 +5562,8 @@ functions, the value struct, the status), and `ffi-smoke-test/`.
 
 **Not done.**
 - **Reserved entity ids / an `Entity`-returning queued spawn.** Slots address the
-  queued spawns, but the real entity is still only known after apply.
+  queued spawns, but the real entity is still only known after apply. (Built
+  later: "`entity_alloc.rs`".)
 - **A C-side mutable query iterator.** `raw_span_mut` is the bulk form; C walks
   the span itself.
   (Both settled later: see "In-place mutable rows (`row_mut`)" below.)

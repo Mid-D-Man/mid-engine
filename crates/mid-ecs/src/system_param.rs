@@ -1083,9 +1083,9 @@ unsafe impl SystemParam for Commands<'_> {
     type State = CommandQueue;
     type Item<'w, 's> = Commands<'s>;
 
-    fn init_state(_world: &mut World, meta: &mut SystemMeta) -> Self::State {
+    fn init_state(world: &mut World, meta: &mut SystemMeta) -> Self::State {
         meta.set_has_deferred();
-        CommandQueue::new()
+        CommandQueue::new(world)
     }
 
     unsafe fn get_param<'w, 's>(

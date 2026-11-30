@@ -52,7 +52,9 @@ and everything it hands the function to be fit for that. The changes, all breaki
   can reach may be touched from another thread.
 - `CommandQueue` is `Send`: queued closures are `FnOnce(&mut World) + Send`, and
   `spawn_bundle`, `insert_bundle`, `insert_resource` and `insert_static` need `Send`
-  values.
+  values. Still true after the reserved-id work: the queue holds a `RemoteAllocator`
+  (an `Arc` of atomics and a `Mutex`, `Send + Sync`), and `Commands::init_state` builds
+  it with `CommandQueue::new(world)`; see "`entity_alloc.rs`" in `docs/mid-ecs.md`.
 - `Condition: Send + 'static`; schedule labels and sets are `Send + Sync`
   (`ScheduleLabel` is blanket-implemented only for such types, `SystemSet` requires
   them), so `Schedule` and `Schedules` are `Send`.

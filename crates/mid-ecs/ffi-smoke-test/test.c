@@ -660,7 +660,7 @@ int main(void) {
               "insert: NULL world, or NULL bytes with a length, is MID_ECS_NULL_POINTER and e2 still has no FlagB");
 
         // Queued: spawn two entities and give them components in one apply, plus one existing entity.
-        MidEcsCommands *iq = mid_ecs_commands_new();
+        MidEcsCommands *iq = mid_ecs_commands_new_for_world(iw);
         uint32_t v10 = 10, v20 = 20, v99 = 99;
         CHECK(mid_ecs_commands_spawn(iq) == MID_ECS_OK && mid_ecs_commands_spawn(iq) == MID_ECS_OK
                   && mid_ecs_commands_spawn_count(iq) == 2,
@@ -772,7 +772,7 @@ int main(void) {
               "remove: a NULL world is MID_ECS_NULL_POINTER and nothing is removed");
 
         // Queued: remove Health from e2, then give the same entity a FlagB, in order.
-        MidEcsCommands *rq = mid_ecs_commands_new();
+        MidEcsCommands *rq = mid_ecs_commands_new_for_world(rw);
         CHECK(mid_ecs_commands_static_component_remove(rq, rw, e2, r_health) == MID_ECS_OK
                   && mid_ecs_commands_static_component_insert(rq, rw, e2, r_flag_b, (const uint8_t *)&v5, 4) == MID_ECS_OK
                   && mid_ecs_commands_len(rq) == 2
@@ -910,7 +910,7 @@ int main(void) {
               "remove_many: both components are gone in one call and the entity is still alive");
 
         // Queued bundles.
-        MidEcsCommands *bq = mid_ecs_commands_new();
+        MidEcsCommands *bq = mid_ecs_commands_new_for_world(bw);
         uint32_t v10 = 10, v11 = 11, v21 = 21, v30 = 30, v31 = 31;
         MidEcsComponentValue slot0[2] = { { b_health, (const uint8_t *)&v10, 4 }, { b_flag_b, (const uint8_t *)&v11, 4 } };
         MidEcsComponentValue slot1[1] = { { b_flag_b, (const uint8_t *)&v21, 4 } };
@@ -967,7 +967,7 @@ int main(void) {
     // --- Command queue: spawns and despawns recorded now, applied after ---
     {
         MidEcsWorld *qw = mid_ecs_world_new();
-        MidEcsCommands *q = mid_ecs_commands_new();
+        MidEcsCommands *q = mid_ecs_commands_new_for_world(qw);
         CHECK(q != NULL, "commands_new returns a non-null handle");
         CHECK(mid_ecs_commands_len(q) == 0 && mid_ecs_commands_spawn_count(q) == 0,
               "a fresh queue is empty");
@@ -1036,6 +1036,39 @@ int main(void) {
         size_t before = mid_ecs_world_entity_count(qw);
         CHECK(mid_ecs_commands_apply(q, qw, NULL, 0) == 0 && mid_ecs_world_entity_count(qw) == before,
               "a cleared spawn never runs");
+
+        // A queued spawn's entity id is known before apply and is the one apply returns.
+        {
+            uint64_t id0 = 0, id1 = 0, untouched = 0xABCDULL;
+            CHECK(mid_ecs_commands_spawn(q) == MID_ECS_OK && mid_ecs_commands_spawn(q) == MID_ECS_OK,
+                  "two spawns queue");
+            CHECK(mid_ecs_commands_spawned_entity(q, 0, &id0) == MID_ECS_OK
+                      && mid_ecs_commands_spawned_entity(q, 1, &id1) == MID_ECS_OK && id0 != id1,
+                  "spawned_entity gives each queued spawn a distinct id at once");
+            CHECK(!mid_ecs_world_is_alive(qw, id0) && !mid_ecs_world_is_alive(qw, id1),
+                  "a reserved id is not alive before apply");
+            CHECK(mid_ecs_commands_spawned_entity(q, 2, &untouched) == MID_ECS_NOT_FOUND && untouched == 0xABCDULL,
+                  "spawned_entity past the last spawn is MID_ECS_NOT_FOUND and writes nothing");
+            CHECK(mid_ecs_commands_spawned_entity(NULL, 0, &untouched) == MID_ECS_NULL_POINTER
+                      && mid_ecs_commands_spawned_entity(q, 0, NULL) == MID_ECS_NULL_POINTER,
+                  "spawned_entity with a NULL queue or a NULL out is MID_ECS_NULL_POINTER");
+            uint64_t applied[2] = { 0, 0 };
+            CHECK(mid_ecs_commands_apply(q, qw, applied, 2) == 2 && applied[0] == id0 && applied[1] == id1
+                      && mid_ecs_world_is_alive(qw, id0) && mid_ecs_world_is_alive(qw, id1),
+                  "apply returns the reserved ids in spawn order and they are alive afterwards");
+            CHECK(mid_ecs_commands_spawned_entity(q, 0, &untouched) == MID_ECS_NOT_FOUND,
+                  "the spawned list is emptied by apply");
+
+            // A queue only applies to the world it was made for.
+            MidEcsWorld *other = mid_ecs_world_new();
+            CHECK(mid_ecs_commands_spawn(q) == MID_ECS_OK
+                      && mid_ecs_commands_apply(q, other, applied, 2) == MID_ECS_INVALID_ARGUMENT
+                      && mid_ecs_commands_spawn_count(q) == 1 && mid_ecs_world_entity_count(other) == 0,
+                  "apply to a different world is MID_ECS_INVALID_ARGUMENT and runs nothing");
+            CHECK(mid_ecs_commands_clear(q) == MID_ECS_OK, "the refused queue can be cleared");
+            CHECK(mid_ecs_commands_new_for_world(NULL) == NULL, "a queue for a NULL world is NULL");
+            mid_ecs_world_free(other);
+        }
 
         // NULL handles are safe everywhere.
         CHECK(mid_ecs_commands_len(NULL) == 0 && mid_ecs_commands_spawn_count(NULL) == 0,
@@ -1145,7 +1178,7 @@ int main(void) {
         CHECK(mid_ecs_world_static_component_raw_span(mw, mu_flag_arch[0], mu_health, &mu_after) == MID_ECS_OK
                   && mu_after.ptr == mu_before.ptr && mu_after.count == mu_before.count,
               "spawning an empty entity does not move another archetype's span");
-        MidEcsCommands *mu_q = mid_ecs_commands_new();
+        MidEcsCommands *mu_q = mid_ecs_commands_new_for_world(mw);
         uint32_t mu_value = 99;
         CHECK(mid_ecs_commands_static_component_insert(mu_q, mw, mu_reserved, mu_health, (const uint8_t *)&mu_value, sizeof mu_value) == MID_ECS_OK
                   && mid_ecs_commands_apply(mu_q, mw, NULL, 0) == 0

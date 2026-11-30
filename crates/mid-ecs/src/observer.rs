@@ -991,7 +991,7 @@ mod tests {
         #[derive(Default)]
         struct Spawned(Vec<Entity>);
         w.insert_resource(Spawned::default());
-        let mut queue = crate::commands::CommandQueue::default();
+        let mut queue = crate::commands::CommandQueue::new(&w);
         {
             let mut commands = queue.commands();
             commands
