@@ -163,7 +163,6 @@ impl ComponentHooks {
 pub(crate) const MAX_HOOK_ROUNDS: usize = 1_000;
 
 /// The world's registered hooks and the commands they have queued.
-#[derive(Default)]
 pub(crate) struct HookRegistry {
     hooks: TypeIdMap<ComponentHooks>,
     /// For each hook kind (by index), the component types that have a
@@ -180,6 +179,18 @@ pub(crate) struct HookRegistry {
 }
 
 impl HookRegistry {
+    /// A registry with no hooks, whose pending queue reserves entity ids from
+    /// `source` (the id source of the world that owns it).
+    pub(crate) fn new(source: crate::entity_alloc::RemoteAllocator) -> Self {
+        Self {
+            hooks: TypeIdMap::default(),
+            lifecycle: Default::default(),
+            lifecycle_any: false,
+            pending: CommandQueue::from_source(source),
+            flushing: false,
+        }
+    }
+
     /// Whether any component type has any hook: the one check a world
     /// without hooks pays per structural operation.
     #[inline]

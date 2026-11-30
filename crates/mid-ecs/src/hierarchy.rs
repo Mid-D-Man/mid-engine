@@ -884,7 +884,7 @@ mod tests {
         let mut w = world();
         let (p, safe) = (w.spawn(), w.spawn());
         let (c, doomed) = (w.spawn_child(p).unwrap(), w.spawn_child(p).unwrap());
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&w);
         q.commands().entity(c).set_parent(safe);
         q.commands().entity(p).despawn();
         q.apply(&mut w);
@@ -1017,11 +1017,11 @@ mod tests {
     fn commands_set_and_remove_a_parent() {
         let mut w = world();
         let (p, c) = (w.spawn(), w.spawn());
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&w);
         q.commands().entity(c).set_parent(p);
         q.apply(&mut w);
         assert_eq!(w.children(p), &[c]);
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&w);
         q.commands().entity(c).remove_parent();
         q.apply(&mut w);
         assert!(w.children(p).is_empty());
@@ -1032,18 +1032,18 @@ mod tests {
         let mut w = world();
         let p = w.spawn();
         let (a, b, c) = (w.spawn(), w.spawn(), w.spawn());
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&w);
         q.commands().entity(p).add_child(a).add_children(&[b, c]);
         q.apply(&mut w);
         assert_eq!(w.children(p), &[a, b, c]);
 
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&w);
         q.commands().entity(p).clear_children();
         q.apply(&mut w);
         assert!(w.children(p).is_empty() && w.is_alive(a));
 
         w.add_children(p, &[a, b]).unwrap();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&w);
         q.commands().entity(p).despawn_children();
         q.apply(&mut w);
         assert!(!w.is_alive(a) && !w.is_alive(b) && w.is_alive(p));
@@ -1054,7 +1054,7 @@ mod tests {
         let mut w = world();
         let p = w.spawn();
         let c = w.spawn_child(p).unwrap();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&w);
         q.commands().entity(p).set_parent(c); // would be a cycle
         q.commands().entity(c).set_parent(c); // itself
         q.apply(&mut w);
@@ -1065,7 +1065,7 @@ mod tests {
     #[test]
     fn with_children_spawns_in_order_under_a_queued_parent() {
         let mut w = world();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&w);
         q.commands().spawn().with_children(|kids| {
             kids.spawn_bundle((Tag(1),));
             kids.spawn().insert_static(Tag(2));
@@ -1084,7 +1084,7 @@ mod tests {
     fn with_children_works_under_an_existing_entity_and_can_nest() {
         let mut w = world();
         let root = w.spawn();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&w);
         q.commands().entity(root).with_children(|kids| {
             kids.spawn().with_children(|grand| {
                 grand.spawn();

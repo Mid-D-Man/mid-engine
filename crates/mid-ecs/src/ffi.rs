@@ -1,3 +1,8 @@
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/mid-ecs.md, section "FFI — built incrementally as we go, not
+// saved for the end", and the per-feature "C" sections below it
+// ============================================================================
 //! C-compatible FFI exports for mid-ecs.
 //!
 //! Scope for this pass: `World` lifecycle only — `new`/`free`/`spawn`/
@@ -489,20 +494,47 @@ pub unsafe extern "C" fn mid_ecs_world_entity_count(world: *const MidEcsWorld) -
 /// writable; a queued removal is
 /// [`mid_ecs_commands_static_component_remove`]. See `docs/mid-ecs.md`,
 /// "Inserting a component from C" and "Removing a component from C".
-pub struct MidEcsCommands(CommandQueue);
+pub struct MidEcsCommands(
+    CommandQueue,
+    /// The entities the queued spawns reserved, in spawn order, so a spawn
+    /// can be addressed by index. Emptied when the queue is applied or
+    /// cleared.
+    Vec<Entity>,
+);
 
-/// Creates an empty command queue. Never returns NULL. Free it with
-/// [`mid_ecs_commands_free`].
+/// Creates an empty command queue for `world`. The queue reserves its
+/// entity ids from that world and can only be applied to it
+/// ([`mid_ecs_commands_apply`] with another world panics, which is reported
+/// as an error status). `world` is not retained. Returns NULL if `world` is
+/// NULL. Free the queue with [`mid_ecs_commands_free`].
+///
+/// This replaces `mid_ecs_commands_new`, which took no world: a queue now
+/// needs one to hand out real entity ids at spawn time.
+///
+/// # Safety
+/// `world` must be NULL or a valid handle from `mid_ecs_world_new`.
 #[no_mangle]
-pub extern "C" fn mid_ecs_commands_new() -> *mut MidEcsCommands {
-    Box::into_raw(Box::new(MidEcsCommands(CommandQueue::new())))
+pub unsafe extern "C" fn mid_ecs_commands_new_for_world(
+    world: *const MidEcsWorld,
+) -> *mut MidEcsCommands {
+    if world.is_null() {
+        return std::ptr::null_mut();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let world = unsafe { &*world };
+        Box::into_raw(Box::new(MidEcsCommands(
+            CommandQueue::new(&world.0),
+            Vec::new(),
+        )))
+    }));
+    result.unwrap_or(std::ptr::null_mut())
 }
 
 /// Frees a queue. Anything still queued is dropped unapplied. Safe on
 /// NULL.
 ///
 /// # Safety
-/// `commands` must be NULL or a handle from `mid_ecs_commands_new` not
+/// `commands` must be NULL or a handle from `mid_ecs_commands_new_for_world` not
 /// already freed.
 #[no_mangle]
 pub unsafe extern "C" fn mid_ecs_commands_free(commands: *mut MidEcsCommands) {
@@ -516,7 +548,7 @@ pub unsafe extern "C" fn mid_ecs_commands_free(commands: *mut MidEcsCommands) {
 ///
 /// # Safety
 /// `commands` must be NULL or a valid handle from
-/// `mid_ecs_commands_new`.
+/// `mid_ecs_commands_new_for_world`.
 #[no_mangle]
 pub unsafe extern "C" fn mid_ecs_commands_len(commands: *const MidEcsCommands) -> usize {
     if commands.is_null() {
@@ -532,7 +564,7 @@ pub unsafe extern "C" fn mid_ecs_commands_len(commands: *const MidEcsCommands) -
 ///
 /// # Safety
 /// `commands` must be NULL or a valid handle from
-/// `mid_ecs_commands_new`.
+/// `mid_ecs_commands_new_for_world`.
 #[no_mangle]
 pub unsafe extern "C" fn mid_ecs_commands_spawn_count(commands: *const MidEcsCommands) -> usize {
     if commands.is_null() {
@@ -547,34 +579,73 @@ pub unsafe extern "C" fn mid_ecs_commands_spawn_count(commands: *const MidEcsCom
 ///
 /// # Safety
 /// `commands` must be NULL or a valid handle from
-/// `mid_ecs_commands_new`.
+/// `mid_ecs_commands_new_for_world`.
 #[no_mangle]
 pub unsafe extern "C" fn mid_ecs_commands_clear(commands: *mut MidEcsCommands) -> i32 {
     ffi_guard(|| {
         if commands.is_null() {
             return MidEcsStatus::NullPointer as i32;
         }
-        unsafe { &mut *commands }.0.clear();
+        let commands = unsafe { &mut *commands };
+        commands.0.clear();
+        commands.1.clear();
         MidEcsStatus::Ok as i32
     })
 }
 
-/// Queues a spawn. The entity does not exist until
-/// [`mid_ecs_commands_apply`], which returns the spawned entities in the
-/// order their spawns were queued. `MidEcsStatus::NullPointer` on a null
-/// `commands`, else `Ok`.
+/// Queues a spawn. The entity id is reserved now, and
+/// [`mid_ecs_commands_spawned_entity`] returns it, but the entity is not
+/// alive until [`mid_ecs_commands_apply`], which also returns the spawned
+/// entities in the order their spawns were queued. `MidEcsStatus::NullPointer`
+/// on a null `commands`, else `Ok`.
 ///
 /// # Safety
 /// `commands` must be NULL or a valid handle from
-/// `mid_ecs_commands_new`.
+/// `mid_ecs_commands_new_for_world`.
 #[no_mangle]
 pub unsafe extern "C" fn mid_ecs_commands_spawn(commands: *mut MidEcsCommands) -> i32 {
     ffi_guard(|| {
         if commands.is_null() {
             return MidEcsStatus::NullPointer as i32;
         }
-        unsafe { &mut *commands }.0.commands().spawn();
+        let commands = unsafe { &mut *commands };
+        let entity = commands.0.commands().spawn().id();
+        commands.1.push(entity);
         MidEcsStatus::Ok as i32
+    })
+}
+
+/// Writes to `out_entity` the entity id the `spawn_index`th queued spawn
+/// reserved (counting from 0 in the order [`mid_ecs_commands_spawn`] was
+/// called since the last apply or clear). The id can be handed on at once,
+/// for example as the target of a queued insert or as a parent, but the
+/// entity is not alive until [`mid_ecs_commands_apply`]. It is the same
+/// value that apply later writes at that position.
+///
+/// Returns `MidEcsStatus::Ok`, `NullPointer` (null `commands` or
+/// `out_entity`) or `NotFound` (`spawn_index` not below the number of spawns
+/// queued). `out_entity` is untouched on an error.
+///
+/// # Safety
+/// `commands` must be a valid handle from `mid_ecs_commands_new_for_world`
+/// and `out_entity` valid for one `uint64_t` write, both non-null.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_commands_spawned_entity(
+    commands: *const MidEcsCommands,
+    spawn_index: usize,
+    out_entity: *mut u64,
+) -> i32 {
+    ffi_guard(|| {
+        if commands.is_null() || out_entity.is_null() {
+            return MidEcsStatus::NullPointer as i32;
+        }
+        match unsafe { &*commands }.1.get(spawn_index) {
+            Some(entity) => {
+                unsafe { out_entity.write(entity.as_ffi()) };
+                MidEcsStatus::Ok as i32
+            }
+            None => MidEcsStatus::NotFound as i32,
+        }
     })
 }
 
@@ -587,7 +658,7 @@ pub unsafe extern "C" fn mid_ecs_commands_spawn(commands: *mut MidEcsCommands) -
 ///
 /// # Safety
 /// `commands` must be NULL or a valid handle from
-/// `mid_ecs_commands_new`.
+/// `mid_ecs_commands_new_for_world`.
 #[no_mangle]
 pub unsafe extern "C" fn mid_ecs_commands_despawn(
     commands: *mut MidEcsCommands,
@@ -639,7 +710,7 @@ fn check_queued_insert(
 /// `SizeMismatch`. Nothing is queued on an error.
 ///
 /// # Safety
-/// `commands` must be a valid handle from `mid_ecs_commands_new` and
+/// `commands` must be a valid handle from `mid_ecs_commands_new_for_world` and
 /// `world` a valid handle from `mid_ecs_world_new`, both non-null.
 /// `bytes` must be NULL only if `len` is 0, otherwise valid for reading
 /// `len` bytes.
@@ -713,14 +784,15 @@ pub unsafe extern "C" fn mid_ecs_commands_static_component_insert_spawned(
         } else {
             unsafe { slice::from_raw_parts(bytes, len) }
         };
-        let mut queue = commands.0.commands();
-        match queue.queued_spawn(spawn_index) {
-            Some(mut target) => {
-                target.insert_static_bytes(component, bytes);
-                MidEcsStatus::Ok as i32
-            }
-            None => MidEcsStatus::NotFound as i32,
-        }
+        let Some(&entity) = commands.1.get(spawn_index) else {
+            return MidEcsStatus::NotFound as i32;
+        };
+        commands
+            .0
+            .commands()
+            .entity(entity)
+            .insert_static_bytes(component, bytes);
+        MidEcsStatus::Ok as i32
     })
 }
 
@@ -742,7 +814,7 @@ pub unsafe extern "C" fn mid_ecs_commands_static_component_insert_spawned(
 /// queued on an error.
 ///
 /// # Safety
-/// `commands` must be a valid handle from `mid_ecs_commands_new` and
+/// `commands` must be a valid handle from `mid_ecs_commands_new_for_world` and
 /// `world` a valid handle from `mid_ecs_world_new`, both non-null.
 #[no_mangle]
 pub unsafe extern "C" fn mid_ecs_commands_static_component_remove(
@@ -953,7 +1025,7 @@ pub unsafe extern "C" fn mid_ecs_world_static_component_remove_many(
 ///
 /// # Safety
 /// As [`mid_ecs_world_static_component_insert_many`], plus `commands` a
-/// valid handle from `mid_ecs_commands_new` and `world` non-null.
+/// valid handle from `mid_ecs_commands_new_for_world` and `world` non-null.
 #[no_mangle]
 pub unsafe extern "C" fn mid_ecs_commands_static_component_insert_many(
     commands: *mut MidEcsCommands,
@@ -1016,16 +1088,17 @@ pub unsafe extern "C" fn mid_ecs_commands_static_component_insert_many_spawned(
         if let Err(error) = check_queued_values(&world.0, &entries) {
             return component_status(error);
         }
-        let mut queue = commands.0.commands();
-        match queue.queued_spawn(spawn_index) {
-            Some(mut target) => {
-                if !entries.is_empty() {
-                    target.insert_static_bytes_many(&entries);
-                }
-                MidEcsStatus::Ok as i32
-            }
-            None => MidEcsStatus::NotFound as i32,
+        let Some(&entity) = commands.1.get(spawn_index) else {
+            return MidEcsStatus::NotFound as i32;
+        };
+        if !entries.is_empty() {
+            commands
+                .0
+                .commands()
+                .entity(entity)
+                .insert_static_bytes_many(&entries);
         }
+        MidEcsStatus::Ok as i32
     })
 }
 
@@ -1041,7 +1114,7 @@ pub unsafe extern "C" fn mid_ecs_commands_static_component_insert_many_spawned(
 /// `count == 0` is `Ok` and queues nothing.
 ///
 /// # Safety
-/// `commands` must be a valid handle from `mid_ecs_commands_new` and `world`
+/// `commands` must be a valid handle from `mid_ecs_commands_new_for_world` and `world`
 /// a valid handle from `mid_ecs_world_new`, both non-null. `component_ids`
 /// must be valid for reading `count` entries (NULL only if `count` is 0).
 #[no_mangle]
@@ -1092,8 +1165,9 @@ pub unsafe extern "C" fn mid_ecs_commands_static_component_remove_many(
 /// runs. With no spawns waiting, `out_entities` may be NULL.
 ///
 /// Returns the number of entities written (`>= 0`) on success, or a
-/// negative `MidEcsStatus`: `NullPointer` (null `commands` or `world`) or
-/// `BufferTooSmall`.
+/// negative `MidEcsStatus`: `NullPointer` (null `commands` or `world`),
+/// `InvalidArgument` (the queue was made for a different world, checked
+/// before anything runs) or `BufferTooSmall`.
 ///
 /// # Safety
 /// `commands` and `world` must be valid, non-null handles from their
@@ -1112,11 +1186,15 @@ pub unsafe extern "C" fn mid_ecs_commands_apply(
         }
         let commands = unsafe { &mut *commands };
         let world = unsafe { &mut *world };
+        if !commands.0.is_for(&world.0) {
+            return MidEcsStatus::InvalidArgument as i32;
+        }
         let needed = commands.0.spawn_count();
         if needed > 0 && (out_entities.is_null() || needed > out_capacity) {
             return MidEcsStatus::BufferTooSmall as i32;
         }
         let spawned = commands.0.apply(&mut world.0);
+        commands.1.clear();
         if needed > 0 {
             let out = unsafe { slice::from_raw_parts_mut(out_entities, needed) };
             for (slot, entity) in out.iter_mut().zip(&spawned) {
@@ -4691,8 +4769,89 @@ mod tests {
     // ---- command queue ----
 
     #[test]
+    fn a_queued_spawn_has_its_id_at_once_and_apply_returns_the_same_one() {
+        let world = mid_ecs_world_new();
+        // SAFETY: `world` is a live handle; every pointer below is live or
+        // an `out` valid for the call.
+        unsafe {
+            let commands = mid_ecs_commands_new_for_world(world);
+            assert_eq!(mid_ecs_commands_spawn(commands), OK);
+            assert_eq!(mid_ecs_commands_spawn(commands), OK);
+            let (mut first, mut second) = (0u64, 0u64);
+            assert_eq!(mid_ecs_commands_spawned_entity(commands, 0, &mut first), OK);
+            assert_eq!(
+                mid_ecs_commands_spawned_entity(commands, 1, &mut second),
+                OK
+            );
+            assert_ne!(first, second);
+            assert!(
+                !mid_ecs_world_is_alive(world, first),
+                "reserved, not alive yet"
+            );
+            let mut untouched = 7u64;
+            assert_eq!(
+                mid_ecs_commands_spawned_entity(commands, 2, &mut untouched),
+                MidEcsStatus::NotFound as i32
+            );
+            assert_eq!(untouched, 7);
+            assert_eq!(
+                mid_ecs_commands_spawned_entity(ptr::null(), 0, &mut untouched),
+                MidEcsStatus::NullPointer as i32
+            );
+            let mut out = [0u64; 2];
+            assert_eq!(
+                mid_ecs_commands_apply(commands, world, out.as_mut_ptr(), 2),
+                2
+            );
+            assert_eq!(out, [first, second]);
+            assert!(mid_ecs_world_is_alive(world, first) && mid_ecs_world_is_alive(world, second));
+            // The index list was emptied by the apply.
+            assert_eq!(
+                mid_ecs_commands_spawned_entity(commands, 0, &mut untouched),
+                MidEcsStatus::NotFound as i32
+            );
+            mid_ecs_commands_free(commands);
+            mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn applying_a_queue_to_another_world_is_refused_before_anything_runs() {
+        let made_for = mid_ecs_world_new();
+        let other = mid_ecs_world_new();
+        // SAFETY: both handles are live.
+        unsafe {
+            let commands = mid_ecs_commands_new_for_world(made_for);
+            assert_eq!(mid_ecs_commands_spawn(commands), OK);
+            let mut out = [0u64; 1];
+            assert_eq!(
+                mid_ecs_commands_apply(commands, other, out.as_mut_ptr(), 1),
+                MidEcsStatus::InvalidArgument as i32
+            );
+            assert_eq!(
+                mid_ecs_commands_spawn_count(commands),
+                1,
+                "nothing was applied"
+            );
+            assert_eq!(mid_ecs_world_entity_count(other), 0);
+            assert_eq!(
+                mid_ecs_commands_apply(commands, made_for, out.as_mut_ptr(), 1),
+                1
+            );
+            mid_ecs_commands_free(commands);
+            mid_ecs_world_free(made_for);
+            mid_ecs_world_free(other);
+        }
+    }
+
+    #[test]
     fn commands_new_free_round_trips_and_free_null_is_a_no_op() {
-        let commands = mid_ecs_commands_new();
+        let world = mid_ecs_world_new();
+        // A queue needs a world: NULL gives NULL.
+        // SAFETY: NULL is the documented case.
+        assert!(unsafe { mid_ecs_commands_new_for_world(ptr::null()) }.is_null());
+        // SAFETY: `world` is a live handle.
+        let commands = unsafe { mid_ecs_commands_new_for_world(world) };
         assert!(!commands.is_null());
         // SAFETY: `commands` is non-null, just created, not yet freed;
         // NULL is the documented safe-no-op case.
@@ -4701,13 +4860,14 @@ mod tests {
             assert_eq!(mid_ecs_commands_spawn_count(commands), 0);
             mid_ecs_commands_free(commands);
             mid_ecs_commands_free(std::ptr::null_mut());
+            mid_ecs_world_free(world);
         }
     }
 
     #[test]
     fn commands_spawn_applies_only_at_apply_and_returns_the_entities() {
         let world = mid_ecs_world_new();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(world) };
         // SAFETY: both handles non-null and not freed for this block; `out`
         // is valid for the 3 elements the apply may write.
         unsafe {
@@ -4739,7 +4899,7 @@ mod tests {
     #[test]
     fn commands_apply_writes_only_the_spawned_prefix_of_a_roomy_buffer() {
         let world = mid_ecs_world_new();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(world) };
         // SAFETY: handles non-null and live; `out` valid for 5 elements.
         unsafe {
             mid_ecs_commands_spawn(commands);
@@ -4760,7 +4920,7 @@ mod tests {
     #[test]
     fn commands_apply_with_a_too_small_buffer_applies_nothing_and_a_retry_works() {
         let world = mid_ecs_world_new();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(world) };
         // SAFETY: handles non-null and live; `out` valid for 5 elements, of
         // which the calls below are told 2, then 3.
         unsafe {
@@ -4799,7 +4959,7 @@ mod tests {
     #[test]
     fn commands_apply_null_buffer_is_too_small_with_spawns_and_fine_without() {
         let world = mid_ecs_world_new();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(world) };
         // SAFETY: handles non-null and live; NULL `out_entities` is the case
         // under test and is documented as allowed only with no spawns.
         unsafe {
@@ -4831,7 +4991,7 @@ mod tests {
     #[test]
     fn commands_despawn_runs_at_apply_and_dead_or_bogus_values_are_a_no_op() {
         let world = mid_ecs_world_new();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(world) };
         // SAFETY: handles non-null and live for this block.
         unsafe {
             let live = mid_ecs_world_spawn(world);
@@ -4865,7 +5025,7 @@ mod tests {
     #[test]
     fn commands_despawn_of_a_stale_handle_spares_the_entity_that_reused_the_slot() {
         let world = mid_ecs_world_new();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(world) };
         // SAFETY: handles non-null and live for this block.
         unsafe {
             let stale = mid_ecs_world_spawn(world);
@@ -4888,7 +5048,7 @@ mod tests {
         // of its own, and the buffer is in spawn order.
         let queued = mid_ecs_world_new();
         let direct = mid_ecs_world_new();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(queued) };
         // SAFETY: handles non-null and live; `out` valid for 2 elements.
         unsafe {
             for w in [queued, direct] {
@@ -4913,7 +5073,7 @@ mod tests {
     #[test]
     fn commands_clear_drops_pending_unrun_and_a_second_apply_is_empty() {
         let world = mid_ecs_world_new();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(world) };
         // SAFETY: handles non-null and live for this block.
         unsafe {
             mid_ecs_commands_spawn(commands);
@@ -4953,7 +5113,7 @@ mod tests {
         let null_cmds: *mut MidEcsCommands = std::ptr::null_mut();
         let null_world: *mut MidEcsWorld = std::ptr::null_mut();
         let world = mid_ecs_world_new();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(world) };
         let null = MidEcsStatus::NullPointer as i32;
         // SAFETY: NULL is the documented case for each call; the live
         // handles are valid and freed at the end.
@@ -5463,7 +5623,7 @@ mod tests {
             20u32.to_ne_bytes(),
             99u32.to_ne_bytes(),
         );
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(f.world) };
         // SAFETY: both handles are live; every buffer is valid for 4 bytes.
         unsafe {
             assert_eq!(mid_ecs_commands_spawn(commands), MidEcsStatus::Ok as i32);
@@ -5527,7 +5687,7 @@ mod tests {
         let f = write_fixture();
         let victim = f.plain_entities[0];
         let value = 5u32.to_ne_bytes();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(f.world) };
         // SAFETY: both handles are live; `value` is valid for 4 bytes.
         unsafe {
             assert_eq!(mid_ecs_commands_spawn(commands), MidEcsStatus::Ok as i32);
@@ -5629,7 +5789,7 @@ mod tests {
         let f = write_fixture();
         let (dead, present) = (f.plain_entities[0], f.plain_entities[1]);
         let value = 7u32.to_ne_bytes();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(f.world) };
         // SAFETY: all handles are live; `value` is valid for 4 bytes.
         unsafe {
             // Valid when queued: a live entity, and one that has Health already.
@@ -5678,7 +5838,7 @@ mod tests {
         let f = write_fixture();
         let other = mid_ecs_world_new();
         let value = 7u32.to_ne_bytes();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(other) };
         // SAFETY: all handles are live; `value` is valid for 4 bytes.
         unsafe {
             assert_eq!(mid_ecs_commands_spawn(commands), MidEcsStatus::Ok as i32);
@@ -5806,7 +5966,7 @@ mod tests {
         let f = write_fixture();
         let victim = f.plain_entities[0];
         let value = 5u32.to_ne_bytes();
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(f.world) };
         // SAFETY: both handles are live; `value` is valid for 4 bytes.
         unsafe {
             // Remove Health, then give the same entity a FlagB, in order.
@@ -5874,7 +6034,7 @@ mod tests {
     fn queued_removes_that_no_longer_apply_are_no_ops_at_apply() {
         let f = write_fixture();
         let (dead, lacks) = (f.plain_entities[0], f.plain_entities[1]);
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(f.world) };
         // SAFETY: all handles are live.
         unsafe {
             // Valid when queued: a live entity, and a writable component the
@@ -5901,18 +6061,21 @@ mod tests {
             assert_eq!(hp_values(f.world), vec![2, 3]);
 
             // A queue validated against this world, applied to one that has
-            // never heard of the component: a no-op, not a panic.
+            // never heard of the component: a no-op, not a panic. (The queue
+            // is made for `other`; `f.world` is only read to validate.)
             let other = mid_ecs_world_new();
             let victim = mid_ecs_world_spawn(other);
+            let for_other = mid_ecs_commands_new_for_world(other);
             assert_eq!(
-                mid_ecs_commands_static_component_remove(commands, f.world, victim, f.health),
+                mid_ecs_commands_static_component_remove(for_other, f.world, victim, f.health),
                 MidEcsStatus::Ok as i32
             );
             assert_eq!(
-                mid_ecs_commands_apply(commands, other, std::ptr::null_mut(), 0),
+                mid_ecs_commands_apply(for_other, other, std::ptr::null_mut(), 0),
                 0
             );
             assert!(mid_ecs_world_is_alive(other, victim));
+            mid_ecs_commands_free(for_other);
             mid_ecs_commands_free(commands);
             mid_ecs_world_free(other);
             mid_ecs_world_free(f.world);
@@ -6129,7 +6292,7 @@ mod tests {
             11u32.to_ne_bytes(),
             21u32.to_ne_bytes(),
         );
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(f.world) };
         // SAFETY: both handles are live; every buffer outlives its call.
         unsafe {
             assert_eq!(mid_ecs_commands_spawn(commands), MidEcsStatus::Ok as i32);
@@ -6199,7 +6362,7 @@ mod tests {
         let f = write_fixture();
         let victim = f.plain_entities[0];
         let (a, bad) = (5u32.to_ne_bytes(), [1u8; 3]);
-        let commands = mid_ecs_commands_new();
+        let commands = unsafe { mid_ecs_commands_new_for_world(f.world) };
         // SAFETY: both handles are live; every buffer outlives its call.
         unsafe {
             assert_eq!(mid_ecs_commands_spawn(commands), MidEcsStatus::Ok as i32);
@@ -6623,7 +6786,7 @@ mod tests {
         // A queued removal records when it runs, not when it is queued.
         // SAFETY: `w.ptr` is live; `q` is a fresh queue freed below.
         unsafe {
-            let q = mid_ecs_commands_new();
+            let q = unsafe { mid_ecs_commands_new_for_world(w.ptr) };
             assert_eq!(mid_ecs_commands_static_component_remove(q, w.ptr, e1, w.hp), OK);
             assert_eq!(w.since(false, w.hp, t0), vec![e0], "queued, not yet run");
             assert_eq!(mid_ecs_commands_apply(q, w.ptr, ptr::null_mut(), 0), 0);
@@ -8143,7 +8306,7 @@ mod tests {
         // can be stored in other data before the queue is applied.
         // SAFETY: `w.ptr` is live; `q` is a fresh queue freed below.
         unsafe {
-            let q = mid_ecs_commands_new();
+            let q = unsafe { mid_ecs_commands_new_for_world(w.ptr) };
             let bytes = 99u32.to_ne_bytes();
             assert_eq!(
                 mid_ecs_commands_static_component_insert(q, w.ptr, reserved, w.a, bytes.as_ptr(), 4),
@@ -8162,7 +8325,7 @@ mod tests {
         // SAFETY: `w.ptr` is live; `q` is a fresh queue freed below.
         unsafe {
             let unused = mid_ecs_world_spawn(w.ptr);
-            let q = mid_ecs_commands_new();
+            let q = unsafe { mid_ecs_commands_new_for_world(w.ptr) };
             mid_ecs_commands_clear(q);
             mid_ecs_commands_free(q);
             assert!(mid_ecs_world_is_alive(w.ptr, unused));

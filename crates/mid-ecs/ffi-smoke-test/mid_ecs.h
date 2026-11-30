@@ -155,9 +155,15 @@ int32_t mid_ecs_world_despawn_children(MidEcsWorld *world, uint64_t parent);
 
 typedef struct MidEcsCommands MidEcsCommands;
 
-// Creates an empty queue. Never returns NULL. Free with
-// mid_ecs_commands_free.
-MidEcsCommands *mid_ecs_commands_new(void);
+// Creates an empty queue for `world`. The queue reserves its entity ids
+// from that world and can only be applied to it; `world` is not retained.
+// Returns NULL if `world` is NULL. Free with mid_ecs_commands_free.
+//
+// This replaces mid_ecs_commands_new(void): a queue needs a world to hand
+// out real entity ids when a spawn is queued. The old name is gone on
+// purpose, so an old caller fails to link instead of passing a garbage
+// pointer.
+MidEcsCommands *mid_ecs_commands_new_for_world(const MidEcsWorld *world);
 
 // Frees a queue; anything still queued is dropped unapplied. Safe on NULL.
 void mid_ecs_commands_free(MidEcsCommands *commands);
@@ -173,10 +179,22 @@ size_t mid_ecs_commands_spawn_count(const MidEcsCommands *commands);
 // MID_ECS_OK.
 int32_t mid_ecs_commands_clear(MidEcsCommands *commands);
 
-// Queues a spawn; the entity exists only after apply, which returns the
-// spawned entities in the order their spawns were queued.
-// MID_ECS_NULL_POINTER on NULL, else MID_ECS_OK.
+// Queues a spawn. The entity id is reserved at once (see
+// mid_ecs_commands_spawned_entity) but the entity is not alive until
+// apply, which returns the spawned entities in the order their spawns were
+// queued. MID_ECS_NULL_POINTER on NULL, else MID_ECS_OK.
 int32_t mid_ecs_commands_spawn(MidEcsCommands *commands);
+
+// Writes to *out_entity the id the `spawn_index`th queued spawn reserved,
+// counting from 0 in the order mid_ecs_commands_spawn was called since the
+// last apply or clear. The id can be used at once (as the target of a
+// queued insert, for example), but the entity is not alive until apply; it
+// is the value apply later writes at that position. MID_ECS_OK,
+// MID_ECS_NULL_POINTER (NULL queue or NULL out_entity) or MID_ECS_NOT_FOUND
+// (spawn_index not below the number of spawns queued). *out_entity is
+// untouched on an error.
+int32_t mid_ecs_commands_spawned_entity(const MidEcsCommands *commands, size_t spawn_index,
+                                        uint64_t *out_entity);
 
 // Queues a despawn of `entity`. Liveness is checked when the command
 // runs, not now: a dead, stale or bogus value is then a safe no-op and
@@ -192,7 +210,8 @@ int32_t mid_ecs_commands_despawn(MidEcsCommands *commands, uint64_t entity);
 // MID_ECS_BUFFER_TOO_SMALL and NOTHING is applied, so call again with a
 // bigger buffer. With no spawns waiting, out_entities may be NULL.
 // Returns the number of entities written (>= 0), or MID_ECS_NULL_POINTER /
-// MID_ECS_BUFFER_TOO_SMALL.
+// MID_ECS_INVALID_ARGUMENT (the queue was made for a different world,
+// checked before anything runs) / MID_ECS_BUFFER_TOO_SMALL.
 int32_t mid_ecs_commands_apply(MidEcsCommands *commands, MidEcsWorld *world,
                                uint64_t *out_entities, size_t out_capacity);
 

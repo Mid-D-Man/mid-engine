@@ -1,3 +1,8 @@
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/mid-ecs.md, section "Commands: `commands.rs` (`CommandQueue`,
+// `Commands`, `EntityCommands`)", and "entity_alloc.rs" for reserved ids
+// ============================================================================
 //! Deferred structural changes: queue them while a query borrows the
 //! [`World`], apply them afterwards.
 //!
@@ -16,7 +21,7 @@
 //! let doomed = world.spawn();
 //! world.insert_static(doomed, Health(0));
 //!
-//! let mut queue = CommandQueue::new();
+//! let mut queue = CommandQueue::new(&world);
 //! {
 //!     let mut commands = queue.commands();
 //!     for (entity, health) in world.query_static::<Health>() {
@@ -39,14 +44,16 @@
 //!   component the entity already has is a no-op (the first value stays).
 //! - **Byte inserts.** [`EntityCommands::insert_static_bytes`] is the
 //!   type-erased insert (and [`EntityCommands::remove_static_by_id`] the
-//!   type-erased removal) for components registered writable for the FFI; a
-//!   queued spawn can be addressed by index with
-//!   [`Commands::queued_spawn`].
-//! - **Spawning.** [`Commands::spawn`] cannot hand back a real [`Entity`]:
-//!   nothing is allocated until `apply`. It returns an [`EntityCommands`]
-//!   that targets the entity the spawn will produce, so
-//!   `commands.spawn().insert_static(a).insert_static(b)` works. The real
-//!   entities come back from [`CommandQueue::apply`], in spawn order.
+//!   type-erased removal) for components registered writable for the FFI.
+//! - **Spawning.** [`Commands::spawn`] reserves a real [`Entity`] id at
+//!   once (see `entity_alloc.rs`) and returns an [`EntityCommands`] for it,
+//!   so `commands.spawn().insert_static(a).insert_static(b)` works and
+//!   [`EntityCommands::id`] can hand the id on in the same system. The id
+//!   is not alive until the queue is applied. [`CommandQueue::apply`]
+//!   returns the spawned entities in spawn order. A queue that is cleared
+//!   or dropped unapplied gives its reserved ids back.
+//! - **One world.** A queue is made for one world ([`CommandQueue::new`])
+//!   and panics if it is applied to another.
 //! - **Generic escape hatch.** [`Commands::queue`] and
 //!   [`EntityCommands::queue`] take any closure, which is how Sparse Shell
 //!   components (`World::insert`) and anything else without a dedicated
@@ -59,55 +66,68 @@
 
 use crate::archetype::Bundle;
 use crate::component::ComponentId;
+use crate::entity_alloc::{RemoteAllocator, ReservedEntity};
 use crate::system::IntoSystem;
 use crate::world::{Entity, World};
 
-/// What a queued command acts on.
-#[derive(Clone, Copy)]
-enum Target {
-    /// An entity that already exists.
-    Entity(Entity),
-    /// The `n`th entity spawned by this queue since it was last applied
-    /// or cleared. Only ever issued by a spawn queued earlier, so it
-    /// always resolves.
-    Slot(usize),
-}
-
 enum Command {
-    /// Spawns an empty entity; pushes it onto the slot list.
-    Spawn,
-    /// Spawns an entity with a bundle; pushes it onto the slot list.
-    SpawnWith(Box<dyn FnOnce(&mut World) -> Entity + Send>),
-    Despawn(Target),
+    /// Spawns the reserved entity, empty.
+    Spawn(ReservedEntity),
+    /// Spawns the reserved entity with a bundle.
+    SpawnWith(
+        ReservedEntity,
+        Box<dyn FnOnce(&mut World, ReservedEntity) -> Entity + Send>,
+    ),
+    Despawn(Entity),
     /// Runs against one entity (inserts, custom per-entity commands).
-    OnEntity(Target, Box<dyn FnOnce(&mut World, Entity) + Send>),
+    OnEntity(Entity, Box<dyn FnOnce(&mut World, Entity) + Send>),
     /// A removal: a monomorphised function pointer, so no allocation.
-    Remove(Target, fn(&mut World, Entity)),
+    Remove(Entity, fn(&mut World, Entity)),
     OnWorld(Box<dyn FnOnce(&mut World) + Send>),
-    /// [`World::set_parent`] between two targets, either of which may be a
-    /// queued spawn: the one command that has to resolve two.
-    Link { child: Target, parent: Target },
+    /// [`World::set_parent`] between two entities.
+    Link {
+        child: Entity,
+        parent: Entity,
+    },
 }
 
 /// An ordered buffer of deferred [`World`] changes. See the module docs.
-#[derive(Default)]
 pub struct CommandQueue {
     commands: Vec<Command>,
-    /// Spawns queued so far; the next spawn's slot index.
+    /// Spawns queued since the last apply or clear.
     spawns: usize,
+    /// Where this queue's reserved entity ids come from: the world it was
+    /// made for.
+    source: RemoteAllocator,
 }
 
 impl CommandQueue {
-    /// An empty queue.
-    pub fn new() -> Self {
-        Self::default()
+    /// An empty queue for `world`. It reserves entity ids from that world
+    /// and can only be applied to it.
+    pub fn new(world: &World) -> Self {
+        Self::from_source(world.remote_allocator())
     }
 
-    /// An empty queue with room for `capacity` commands before it grows.
-    pub fn with_capacity(capacity: usize) -> Self {
+    /// An empty queue for `world` with room for `capacity` commands before
+    /// it grows.
+    pub fn with_capacity(world: &World, capacity: usize) -> Self {
+        let mut queue = Self::new(world);
+        queue.commands.reserve(capacity);
+        queue
+    }
+
+    /// Whether this queue was made for `world`, which is the only world
+    /// [`Self::apply`] accepts.
+    #[inline]
+    pub fn is_for(&self, world: &World) -> bool {
+        world.is_entity_source(&self.source)
+    }
+
+    pub(crate) fn from_source(source: RemoteAllocator) -> Self {
         Self {
-            commands: Vec::with_capacity(capacity),
+            commands: Vec::new(),
             spawns: 0,
+            source,
         }
     }
 
@@ -130,7 +150,8 @@ impl CommandQueue {
         self.spawns
     }
 
-    /// Drops every waiting command without running it.
+    /// Drops every waiting command without running it. The entity ids the
+    /// queued spawns reserved go back to the world's allocator.
     pub fn clear(&mut self) {
         self.commands.clear();
         self.spawns = 0;
@@ -149,23 +170,31 @@ impl CommandQueue {
     /// spawn commands ran. The vector allocates only if something was
     /// spawned.
     ///
-    /// If a command panics, the commands after it are dropped unrun, the
-    /// queue is left empty and reusable, and the panic propagates.
+    /// If a command panics, the commands after it are dropped unrun (their
+    /// reserved ids go back to the allocator), the queue is left empty and
+    /// reusable, and the panic propagates.
+    ///
+    /// # Panics
+    /// If the queue was made for a different world.
     pub fn apply(&mut self, world: &mut World) -> Vec<Entity> {
+        assert!(
+            self.is_for(world),
+            "a CommandQueue was applied to a different World than the one it was made for"
+        );
         let mut spawned = Vec::with_capacity(self.spawns);
         self.spawns = 0;
         for command in self.commands.drain(..) {
             match command {
-                Command::Spawn => spawned.push(world.spawn()),
-                Command::SpawnWith(spawn) => spawned.push(spawn(world)),
-                Command::Despawn(target) => {
-                    world.despawn(resolve(target, &spawned));
+                Command::Spawn(reservation) => spawned.push(world.spawn_reserved(reservation)),
+                Command::SpawnWith(reservation, spawn) => spawned.push(spawn(world, reservation)),
+                Command::Despawn(entity) => {
+                    world.despawn(entity);
                 }
-                Command::OnEntity(target, run) => run(world, resolve(target, &spawned)),
-                Command::Remove(target, run) => run(world, resolve(target, &spawned)),
+                Command::OnEntity(entity, run) => run(world, entity),
+                Command::Remove(entity, run) => run(world, entity),
                 Command::OnWorld(run) => run(world),
                 Command::Link { child, parent } => {
-                    let _ = world.set_parent(resolve(child, &spawned), resolve(parent, &spawned));
+                    let _ = world.set_parent(child, parent);
                 }
             }
         }
@@ -176,12 +205,25 @@ impl CommandQueue {
         self.commands.push(command);
     }
 
-    /// Queues a spawn-type command and returns the slot it will fill.
-    fn push_spawn(&mut self, command: Command) -> Target {
-        let slot = self.spawns;
+    /// Reserves an id and queues the spawn of it.
+    fn push_spawn(&mut self) -> Entity {
+        let reservation = self.source.reserve();
+        let entity = reservation.entity();
         self.spawns += 1;
-        self.commands.push(command);
-        Target::Slot(slot)
+        self.commands.push(Command::Spawn(reservation));
+        entity
+    }
+
+    /// Reserves an id and queues the spawn of it with `spawn`.
+    fn push_spawn_with(
+        &mut self,
+        spawn: Box<dyn FnOnce(&mut World, ReservedEntity) -> Entity + Send>,
+    ) -> Entity {
+        let reservation = self.source.reserve();
+        let entity = reservation.entity();
+        self.spawns += 1;
+        self.commands.push(Command::SpawnWith(reservation, spawn));
+        entity
     }
 }
 
@@ -193,14 +235,6 @@ impl std::fmt::Debug for CommandQueue {
     }
 }
 
-#[inline]
-fn resolve(target: Target, spawned: &[Entity]) -> Entity {
-    match target {
-        Target::Entity(entity) => entity,
-        Target::Slot(slot) => spawned[slot],
-    }
-}
-
 /// Records [`World`] changes onto a [`CommandQueue`]. Get one from
 /// [`CommandQueue::commands`].
 pub struct Commands<'q> {
@@ -208,10 +242,11 @@ pub struct Commands<'q> {
 }
 
 impl Commands<'_> {
-    /// Queues a spawn. The returned [`EntityCommands`] targets the entity
-    /// that spawn will produce.
+    /// Queues a spawn. The id is reserved now, so [`EntityCommands::id`] can
+    /// be used at once, but the entity is not alive until the queue is
+    /// applied. The returned [`EntityCommands`] targets it.
     pub fn spawn(&mut self) -> EntityCommands<'_> {
-        let target = self.queue.push_spawn(Command::Spawn);
+        let target = self.queue.push_spawn();
         EntityCommands {
             queue: &mut *self.queue,
             target,
@@ -224,9 +259,9 @@ impl Commands<'_> {
     pub fn spawn_bundle<B: Bundle + Send>(&mut self, bundle: B) -> EntityCommands<'_> {
         let target = self
             .queue
-            .push_spawn(Command::SpawnWith(Box::new(move |world| {
-                world.spawn_bundle(bundle)
-            })));
+            .push_spawn_with(Box::new(move |world, reservation| {
+                world.spawn_bundle_reserved(reservation, bundle)
+            }));
         EntityCommands {
             queue: &mut *self.queue,
             target,
@@ -237,28 +272,13 @@ impl Commands<'_> {
     pub fn entity(&mut self, entity: Entity) -> EntityCommands<'_> {
         EntityCommands {
             queue: &mut *self.queue,
-            target: Target::Entity(entity),
+            target: entity,
         }
-    }
-
-    /// Targets the entity the `index`th spawn queued since this queue was
-    /// last applied or cleared will produce, counting from 0 in the order
-    /// the spawns were queued, so changes can be queued onto it later than
-    /// the [`EntityCommands`] [`Self::spawn`] returned. `None` if fewer
-    /// than `index + 1` spawns are queued: a slot only resolves once its
-    /// spawn is queued, which is what lets a queued command always find its
-    /// entity. This is the way for a caller that cannot hold on to an
-    /// `EntityCommands` (a C caller) to address a queued spawn.
-    pub fn queued_spawn(&mut self, index: usize) -> Option<EntityCommands<'_>> {
-        (index < self.queue.spawns).then(|| EntityCommands {
-            queue: self.queue,
-            target: Target::Slot(index),
-        })
     }
 
     /// Queues [`World::despawn`].
     pub fn despawn(&mut self, entity: Entity) {
-        self.queue.push(Command::Despawn(Target::Entity(entity)));
+        self.queue.push(Command::Despawn(entity));
     }
 
     /// Queues [`World::insert_resource`].
@@ -307,14 +327,21 @@ impl Commands<'_> {
 }
 
 /// Records changes to one entity: either one that exists
-/// ([`Commands::entity`]) or the one a queued spawn will produce
+/// ([`Commands::entity`]) or one a queued spawn has reserved
 /// ([`Commands::spawn`]). Methods chain.
 pub struct EntityCommands<'q> {
     queue: &'q mut CommandQueue,
-    target: Target,
+    target: Entity,
 }
 
 impl EntityCommands<'_> {
+    /// The entity these commands target. For a queued spawn it is not alive
+    /// until the queue is applied.
+    #[inline]
+    pub fn id(&self) -> Entity {
+        self.target
+    }
+
     /// Queues [`World::insert_static`].
     pub fn insert_static<T: Send + 'static>(&mut self, component: T) -> &mut Self {
         self.queue.push(Command::OnEntity(
@@ -516,7 +543,7 @@ impl EntityCommands<'_> {
     /// use mid_ecs::{CommandQueue, World};
     ///
     /// let mut world = World::new();
-    /// let mut queue = CommandQueue::new();
+    /// let mut queue = CommandQueue::new(&world);
     /// queue.commands().spawn().with_children(|kids| {
     ///     kids.spawn();
     ///     kids.spawn();
@@ -543,15 +570,18 @@ impl EntityCommands<'_> {
 /// Spawns the children of one entity. See [`EntityCommands::with_children`].
 pub struct ChildSpawner<'q> {
     queue: &'q mut CommandQueue,
-    parent: Target,
+    parent: Entity,
 }
 
 impl ChildSpawner<'_> {
     /// Queues a spawn whose entity becomes the next child. The returned
     /// [`EntityCommands`] targets it, so components can be chained on.
     pub fn spawn(&mut self) -> EntityCommands<'_> {
-        let child = self.queue.push_spawn(Command::Spawn);
-        self.queue.push(Command::Link { child, parent: self.parent });
+        let child = self.queue.push_spawn();
+        self.queue.push(Command::Link {
+            child,
+            parent: self.parent,
+        });
         EntityCommands {
             queue: &mut *self.queue,
             target: child,
@@ -564,8 +594,13 @@ impl ChildSpawner<'_> {
     pub fn spawn_bundle<B: Bundle + Send>(&mut self, bundle: B) -> EntityCommands<'_> {
         let child = self
             .queue
-            .push_spawn(Command::SpawnWith(Box::new(move |world| world.spawn_bundle(bundle))));
-        self.queue.push(Command::Link { child, parent: self.parent });
+            .push_spawn_with(Box::new(move |world, reservation| {
+                world.spawn_bundle_reserved(reservation, bundle)
+            }));
+        self.queue.push(Command::Link {
+            child,
+            parent: self.parent,
+        });
         EntityCommands {
             queue: &mut *self.queue,
             target: child,
@@ -591,7 +626,8 @@ mod tests {
 
     #[test]
     fn new_queue_is_empty() {
-        let q = CommandQueue::new();
+        let world = World::new();
+        let q = CommandQueue::new(&world);
         assert!(q.is_empty());
         assert_eq!(q.len(), 0);
     }
@@ -599,7 +635,7 @@ mod tests {
     #[test]
     fn spawn_count_matches_what_apply_returns() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         assert_eq!(q.spawn_count(), 0);
         {
             let mut c = q.commands();
@@ -617,7 +653,8 @@ mod tests {
 
     #[test]
     fn spawn_count_resets_on_clear() {
-        let mut q = CommandQueue::new();
+        let world = World::new();
+        let mut q = CommandQueue::new(&world);
         q.commands().spawn();
         q.clear();
         assert_eq!(q.spawn_count(), 0);
@@ -626,7 +663,7 @@ mod tests {
     #[test]
     fn nothing_happens_until_apply() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands().spawn().insert_static(Pos(1.0));
         assert_eq!(world.entity_count(), 0);
         assert_eq!(q.len(), 2);
@@ -637,7 +674,7 @@ mod tests {
     #[test]
     fn spawn_returns_the_real_entities_in_order() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         {
             let mut c = q.commands();
             c.spawn().insert_static(Pos(1.0));
@@ -654,7 +691,7 @@ mod tests {
     #[test]
     fn apply_with_no_spawns_returns_an_empty_vec() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands().insert_resource(Score(1));
         assert!(q.apply(&mut world).is_empty());
     }
@@ -662,7 +699,7 @@ mod tests {
     #[test]
     fn chained_inserts_reach_the_spawned_entity() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands()
             .spawn()
             .insert_static(Pos(1.0))
@@ -677,7 +714,7 @@ mod tests {
     #[test]
     fn interleaved_spawns_each_get_their_own_inserts() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         {
             let mut c = q.commands();
             let mut a = c.spawn();
@@ -695,7 +732,7 @@ mod tests {
     #[test]
     fn spawn_bundle_attaches_every_component() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands().spawn_bundle((Pos(1.0), Vel(2.0)));
         let e = q.apply(&mut world)[0];
         assert_eq!(world.get_static::<Pos>(e), Some(&Pos(1.0)));
@@ -705,7 +742,7 @@ mod tests {
     #[test]
     fn spawn_bundle_target_accepts_further_commands() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands()
             .spawn_bundle((Pos(1.0), Vel(2.0)))
             .insert_static(Health(9));
@@ -719,7 +756,7 @@ mod tests {
         let mut world = World::new();
         let e = world.spawn();
         world.insert_static(e, Pos(1.0));
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         {
             let mut c = q.commands();
             c.entity(e).insert_static(Vel(5.0)).remove_static::<Pos>();
@@ -733,7 +770,7 @@ mod tests {
     fn bundle_insert_and_remove_on_an_existing_entity() {
         let mut world = World::new();
         let e = world.spawn();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands().entity(e).insert_bundle((Pos(1.0), Vel(2.0)));
         q.apply(&mut world);
         assert!(world.has_static::<Pos>(e) && world.has_static::<Vel>(e));
@@ -746,7 +783,7 @@ mod tests {
     fn despawn_an_existing_entity() {
         let mut world = World::new();
         let e = world.spawn();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands().despawn(e);
         assert!(world.is_alive(e));
         q.apply(&mut world);
@@ -757,7 +794,7 @@ mod tests {
     fn entity_commands_despawn_works_on_existing_and_spawned_targets() {
         let mut world = World::new();
         let e = world.spawn();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         {
             let mut c = q.commands();
             c.entity(e).despawn();
@@ -773,7 +810,7 @@ mod tests {
     fn commands_run_first_queued_first() {
         let mut world = World::new();
         let e = world.spawn();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         // Insert then remove: gone.
         q.commands()
             .entity(e)
@@ -797,7 +834,7 @@ mod tests {
         // entity already carries.
         let mut world = World::new();
         let e = world.spawn();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands()
             .entity(e)
             .insert_static(Health(1))
@@ -811,7 +848,7 @@ mod tests {
         let mut world = World::new();
         let e = world.spawn();
         world.despawn(e);
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         {
             let mut c = q.commands();
             c.entity(e)
@@ -828,7 +865,7 @@ mod tests {
     fn a_command_after_an_earlier_despawn_does_nothing() {
         let mut world = World::new();
         let e = world.spawn();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         {
             let mut c = q.commands();
             c.despawn(e);
@@ -852,7 +889,7 @@ mod tests {
                 alive.push(e);
             }
         }
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         {
             let mut c = q.commands();
             for (e, h) in world.query_static::<Health>() {
@@ -876,7 +913,7 @@ mod tests {
             let e = world.spawn();
             world.insert_static(e, Pos(i as f32));
         }
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         {
             let mut c = q.commands();
             for (_, p) in world.query_static::<Pos>() {
@@ -892,7 +929,7 @@ mod tests {
     #[test]
     fn apply_leaves_the_queue_empty_and_reusable() {
         let mut world = World::new();
-        let mut q = CommandQueue::with_capacity(16);
+        let mut q = CommandQueue::with_capacity(&world, 16);
         q.commands().spawn().insert_static(Health(1));
         q.apply(&mut world);
         assert!(q.is_empty());
@@ -906,7 +943,7 @@ mod tests {
     #[test]
     fn slot_numbering_restarts_after_apply() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands().spawn();
         q.commands().spawn();
         let first = q.apply(&mut world);
@@ -922,7 +959,7 @@ mod tests {
     #[test]
     fn clear_drops_pending_commands_unrun_and_restarts_slot_numbering() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands().spawn().insert_static(Pos(1.0));
         q.clear();
         assert!(q.is_empty());
@@ -939,7 +976,7 @@ mod tests {
     fn dropping_a_queue_does_not_apply_it() {
         let mut world = World::new();
         {
-            let mut q = CommandQueue::new();
+            let mut q = CommandQueue::new(&world);
             q.commands().spawn();
         }
         assert_eq!(world.entity_count(), 0);
@@ -950,7 +987,7 @@ mod tests {
     #[test]
     fn resource_commands() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands().insert_resource(Score(10));
         q.apply(&mut world);
         assert_eq!(world.get_resource::<Score>(), Some(&Score(10)));
@@ -962,7 +999,7 @@ mod tests {
     #[test]
     fn custom_world_command_sees_earlier_effects() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         {
             let mut c = q.commands();
             c.insert_resource(Score(1));
@@ -978,7 +1015,7 @@ mod tests {
     #[test]
     fn custom_entity_command_reaches_sparse_shell() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands()
             .spawn()
             .queue(|w, e| {
@@ -993,7 +1030,7 @@ mod tests {
     #[test]
     fn a_panicking_command_drops_the_rest_and_leaves_the_queue_usable() {
         let mut world = World::new();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         {
             let mut c = q.commands();
             c.spawn().insert_static(Health(1));
@@ -1022,7 +1059,7 @@ mod tests {
         let mut tracker = ChangeTracker::new();
         tracker.update(&world);
         world.increment_change_tick();
-        let mut q = CommandQueue::new();
+        let mut q = CommandQueue::new(&world);
         q.commands().entity(e).insert_static(Health(1));
         q.apply(&mut world);
         let added: Vec<Entity> = world
@@ -1056,37 +1093,163 @@ mod tests {
     }
 
     #[test]
-    fn queued_spawn_targets_the_nth_queued_spawn_and_is_none_beyond_them() {
-        let mut queue = CommandQueue::new();
+    fn a_queued_spawn_reserves_a_real_id_that_is_alive_only_after_apply() {
+        let mut world = World::new();
+        let mut queue = CommandQueue::new(&world);
+        let (a, b) = {
+            let mut commands = queue.commands();
+            (
+                commands.spawn().id(),
+                commands.spawn_bundle((Pos(1.0),)).id(),
+            )
+        };
+        assert_ne!(a, b);
+        assert!(!world.is_alive(a) && !world.is_alive(b));
+        assert_eq!(world.entity_count(), 0);
+        let spawned = queue.apply(&mut world);
+        assert_eq!(
+            spawned,
+            vec![a, b],
+            "apply returns the reserved ids in spawn order"
+        );
+        assert!(world.is_alive(a) && world.is_alive(b));
+        assert_eq!(world.get_static::<Pos>(b), Some(&Pos(1.0)));
+    }
+
+    #[test]
+    fn a_reserved_id_can_be_handed_on_within_the_same_queue() {
+        let mut world = World::new();
+        let mut queue = CommandQueue::new(&world);
         {
             let mut commands = queue.commands();
-            assert!(commands.queued_spawn(0).is_none());
-            commands.spawn();
-            commands.spawn();
-            assert!(commands.queued_spawn(0).is_some());
-            assert!(commands.queued_spawn(1).is_some());
-            assert!(commands.queued_spawn(2).is_none());
-            assert!(commands.queued_spawn(usize::MAX).is_none());
+            let parent = commands.spawn().id();
+            commands.spawn().set_parent(parent);
+            commands.entity(parent).insert_static(Tag("p"));
         }
+        let spawned = queue.apply(&mut world);
+        assert_eq!(world.children(spawned[0]), &[spawned[1]]);
+        assert_eq!(world.get_static::<Tag>(spawned[0]), Some(&Tag("p")));
+    }
+
+    #[test]
+    fn a_cleared_queue_gives_its_reserved_ids_back_and_the_old_ids_stay_dead() {
+        let mut world = World::new();
+        let mut queue = CommandQueue::new(&world);
+        let stale = queue.commands().spawn().id();
         queue.clear();
-        assert!(queue.commands().queued_spawn(0).is_none());
+        assert_eq!(queue.spawn_count(), 0);
+        let reused = world.spawn();
+        assert_eq!(reused.index(), stale.index(), "the slot is reused");
+        assert_ne!(reused, stale);
+        assert!(world.is_alive(reused));
+        assert!(!world.is_alive(stale));
+    }
+
+    #[test]
+    fn a_dropped_queue_gives_its_reserved_ids_back() {
+        let mut world = World::new();
+        let first = {
+            let mut queue = CommandQueue::new(&world);
+            let id = queue.commands().spawn().id();
+            drop(queue);
+            id
+        };
+        assert_eq!(world.spawn().index(), first.index());
+    }
+
+    #[test]
+    #[should_panic(expected = "different World than the one it was made for")]
+    fn applying_a_queue_to_another_world_panics() {
+        let made_for = World::new();
+        let mut other = World::new();
+        let mut queue = CommandQueue::new(&made_for);
+        queue.commands().spawn();
+        queue.apply(&mut other);
+    }
+
+    /// A queue with no spawn in it holds no reservation to give the mistake
+    /// away, so the check on `apply` is the only thing between its
+    /// commands and the wrong world. Both worlds issue the same first id.
+    #[test]
+    fn a_queue_without_spawns_is_still_refused_by_another_world_and_runs_nothing() {
+        let mut made_for = World::new();
+        let mut other = World::new();
+        let in_made_for = made_for.spawn();
+        let in_other = other.spawn();
+        assert_eq!(in_made_for, in_other, "the test needs identical ids");
+        let mut queue = CommandQueue::new(&made_for);
+        queue.commands().entity(in_made_for).despawn();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            queue.apply(&mut other);
+        }));
+        assert!(result.is_err());
+        assert!(other.is_alive(in_other), "the wrong world was touched");
+        assert!(queue.is_for(&made_for) && !queue.is_for(&other));
+        queue.apply(&mut made_for);
+        assert!(!made_for.is_alive(in_made_for));
+    }
+
+    #[test]
+    fn a_failing_apply_hands_the_unrun_spawns_back() {
+        let mut world = World::new();
+        let mut queue = CommandQueue::new(&world);
+        let later = {
+            let mut commands = queue.commands();
+            commands.queue(|_| panic!("boom"));
+            commands.spawn().id()
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| queue.apply(&mut world)));
+        assert!(result.is_err());
+        assert!(queue.is_empty());
+        assert!(!world.is_alive(later));
+        assert_eq!(
+            world.spawn().index(),
+            later.index(),
+            "the unrun spawn's slot was returned"
+        );
+    }
+
+    #[test]
+    fn commands_on_another_thread_reserve_distinct_ids_through_the_remote_allocator() {
+        let mut world = World::new();
+        let remote = world.remote_allocator();
+        let reservations: Vec<_> = std::thread::scope(|s| {
+            (0..4)
+                .map(|_| {
+                    let remote = remote.clone();
+                    s.spawn(move || (0..100).map(|_| remote.reserve()).collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|h| h.join().unwrap())
+                .collect()
+        });
+        let ids: Vec<_> = reservations.iter().map(|r| r.entity()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_by_key(|e| e.as_ffi());
+        sorted.dedup();
+        assert_eq!(sorted.len(), 400);
+        assert!(ids.iter().all(|&e| !world.is_alive(e)));
+        for r in reservations {
+            world.spawn_reserved(r);
+        }
+        assert_eq!(world.entity_count(), 400);
+        assert!(ids.iter().all(|&e| world.is_alive(e)));
     }
 
     #[test]
     fn byte_inserts_on_queued_spawns_give_each_entity_its_own_components_in_order() {
         let (mut world, hp, mana) = byte_world();
-        let mut queue = CommandQueue::new();
+        let mut queue = CommandQueue::new(&world);
         {
             let mut commands = queue.commands();
-            commands.spawn();
-            commands.spawn();
+            let first = commands.spawn().id();
+            let second = commands.spawn().id();
             commands
-                .queued_spawn(1)
-                .unwrap()
+                .entity(second)
                 .insert_static_bytes(hp, &20u32.to_ne_bytes());
             commands
-                .queued_spawn(0)
-                .unwrap()
+                .entity(first)
                 .insert_static_bytes(hp, &10u32.to_ne_bytes())
                 .insert_static_bytes(mana, &5u32.to_ne_bytes());
         }
@@ -1103,7 +1266,7 @@ mod tests {
     fn a_byte_insert_onto_an_existing_entity_runs_at_apply_not_before() {
         let (mut world, hp, _) = byte_world();
         let e = world.spawn();
-        let mut queue = CommandQueue::new();
+        let mut queue = CommandQueue::new(&world);
         queue
             .commands()
             .entity(e)
@@ -1118,7 +1281,7 @@ mod tests {
         let (mut world, hp, _) = byte_world();
         let e = world.spawn();
         let mut bytes = 5u32.to_ne_bytes();
-        let mut queue = CommandQueue::new();
+        let mut queue = CommandQueue::new(&world);
         queue.commands().entity(e).insert_static_bytes(hp, &bytes);
         bytes = 99u32.to_ne_bytes();
         let _ = bytes;
@@ -1132,7 +1295,7 @@ mod tests {
         let dead = world.spawn();
         let present = world.spawn();
         world.insert_static(present, Hp(1));
-        let mut queue = CommandQueue::new();
+        let mut queue = CommandQueue::new(&world);
         {
             let mut commands = queue.commands();
             commands
@@ -1158,7 +1321,7 @@ mod tests {
         let (mut world, hp, mana) = byte_world();
         let e = world.spawn();
         world.insert_static(e, Hp(1));
-        let mut queue = CommandQueue::new();
+        let mut queue = CommandQueue::new(&world);
         queue
             .commands()
             .entity(e)
@@ -1184,7 +1347,7 @@ mod tests {
         world.insert_static(dead, Hp(1));
         let lacks = world.spawn();
         world.insert_static(lacks, Hp(2));
-        let mut queue = CommandQueue::new();
+        let mut queue = CommandQueue::new(&world);
         {
             let mut commands = queue.commands();
             commands.entity(dead).remove_static_by_id(hp);
@@ -1207,17 +1370,14 @@ mod tests {
         let (mut world, hp, mana) = byte_world();
         let existing = world.spawn();
         world.insert_static(existing, Hp(1));
-        let mut queue = CommandQueue::new();
+        let mut queue = CommandQueue::new(&world);
         {
             let mut commands = queue.commands();
-            commands.spawn();
-            commands
-                .queued_spawn(0)
-                .unwrap()
-                .insert_static_bytes_many(&[
-                    (hp, &10u32.to_ne_bytes()[..]),
-                    (mana, &11u32.to_ne_bytes()[..]),
-                ]);
+            let spawned = commands.spawn().id();
+            commands.entity(spawned).insert_static_bytes_many(&[
+                (hp, &10u32.to_ne_bytes()[..]),
+                (mana, &11u32.to_ne_bytes()[..]),
+            ]);
             // On the existing entity: add a Mana, then drop both.
             commands
                 .entity(existing)
@@ -1236,7 +1396,7 @@ mod tests {
         let (mut world, hp, mana) = byte_world();
         let e = world.spawn();
         let mut bytes = 5u32.to_ne_bytes();
-        let mut queue = CommandQueue::new();
+        let mut queue = CommandQueue::new(&world);
         queue
             .commands()
             .entity(e)
@@ -1257,7 +1417,7 @@ mod tests {
         let has_only_hp = world.spawn();
         world.insert_static(has_only_hp, Hp(2));
         let four = 9u32.to_ne_bytes();
-        let mut queue = CommandQueue::new();
+        let mut queue = CommandQueue::new(&world);
         {
             let mut commands = queue.commands();
             commands
