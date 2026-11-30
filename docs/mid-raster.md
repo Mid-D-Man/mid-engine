@@ -18,8 +18,8 @@ What this slice is, against the A2 text of the roadmap:
   and wasm32.
 - **Not built yet:** a closed-form rounded rectangle and thick line as separate analytic functions; round caps,
   joins and dashes; gradients, images, shadows; text (A4 feeds glyph outlines to the path rasterizer); a
-  translucent destination (A12); SIMD; sparse accumulation for shapes much larger than the screen; the backend
-  that reads a `PaintItem` list (A3, which also adds the C API and the wasm host).
+  translucent destination (A12); SIMD; scratch memory that outlives a canvas; a smaller footprint for shapes much
+  larger than the surface. The backend that reads a `PaintItem` list is `mid-paint-cpu` (A3).
 
 ## Decisions
 
@@ -40,9 +40,12 @@ What this slice is, against the A2 text of the roadmap:
   coverage. A clip with a non-finite value is an empty clip, which keeps pushes and pops paired.
 - **The blend space is a canvas setting,** sRGB by default and linear light on request (the maintainer's answer
   to question 1 of B1).
-- **Memory.** The accumulator is dense, `(width + 1) * height` `i32` cells for the region a shape touches inside
-  the clip. That is fine for anything that fits the screen and wasteful for a shape far larger than the surface;
-  a sparse form is later work.
+- **Memory and time.** The cells are still one dense grid, `(width + 1) * height` `i32` for the region a shape
+  touches inside the clip, so memory is bounded by the clip and not by the shape. Since 2026-11-30 the grid lives
+  in a `Scratch` that a canvas keeps from one shape to the next, each row records the cells a segment reached,
+  and only those stretches are resolved and cleared. A long thin shape therefore costs its touched cells in time,
+  not its bounding box. The grid is not given back before the canvas drops, and a canvas is made per render today,
+  so each render pays one allocation for the largest region it draws.
 
 ## Modules
 
@@ -139,14 +142,26 @@ implicit closing, non-finite input).
 
 ### `cover.rs`
 
-**What it does:** `rasterize(segments, region, rule)` returns a `Mask` of 8-bit coverage; `bounds` gives the
-pixels a segment list touches; `FillRule` is `NonZero` or `EvenOdd`.
+**What it does:** `rasterize_runs(segments, region, rule, scratch, emit)` reports the covered pixels as runs of one
+nonzero coverage, in row order; `rasterize(segments, region, rule)` returns the same coverage as a dense `Mask` of
+8-bit values; `Scratch` is the memory the first one reuses; `bounds` gives the pixels a segment list touches;
+`FillRule` is `NonZero` or `EvenOdd`. The canvas uses the runs. The mask stays for tests and for callers that want
+a buffer.
 
 **How it works:** each segment is cut at the rows of the region, and within a row at the cell boundaries. Each
 piece adds `d * (256 - f)` to the cell it lies in and `d * f` to the next, where `d` is its height and `f` the
 mean x inside the cell, so the pair always sums to `d * 256`. The running sum of a row, in 1/65536 pixel, is the
 winding area: non-zero clamps its magnitude to one pixel, even-odd folds it modulo two. Coverage is
 `(area * 255 + 32768) >> 16`, which maps a full pixel to 255.
+
+**The sparse resolve (2026-11-30):** each row keeps the leftmost and the rightmost cell any piece touched. Left of
+that stretch the sum is zero, so nothing is read there. Inside it the running sum is walked cell by cell and cells
+with equal coverage are joined into one run. Right of it the sum does not change, so if the last coverage is
+nonzero the final run reaches the region's right edge. That happens for a shape cut by the right edge of the
+region, whose part beyond it is dropped; a shape that closes inside the region ends with coverage zero and emits
+nothing there. After a row is resolved its touched stretch is set back to zero, which is why the grid can be
+reused without clearing it whole. A canvas blends each run with one precomputed source, the same step the
+rectangle spans use.
 
 **Decisions:**
 - Positions inside a segment come from one rounding formula applied to the original end points (`x_at`,
@@ -157,6 +172,11 @@ winding area: non-zero clamps its magnitude to one pixel, even-odd folds it modu
   compares every pixel.
 - Cells accumulate with wrapping adds. Intermediate cells can leave the `i32` range while the running sum stays
   inside it, and modular arithmetic gives the right sum anyway.
+- The dense accumulator of the first slice is kept verbatim in `tests/sparse.rs` as the reference. The sparse
+  path has to give its bytes, not bytes within a tolerance.
+- A `Scratch` has a dirty flag set while a call runs. If the callback unwinds, the next call finds the flag set
+  and clears the whole grid before use, so a caught panic (the C API catches them) cannot leave stale cells that
+  show up as coverage in a later shape.
 - A guard at the top of `add` skips a segment wholly above or below the region. It is redundant (the row range
   is empty then) and is kept as a cheap early exit; one mutant that removes it survives for that reason.
 
@@ -166,7 +186,14 @@ random self-crossing polygons.
 
 **Tests:** `tests/coverage.rs` (26 tests: exact rectangles by closed form against the path rasterizer on 300
 random rectangles, areas, both fill rules, opposite windings, the window property, flattening, shapes) and
-`tests/oracle.rs`.
+`tests/oracle.rs`; `tests/sparse.rs` (9 tests: 1,500 random paths with lines, quadratics and cubics against
+random regions, down to one pixel wide, inside, straddling and missing the shape, under both fill rules, equal to
+the dense reference byte for byte and checked for ordered, disjoint, nonzero runs inside the region; a shape cut by
+the right edge; a shape left of the region; empty regions; a used scratch against a fresh one over 400 shapes; a
+scratch after a callback that panicked; a 1,500 pixel diagonal that must emit a number of runs in proportion to
+its length and not to its 2.25 million pixel box; the canvas against a pixel-at-a-time blend of the dense mask in
+both blend spaces with clips and translucent colors; and one canvas reusing its scratch over five shapes against a
+fresh canvas for each).
 
 ### `shapes.rs`
 
@@ -195,8 +222,10 @@ as `docs/mid-ui-contracts.md` section 2.5 asks.
   pixels whose whole width the rectangle covers have the same coverage, so the span is written in one go
   (`SurfaceMut::fill_span`) when the color is opaque and blended with one precomputed source when it is not.
   The output is identical to asking `rect_coverage` for every pixel, which the 69 tests and the golden hashes
-  confirm, and a full-screen clear or fill is about twice as fast. Every other shape builds a mask for the part of
-  its bounds that lies inside the clip and blends it.
+  confirm, and a full-screen clear or fill is about twice as fast. Every other shape is rasterized for the part of
+  its bounds that lies inside the clip into runs, with a scratch the canvas keeps, and each run is blended in
+  one step by the same function that writes the rectangle spans (the output is the pixel-at-a-time blend of the
+  mask, which `tests/sparse.rs` checks in both blend spaces).
 - Random garbage (3,000 shapes and clips built from random `f32` bit patterns, including NaN, infinities and
   huge values) neither panics nor hangs; that is tested.
 
@@ -208,18 +237,21 @@ hashes it computes with the pinned ones.
 
 ## Not built yet
 
-See the list in the overview. The cost of the dense accumulator shows in `docs/mid-paint-cpu.md`: the editor's 3D
-scenes, which are mostly long thin lines, take 5 to 10 ms per frame on one core here while the same screen drawn
-as rectangles takes under half a millisecond, and a line pays for the whole of its bounding box (*reasoned*,
-not profiled). A sparse form, keeping only the cells a shape touches and blending spans between them, is the
-next speed-up. Also open: the tolerance against `tiny-skia` is a measurement on a fixed set, not a
-bound; performance has not been measured at all; and the `PaintItem` list is not consumed yet (A3).
+See the list in the overview. The sparse accumulator is built (2026-11-30). What it did to the editor's scenes is in
+`docs/mid-paint-cpu.md`: lines were 93 to 98 percent of the render time in five of the seven scenes [run], the 3D
+scenes are 1.7 to 5.6 times faster with identical output [run], and the 2D scene is 13 percent slower, 0.62 to
+0.70 ms [run]. Still open:
+the tolerance against `tiny-skia` is a measurement on a fixed set, not a bound; speed on the phone has not been
+measured; blending itself (a read, the `over` formula and a write for every partly covered pixel) is now most of
+what is left in the 3D scenes and is the SIMD item; and a scratch that outlives the canvas would save the
+allocation each render makes.
 
 ## Verification status
 
 Sandbox only, rustc 1.97.1:
 
-- **69 tests pass:** 15 blend, 19 canvas, 26 coverage, 3 golden, 5 oracle, 1 doctest.
+- **78 tests pass:** 15 blend, 19 canvas, 26 coverage, 9 sparse, 3 golden, 5 oracle, 1 doctest. The 69 older
+  ones, golden hashes included, passed unchanged on the sparse accumulator.
 - **The oracle, `tiny-skia` 0.11.4,** on a 32 by 32 surface, white on transparent, anti-aliasing on, the same
   control points. The table is the largest and the mean difference over the pixels either side touches, on the
   0 to 255 scale, and the ceiling the test holds:
@@ -254,13 +286,21 @@ Sandbox only, rustc 1.97.1:
   before it was added), snapping ties in the clip, clip intersection, `from_f32` flooring, rectangle rounding,
   the circle constant, the line half width, the clip size, pop counting, the encode tie rule, the linear
   rounding offset and the surface length check.
+- **Mutants on the sparse code:** 16 more, 15 caught and 1 survived. They cover the row extents (min and max
+  swapped, one cell short on either side), sweeping into the extra column, the last run not reaching the edge, runs
+  that break only upward, the grid not cleared, the dirty cells not cleared, a grid one column too small, a row
+  index shifted, a run start shifted, untouched rows not skipped, the canvas dropping the last pixel of a run, the
+  mask writer off by one and the tail dropped. The survivor changes the even-odd modulus in the unchanged
+  `coverage` from 131072 to 131073: it moves a sum by one 65,536th of a pixel and only where the winding is two or
+  more, which no input in the suite turns into a different 8-bit value. Treated as near-equivalent, not covered.
 - **clippy** with `--all-targets --no-deps`: no diagnostics in `mid-raster`.
 - **wasm32:** `cargo check -p mid-raster --target wasm32-unknown-unknown` passes. A wasm32 module built from
   `tools/wasm-hash` and run in node (V8) computes the same three hashes as the x86_64 test: the golden scene in
   sRGB (`0x2a105a8f37715748`) and in linear light (`0xcbc2246818347507`), and the 300 random curved paths under
   both fill rules (`0xf856c062fb265d6f`) [run]. That is integer exactness between x86_64 and wasm32, on this
   scene and this path set.
-- **Not run:** aarch64 or 32-bit ARM (so the phone), rustc 1.75, rustfmt, real CI, speed.
+- **Not run:** aarch64 or 32-bit ARM (so the phone), rustc 1.75, rustfmt, real CI, speed on any machine but the
+  sandbox. The hashes above were taken again after the sparse change and are the same [run].
 
 ## CI and Workflows
 

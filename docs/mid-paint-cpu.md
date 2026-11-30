@@ -91,7 +91,8 @@ The C ABI, its header, its tests and the node check are in `docs/mid-paint-cpu-f
 
 ## Not built yet
 
-See the list in the overview. Also open: the speed of long thin shapes (below), and the phone.
+See the list in the overview. Also open: the phone, and what is left of the 3D scenes' time after the sparse
+accumulator (blending, below).
 
 ## Verification status
 
@@ -149,12 +150,39 @@ Sandbox only, rustc 1.97.1:
 
   The first version took 11.26 ms for the default scene and 16.33 ms for 5,000 cubes; filling the interior of a
   rectangle in spans (`mid-raster`, `canvas.rs` and `pixel.rs`) halved the first and cut the second by 39
-  percent with identical output, which the pinned hashes confirm. Where the rest goes was not profiled; the 2D
-  scene has no slanted lines and takes 0.47 ms, and the 3D scenes add many long thin lines, whose coverage
-  buffers are as large as their bounding boxes, so the dense accumulator of `mid-raster` is the likely cause
-  (*reasoned*, listed there as not built yet). This sandbox is not the phone: the number the roadmap wants, the
+  percent with identical output, which the pinned hashes confirm. The table is from a faster sandbox session than
+  the one below and is the state before the sparse accumulator. This sandbox is not the phone: the number the roadmap wants, the
   same scenes through the Console on the Galaxy A13 against the raylib host's 8.9 frames per second at 5,000
   cubes, has not been taken.
+- **Where the 3D time went, and the sparse accumulator (2026-11-30).** Timing only the lines of each scene (clip
+  items kept) against the whole scene, on the dense accumulator: lines took 7.4 of 7.5 ms in the default scene,
+  7.3 of 7.5 in play, 7.3 of 7.8 in selected, 8.6 of 9.0 in 200 cubes and 13.7 of 14.0 in 5,000 cubes, while
+  all rectangles and rounded rectangles together took under 0.7 ms [run]; the 1,000 cube profile was too noisy to
+  give a share. The default scene has 186 lines of 182 pixels on average and a summed bounding box of 9.4 million
+  pixels, which is the dense cost the diagnosis expected. The change in `mid-raster` (`cover.rs`, `canvas.rs`,
+  `docs/mid-raster.md`) records the cells each row touched and resolves only those. Same machine, old and new
+  build run alternately 12 times, minimum of each, in milliseconds:
+
+  | Scene | Dense | Sparse | Ratio |
+  |---|---|---|---|
+  | default | 7.49 | 1.55 | 4.8x |
+  | play | 7.45 | 1.32 | 5.6x |
+  | selected | 7.75 | 1.41 | 5.5x |
+  | 2D | 0.62 | 0.70 | 0.89x |
+  | 200 cubes | 8.85 | 2.54 | 3.5x |
+  | 1,000 cubes | 10.19 | 4.05 | 2.5x |
+  | 5,000 cubes | 13.86 | 8.23 | 1.7x |
+
+  This machine runs the dense build slower than the table above, so only the ratios compare. The output is
+  identical: the pinned golden hashes pass on x86_64 and under wasm32, the C ABI self-test hash is unchanged
+  (`0xa4f2d86c3ef10871`), and the dense accumulator survives in `mid-raster`'s tests as a byte-for-byte reference.
+  Two costs remain. The 2D scene got 13 percent slower (0.06 ms): its 74 grid lines are one pixel wide and 470
+  rows tall, one cell per row, and the row bookkeeping costs about 2 ns a row that the dense walk did not pay.
+  Merging the two extent arrays into one gained 3 percent on the 3D scenes. Forcing `fill_span` to inline, and
+  clearing short stretches with plain stores, were each tried and changed nothing beyond noise, so both were left
+  out. In the 5,000 cube scene building and flattening the paths is about 1.4 ms of the 8 ms, so most of what is
+  left is the blend of each partly covered pixel (a read, `over` and a write), which the SIMD item addresses.
+  This is a sandbox number, not the phone's.
 - **Not run:** the phone, 32-bit ARM, rustc 1.75, rustfmt, real CI, the browser (`ImageData` itself).
 
 ## CI and Workflows

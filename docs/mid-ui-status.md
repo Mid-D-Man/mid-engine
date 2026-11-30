@@ -1,6 +1,6 @@
 # mid-ui: where it stands, and the road to an editor on its own UI
 
-Status: **kept current**. First written 2026-11-25, at the end of the research phase; last updated 2026-11-26 (B1 answered). The plan is in
+Status: **kept current**. First written 2026-11-25, at the end of the research phase; last updated 2026-11-30 (sparse accumulator). The plan is in
 `docs/mid-ui-roadmap.md`; this document says what exists, what does not, and what to do next. Evidence tags
 as in the roadmap: **[src]**, **[doc]**, **[gap]**, **[run]**, *reasoned*.
 
@@ -71,7 +71,7 @@ collecting the phone baseline (P3).
 | Area | Built | Partly | Not started |
 |---|---|---|---|
 | Layout core | anchors, flow, fill weights, hit test, the size model (`Fit`, limits, shrinking, aspect, measure) | lazy rows (a function, not yet attached to a scroller) | percent sizes, layout priority, grids, baselines |
-| Draw and paint | a draw list; a paint list; a host; an own rasterizer (`mid-raster`); an own backend that reads the paint list (`mid-paint-cpu`) | the backend is not wired into a host and draws no text | sparse accumulation for long thin shapes, glyph runs (A4), a GPU backend (A11) |
+| Draw and paint | a draw list; a paint list; a host; an own rasterizer (`mid-raster`) with a sparse accumulator since 2026-11-30; an own backend that reads the paint list (`mid-paint-cpu`) | the backend is not wired into a host and draws no text | glyph runs (A4), SIMD blending, a GPU backend (A11) |
 | Text | a measure callback, a bundled font | | everything in tiers T1 to T4 |
 | Input | tap, drag, pinch | | focus, scroll, keyboard |
 | Widgets | | editor rows and buttons drawn by the editor core | a kit |
@@ -100,8 +100,9 @@ the roadmap, section "Decisions needed from the maintainer".
    numbers. It tests the 32-bit ARM link with `mid-ecs` and `rayon` for the first time and gives the baseline
    that A3 and A9 are compared with.
 2. **A3, the rest:** run the Editor Android APK with the CPU backend behind the C ABI and time the 1,000 and
-   5,000 cube scenes against the raylib host on the phone; make the sparse accumulator in `mid-raster` for
-   long thin lines, which is where the 3D scenes spend their time; wire the backend into a host.
+   5,000 cube scenes against the raylib host on the phone; wire the backend into a host. The sparse
+   accumulator in `mid-raster` is built (the 3D scenes are 1.7 to 5.6 times faster in the sandbox, `docs/mid-paint-cpu.md`);
+   the phone run is what is left of this item.
 3. **B2: the node-model benchmark** crate. A1 now gives it the pure solver (`solve.rs`, a flat breadth-first
    list in, rectangles out) to run in the three node shapes.
 4. **B3 and B4:** the `.mxui` v1 vocabulary now that the size model exists (B3), then input (B4) before A5.

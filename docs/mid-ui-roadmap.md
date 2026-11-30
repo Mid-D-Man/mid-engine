@@ -169,6 +169,11 @@ which the done-when text did not foresee. The 1,000 and 5,000 cube scenes were t
 the phone, so that part of the done-when is open. Text is missing until A4. The `ImageData` step was checked up
 to the typed array in node, not in a browser.
 
+*Update 2026-11-30:* the sparse accumulator of `mid-raster` is built. Lines were 93 to 98 percent of the 3D scenes'
+render time on the dense accumulator; now the 3D scenes are 1.7 to 5.6 times faster with identical bytes and the
+2D scene is 13 percent slower (numbers and the A/B method in `docs/mid-paint-cpu.md`). The phone is still the
+missing part of the done-when.
+
 ### A4. Text, tier T1 (roadmap U1, built properly)
 
 Needs A2 and the text types from B1. A font reader for `cmap`, `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`

@@ -8,7 +8,7 @@
 use mid_math::Color32;
 
 use crate::clip::{ClipStack, IRect};
-use crate::cover::{self, FillRule, Mask};
+use crate::cover::{self, FillRule, Scratch};
 use crate::fixed::{floor_div, from_f32, ONE};
 use crate::path::Path;
 use crate::pixel::{over, BlendSpace, SurfaceMut};
@@ -34,13 +34,20 @@ pub struct Canvas<'a> {
     clip: ClipStack,
     space: BlendSpace,
     stats: Stats,
+    scratch: Scratch,
 }
 
 impl<'a> Canvas<'a> {
     /// A canvas over `surface` that blends in sRGB.
     pub fn new(surface: SurfaceMut<'a>) -> Self {
         let bounds = IRect::new(0, 0, surface.width() as i32, surface.height() as i32);
-        Self { surface, clip: ClipStack::new(bounds), space: BlendSpace::Srgb, stats: Stats::default() }
+        Self {
+            surface,
+            clip: ClipStack::new(bounds),
+            space: BlendSpace::Srgb,
+            stats: Stats::default(),
+            scratch: Scratch::default(),
+        }
     }
 
     /// Chooses the blend space for everything drawn afterwards.
@@ -100,17 +107,6 @@ impl<'a> Canvas<'a> {
         let (ux, uy) = (x as u32, y as u32);
         let dst = self.surface.pixel(ux, uy);
         self.surface.set(ux, uy, over(dst, src, self.space));
-    }
-
-    fn blend_mask(&mut self, mask: &Mask, color: Color32) {
-        let r = mask.region;
-        let w = r.width() as usize;
-        for y in r.y0..r.y1 {
-            for x in r.x0..r.x1 {
-                let c = mask.data[(y - r.y0) as usize * w + (x - r.x0) as usize];
-                self.blend_at(x, y, color, c);
-            }
-        }
     }
 
     /// Fills an axis-aligned rectangle with exact coverage on its edges.
@@ -205,7 +201,11 @@ impl<'a> Canvas<'a> {
         if region.is_empty() {
             return;
         }
-        let mask = cover::rasterize(&segs, region, rule);
-        self.blend_mask(&mask, color);
+        // The scratch is taken out so the callback can borrow the canvas.
+        let mut scratch = std::mem::take(&mut self.scratch);
+        cover::rasterize_runs(&segs, region, rule, &mut scratch, &mut |y, x0, x1, c| {
+            self.fill_span(x0, x1, y, color, c);
+        });
+        self.scratch = scratch;
     }
 }
