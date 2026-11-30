@@ -20,9 +20,14 @@
 //! - `flecs_ecs_uncached`: the same dense query on an uncached query, which
 //!   is what `World::new_query` builds. Only present for
 //!   `dense_query_iteration`.
+//! - `flecs_ecs_query_per_parent`: `hierarchy_iterate_children` through one
+//!   cached query per parent instead of `each_child`. Only present there.
 //! - `flecs_ecs_with_world`: `spawn_single_component` with world creation and
 //!   teardown inside the timed region, as the mid-ecs and bevy_ecs variants of
 //!   that group are timed. Only present for `spawn_single_component`.
+//!
+//! The three `hierarchy_*` groups at the end of the file are flecs's side of
+//! the parent-child groups in `vs_bevy_ecs.rs`.
 //!
 //! Run: `cargo bench -p ecs-vs-bevy-ecs --features flecs --bench vs_flecs`
 
@@ -556,6 +561,167 @@ fn bench_remove_bundle(c: &mut Criterion) {
     g.finish();
 }
 
+// ── hierarchy groups ────────────────────────────────────────────────────
+//
+// Same tree and same three groups as the hierarchy section of
+// `vs_bevy_ecs.rs`: `HIER_PARENTS` parents with `HIER_CHILDREN` children
+// each, every child carrying one `FlecsPosition`. In flecs a child is an
+// entity with a `ChildOf` pair, so each parent with children gets a table of
+// its own: that fragmentation is part of what these groups measure.
+// `flecs_ecs_batched` wraps each child's two changes (the component and the
+// pair) in `World::defer`.
+
+const HIER_PARENTS: usize = 100;
+const HIER_CHILDREN: usize = N / HIER_PARENTS;
+
+#[inline(never)]
+fn flecs_hier_spawn_children(world: &World, parents: &[Entity]) {
+    for &p in parents {
+        for _ in 0..HIER_CHILDREN {
+            world.entity().set(POS).child_of(p);
+        }
+    }
+}
+
+#[inline(never)]
+fn flecs_hier_spawn_children_batched(world: &World, parents: &[Entity]) {
+    for &p in parents {
+        for _ in 0..HIER_CHILDREN {
+            world.defer(|| {
+                world.entity().set(POS).child_of(p);
+            });
+        }
+    }
+}
+
+/// The parents spawned, no children.
+fn flecs_hier_world() -> (World, Vec<Entity>) {
+    let world = new_world();
+    let parents = (0..HIER_PARENTS).map(|_| world.entity().id()).collect();
+    (world, parents)
+}
+
+fn flecs_hier_tree() -> (World, Vec<Entity>) {
+    let (world, parents) = flecs_hier_world();
+    flecs_hier_spawn_children(&world, &parents);
+    (world, parents)
+}
+
+fn bench_hierarchy_spawn_children(c: &mut Criterion) {
+    let mut g = c.benchmark_group("hierarchy_spawn_children");
+
+    g.bench_function("flecs_ecs", |b| {
+        b.iter_batched(
+            flecs_hier_world,
+            |(world, parents)| {
+                flecs_hier_spawn_children(&world, &parents);
+                (world, parents)
+            },
+            BatchSize::LargeInput,
+        );
+    });
+
+    g.bench_function("flecs_ecs_batched", |b| {
+        b.iter_batched(
+            flecs_hier_world,
+            |(world, parents)| {
+                flecs_hier_spawn_children_batched(&world, &parents);
+                (world, parents)
+            },
+            BatchSize::LargeInput,
+        );
+    });
+
+    g.finish();
+}
+
+#[inline(never)]
+fn flecs_hier_sum(world: &World, parents: &[Entity]) -> f32 {
+    let mut sum = 0.0f32;
+    for &p in parents {
+        world.entity_from_id(p).each_child(|child| {
+            child.try_get::<&FlecsPosition>(|pos| sum += pos.x);
+        });
+    }
+    sum
+}
+
+// The other idiom: one cached query per parent, matching the children by
+// their `(ChildOf, parent)` pair and handing out `FlecsPosition`
+// directly. The queries are built outside the timed region.
+#[inline(never)]
+fn flecs_hier_sum_queries(queries: &[Query<&FlecsPosition>]) -> f32 {
+    let mut sum = 0.0f32;
+    for query in queries {
+        query.each(|pos| sum += pos.x);
+    }
+    sum
+}
+
+fn bench_hierarchy_iterate_children(c: &mut Criterion) {
+    // Read-only, so one world is built outside the loop and reused.
+    let mut g = c.benchmark_group("hierarchy_iterate_children");
+
+    let (world, parents) = flecs_hier_tree();
+    assert_eq!(flecs_hier_sum(&world, &parents), N as f32);
+    g.bench_function("flecs_ecs", |b| {
+        b.iter(|| black_box(flecs_hier_sum(&world, &parents)));
+    });
+
+    let queries: Vec<Query<&FlecsPosition>> = parents
+        .iter()
+        .map(|&p| {
+            world
+                .query::<&FlecsPosition>()
+                .with((flecs::ChildOf::ID, p))
+                .set_cached()
+                .build()
+        })
+        .collect();
+    assert_eq!(flecs_hier_sum_queries(&queries), N as f32);
+    g.bench_function("flecs_ecs_query_per_parent", |b| {
+        b.iter(|| black_box(flecs_hier_sum_queries(&queries)));
+    });
+
+    g.finish();
+}
+
+#[inline(never)]
+fn flecs_hier_despawn(world: &World, parents: &[Entity]) {
+    for &p in parents {
+        world.entity_from_id(p).destruct();
+    }
+}
+
+fn bench_hierarchy_despawn_parents(c: &mut Criterion) {
+    let mut g = c.benchmark_group("hierarchy_despawn_parents");
+
+    // Once, outside the timing: a destructed parent takes its children along.
+    {
+        let (world, parents) = flecs_hier_tree();
+        let mut child = None;
+        world
+            .entity_from_id(parents[0])
+            .each_child(|c| child = Some(c.id()));
+        let child = child.expect("the first parent has children");
+        flecs_hier_despawn(&world, &parents);
+        assert!(!world.is_alive(child));
+    }
+
+    g.bench_function("flecs_ecs", |b| {
+        b.iter_batched(
+            flecs_hier_tree,
+            |(world, parents)| {
+                flecs_hier_despawn(&world, &parents);
+                (world, parents)
+            },
+            BatchSize::LargeInput,
+        );
+    });
+
+    g.finish();
+}
+
 criterion_group!(
     benches,
     bench_world_new_and_drop,
@@ -572,6 +738,9 @@ criterion_group!(
     bench_remove_single_component,
     bench_get_component_random_access,
     bench_insert_bundle_on_existing_entity,
-    bench_remove_bundle
+    bench_remove_bundle,
+    bench_hierarchy_spawn_children,
+    bench_hierarchy_iterate_children,
+    bench_hierarchy_despawn_parents
 );
 criterion_main!(benches);

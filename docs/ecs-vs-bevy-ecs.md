@@ -20,8 +20,9 @@ Two bench binaries share one set of group names:
 
 `scripts/bench_vs_bevy_ecs.py` reads the raw output of both and prints one table per group.
 
-Status on 2026-11-29: the flecs half compiles and every flecs group runs to completion in the AI
-sandbox (rustc 1.97.0). It has not run in CI yet, so there are no flecs numbers worth comparing.
+Status on 2026-11-29: the flecs half and the three hierarchy groups compile and run to completion in
+the AI sandbox (rustc 1.97.0). None of it has run in CI yet, so there are no flecs or hierarchy
+numbers worth comparing.
 
 ## Running it
 
@@ -64,15 +65,45 @@ sandbox at all (apt rustc 1.91 was below the `bevy_ecs` floor); that no longer h
 
 ### benches/vs_bevy_ecs.rs
 
-The `mid-ecs` and `bevy_ecs` groups. Not changed in the flecs pass. Its own top doc comment keeps
-its decision and history notes until the file is next touched.
+The `mid-ecs` and `bevy_ecs` groups. Its own top doc comment still keeps its older decision and
+history notes, which belong in this document and have not been moved yet.
 
-It was left alone on purpose. Past results in `docs/mid-ecs.md` were recorded against this binary.
-The closing entry of the `Iter2` investigation ("Builds #1 and #2 (Iter1 Isolated)") found that the
-dense query ratio depends on LTO and on how large the compilation unit is: once the unit grew, the
-compiler stopped resolving `Iter1::next` call sites. Adding a third engine to this binary would grow
-that unit, so the binary stays as it was and past builds stay comparable. Putting flecs in a
-separate bench behind a feature also keeps a flecs build problem away from the `bevy_ecs` leg.
+The flecs pass left this file alone on purpose. Past results in `docs/mid-ecs.md` were recorded
+against this binary. The closing entry of the `Iter2` investigation ("Builds #1 and #2 (Iter1
+Isolated)") found that the dense query ratio depends on LTO and on how large the compilation unit
+is: once the unit grew, the compiler stopped resolving `Iter1::next` call sites. Adding a third
+engine to this binary would grow that unit, so flecs went into a separate bench behind a feature,
+which also keeps a flecs build problem away from the `bevy_ecs` leg.
+
+On 2026-11-29 the maintainer chose to add the hierarchy groups (below) to this binary anyway, because
+the comparison needs them on the same footing as every other group. That grows the compilation unit
+by about 210 lines. The consequence to check on the first CI run after this change is
+`dense_query_iteration` and `query_static_single_component`: if the ratio against `bevy_ecs` moves
+from the recorded builds with no change to `mid-ecs`, the unit size is the likely cause and the
+groups should move to their own binary. The `mid-ecs` crate itself is unchanged.
+
+**Hierarchy groups.** Three groups share one tree: 100 parents with 100 children each, so `N` children
+in all, every child carrying one `Position` and the parents carrying nothing else. This is the shape of
+a scene graph, many small families. A single parent with 10,000 children is the opposite extreme and is
+not measured.
+
+| Group | What it does |
+|---|---|
+| `hierarchy_spawn_children` | spawns every child with its parent set, into a world that already holds the parents |
+| `hierarchy_iterate_children` | for each parent, walks its children and reads each child's `Position` |
+| `hierarchy_despawn_parents` | despawns each parent, which also despawns its children on all three engines |
+
+How each engine does it:
+
+- `mid-ecs` calls `World::enable_hierarchy` in setup, because the hooks that keep `Children` in step
+  are off until then. The child is `spawn_bundle((Position, ChildOf(parent)))`. Iteration reads
+  `World::children(parent)` and then `get_static::<Position>` per child. Despawn is `World::despawn`
+  on the parent, and the `Children` hook queues the cascade.
+- `bevy_ecs` spawns `(Position, ChildOf(parent))`, iterates `Children` and calls `World::get`, and
+  despawns with `World::despawn`, which follows `Children` because it is declared `linked_spawn`.
+- Each group asserts its result once, outside the timing: the iterate groups check that the sum
+  equals `N`, and the despawn group checks that a child of the first parent is dead afterwards on
+  every engine.
 
 ### benches/vs_flecs.rs
 
@@ -97,6 +128,9 @@ Adds a `flecs_ecs` variant to every group that exists in `vs_bevy_ecs.rs`, excep
 | `get_component_random_access` | `flecs_ecs` | `try_get::<&Position>` per entity id |
 | `insert_bundle_on_existing_entity` | `flecs_ecs`, `flecs_ecs_batched` | entities start with a tag; `set(Position).set(Velocity)` |
 | `remove_bundle_two_components` | `flecs_ecs`, `flecs_ecs_batched` | entities start with tag, `Position`, `Velocity`; remove the last two |
+| `hierarchy_spawn_children` | `flecs_ecs`, `flecs_ecs_batched` | `entity().set(Position).child_of(parent)` per child; the batched variant wraps each child in `World::defer` |
+| `hierarchy_iterate_children` | `flecs_ecs`, `flecs_ecs_query_per_parent` | `each_child` on the parent with `try_get::<&Position>` per child; the second variant uses one cached query per parent matching the `(ChildOf, parent)` pair, built outside the timing |
+| `hierarchy_despawn_parents` | `flecs_ecs` | `destruct` on each parent, which deletes its children through the `ChildOf` cleanup rule; the setup checks that a child is gone |
 
 Variant meaning:
 
@@ -109,6 +143,16 @@ Variant meaning:
 - `flecs_ecs_uncached` exists because `World::new_query` builds an uncached query, so it is what
   many flecs users end up running.
 - `flecs_ecs_with_world` exists because of the timing difference described below.
+- `flecs_ecs_query_per_parent` exists because flecs has two reasonable ways to visit a parent's
+  children and they differ a lot (see the next paragraph). `flecs_ecs` stays the `each_child` form
+  because it is the closest match to the children list the other two engines walk.
+
+The hierarchy shape matters more for flecs than for the other two. A child is an entity with a
+`ChildOf` pair, so every parent with children gets a table of its own, and 100 parents means 100
+tables. In the sandbox `each_child` with `try_get` per child took about 24 times as long as the
+per-parent query on the same tree (about 716 microseconds against about 30). That is a sandbox figure
+and we have not profiled why, so the gap is a reason to look at which idiom the comparison should use,
+not a result.
 
 Settings that change the answer, recorded here because the summary does not print them:
 
@@ -138,8 +182,8 @@ Settings that change the answer, recorded here because the summary does not prin
 - **Entities are held as ids** in a `Vec<Entity>` and turned into views per operation, because a
   flecs entity view borrows the world.
 
-Not covered: hierarchies or parent-child trees. The existing harness has no such group and none was
-added.
+Not covered: transform-style propagation (child to parent lookups) and deep trees. The hierarchy
+groups are one level, parent to children.
 
 ### scripts/bench_vs_bevy_ecs.py
 
@@ -148,8 +192,9 @@ be missing) and prints one markdown table per group. Rows from both files join b
 
 - A ratio column appears for `bevy_ecs` and for `flecs_ecs` when the group has that baseline and at
   least one other row. The baseline's own row reads `baseline`.
-- The `flecs_ecs` baseline matches that exact name, so `flecs_ecs_batched`, `flecs_ecs_uncached` and
-  `flecs_ecs_with_world` are compared against it instead of being mistaken for it.
+- The `flecs_ecs` baseline matches that exact name, so `flecs_ecs_batched`, `flecs_ecs_uncached`,
+  `flecs_ecs_with_world` and `flecs_ecs_query_per_parent` are compared against it instead of being
+  mistaken for it.
 - After the tables it prints three recaps: `mid-ecs` against `bevy_ecs`, `mid-ecs` against
   `flecs_ecs`, and `flecs_ecs` against `bevy_ecs`.
 - With no raw files it prints a one-line notice and exits cleanly.
@@ -157,8 +202,10 @@ be missing) and prints one markdown table per group. Rows from both files join b
 The badge thresholds are the ones in `scripts/bench_vs_mat4_fastest.py`. The script reports ratios
 and never explains them.
 
-The parser was checked on 2026-11-29 against the real flecs output from the sandbox plus
-hand-written `mid-ecs` and `bevy_ecs` lines. The ratios in that check were made up and mean nothing.
+The parser was checked on 2026-11-29 twice. The first check used the real flecs output from the
+sandbox plus hand-written `mid-ecs` and `bevy_ecs` lines, and its ratios mean nothing. The second used
+the real sandbox output of the three hierarchy groups from both binaries, which joined into three
+tables with all engines and variants in the right rows.
 
 ### .github/workflows/bench-vs-bevy-ecs.yml
 
@@ -228,7 +275,15 @@ bench, the flecs version lookup, diagnostics, the summary, and the raw-file uplo
 
 - Run the workflow once with `include_flecs` set to `yes` and check that the flecs leg builds on all
   three runner types.
-- Decide whether the `flecs_ecs` row in `spawn_single_component` should be the version that includes
-  world creation, to match the other two engines, or stay as is. Both rows are in the table.
-- Decide whether to add a parent-child group to both benches, since the comparison document lists a
-  tree workload that neither harness has.
+- Run the workflow once with the hierarchy groups in and compare `dense_query_iteration` and
+  `query_static_single_component` against the recorded builds, for the compilation unit effect
+  described under `vs_bevy_ecs.rs`.
+- Decide which flecs row is the baseline of `hierarchy_iterate_children`: `each_child` (now) or the
+  per-parent query. The two differ by an order of magnitude in the sandbox.
+- Measure the other tree shapes if the first CI numbers make them worth it: one parent with 10,000
+  children, and a deeper tree.
+- Move the history notes in the top doc comment of `vs_bevy_ecs.rs` into this document.
+
+Settled on 2026-11-29: the `flecs_ecs` row of `spawn_single_component` is the one with world creation
+excluded, as it is timed in the other groups. The `flecs_ecs_with_world` row stays next to it for the
+cost of a short-lived world. A parent-child group was added to both benches.

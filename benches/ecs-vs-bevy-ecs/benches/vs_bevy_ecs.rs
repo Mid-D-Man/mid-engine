@@ -1,3 +1,8 @@
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/ecs-vs-bevy-ecs.md, section "vs_bevy_ecs.rs"
+// ============================================================================
+
 //! Direct comparison of mid-ecs's storage engine against bevy_ecs's, on
 //! equivalent real workloads.
 //!
@@ -87,11 +92,16 @@
 //! `mutable_query_single_component` and `mutable_query_iteration` (see
 //! `bench_mutable_query_single_component`, and `docs/mid-ecs.md`, "Mutable
 //! queries" and "Mutable-query benches").
+//!
+//! Three more cover the parent-child hierarchy: `hierarchy_spawn_children`,
+//! `hierarchy_iterate_children` and `hierarchy_despawn_parents` (see the
+//! comment above `bench_hierarchy_spawn_children`).
 
+use bevy_ecs::hierarchy::{ChildOf as BevyChildOf, Children as BevyChildren};
 use bevy_ecs::prelude::{Component, Entity as BevyEntity, World as BevyWorld};
 use bevy_ecs::query::{With as BevyWith, Without as BevyWithout};
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, Criterion};
-use mid_ecs::{With as MidWith, Without as MidWithout, World as MidWorld};
+use mid_ecs::{ChildOf as MidChildOf, With as MidWith, Without as MidWithout, World as MidWorld};
 
 const N: usize = 10_000;
 
@@ -1165,6 +1175,203 @@ fn bench_remove_bundle(c: &mut Criterion) {
     g.finish();
 }
 
+// ── hierarchy groups ────────────────────────────────────────────────────
+//
+// Three groups over one tree shape: `HIER_PARENTS` parents with
+// `HIER_CHILDREN` children each, `N` children in all, every child carrying
+// one `Position`. The parents carry nothing else. The shape is many small
+// families, which is what a scene graph looks like; one parent with `N`
+// children is the other extreme and is not measured here.
+//
+// - `hierarchy_spawn_children`: spawn every child with its parent set.
+// - `hierarchy_iterate_children`: parent to children, reading each child's
+//   `Position`.
+// - `hierarchy_despawn_parents`: despawn each parent, which despawns its
+//   children too on all three engines (checked once before each group).
+//
+// mid-ecs and bevy_ecs both keep a `Children` list on the parent, kept in
+// step by hooks, and take the child as `spawn(Position, ChildOf(parent))`.
+// mid-ecs's hooks are off until `enable_hierarchy`, which the setup calls.
+
+const HIER_PARENTS: usize = 100;
+const HIER_CHILDREN: usize = N / HIER_PARENTS;
+
+#[inline(never)]
+fn mid_hier_spawn_children(world: &mut MidWorld, parents: &[mid_ecs::world::Entity]) {
+    for &p in parents {
+        for _ in 0..HIER_CHILDREN {
+            world.spawn_bundle((Position { x: 1.0, y: 2.0, z: 3.0 }, MidChildOf(p)));
+        }
+    }
+}
+
+#[inline(never)]
+fn bevy_hier_spawn_children(world: &mut BevyWorld, parents: &[BevyEntity]) {
+    for &p in parents {
+        for _ in 0..HIER_CHILDREN {
+            world.spawn((BevyPosition { x: 1.0, y: 2.0, z: 3.0 }, BevyChildOf(p)));
+        }
+    }
+}
+
+/// A world with the hierarchy enabled and the parents spawned, no children.
+fn mid_hier_world() -> (MidWorld, Vec<mid_ecs::world::Entity>) {
+    let mut world = MidWorld::new();
+    world.enable_hierarchy();
+    let parents = (0..HIER_PARENTS).map(|_| world.spawn()).collect();
+    (world, parents)
+}
+
+fn bevy_hier_world() -> (BevyWorld, Vec<BevyEntity>) {
+    let mut world = BevyWorld::new();
+    let parents = (0..HIER_PARENTS).map(|_| world.spawn_empty().id()).collect();
+    (world, parents)
+}
+
+fn mid_hier_tree() -> (MidWorld, Vec<mid_ecs::world::Entity>) {
+    let (mut world, parents) = mid_hier_world();
+    mid_hier_spawn_children(&mut world, &parents);
+    (world, parents)
+}
+
+fn bevy_hier_tree() -> (BevyWorld, Vec<BevyEntity>) {
+    let (mut world, parents) = bevy_hier_world();
+    bevy_hier_spawn_children(&mut world, &parents);
+    (world, parents)
+}
+
+fn bench_hierarchy_spawn_children(c: &mut Criterion) {
+    let mut g = c.benchmark_group("hierarchy_spawn_children");
+
+    g.bench_function("mid-ecs", |b| {
+        b.iter_batched(
+            mid_hier_world,
+            |(mut world, parents)| {
+                mid_hier_spawn_children(&mut world, &parents);
+                black_box((world, parents))
+            },
+            BatchSize::LargeInput,
+        );
+    });
+
+    g.bench_function("bevy_ecs", |b| {
+        b.iter_batched(
+            bevy_hier_world,
+            |(mut world, parents)| {
+                bevy_hier_spawn_children(&mut world, &parents);
+                black_box((world, parents))
+            },
+            BatchSize::LargeInput,
+        );
+    });
+
+    g.finish();
+}
+
+#[inline(never)]
+fn mid_hier_sum(world: &MidWorld, parents: &[mid_ecs::world::Entity]) -> f32 {
+    let mut sum = 0.0f32;
+    for &p in parents {
+        for &c in world.children(p) {
+            if let Some(pos) = world.get_static::<Position>(c) {
+                sum += pos.x;
+            }
+        }
+    }
+    sum
+}
+
+#[inline(never)]
+fn bevy_hier_sum(world: &BevyWorld, parents: &[BevyEntity]) -> f32 {
+    let mut sum = 0.0f32;
+    for &p in parents {
+        if let Some(children) = world.get::<BevyChildren>(p) {
+            for &c in children.iter() {
+                if let Some(pos) = world.get::<BevyPosition>(c) {
+                    sum += pos.x;
+                }
+            }
+        }
+    }
+    sum
+}
+
+fn bench_hierarchy_iterate_children(c: &mut Criterion) {
+    // Read-only, so one world is built outside the loop and reused.
+    let mut g = c.benchmark_group("hierarchy_iterate_children");
+    let expected = N as f32;
+
+    let (mid_world, mid_parents) = mid_hier_tree();
+    assert_eq!(mid_hier_sum(&mid_world, &mid_parents), expected);
+    g.bench_function("mid-ecs", |b| {
+        b.iter(|| black_box(mid_hier_sum(&mid_world, &mid_parents)));
+    });
+
+    let (bevy_world, bevy_parents) = bevy_hier_tree();
+    assert_eq!(bevy_hier_sum(&bevy_world, &bevy_parents), expected);
+    g.bench_function("bevy_ecs", |b| {
+        b.iter(|| black_box(bevy_hier_sum(&bevy_world, &bevy_parents)));
+    });
+
+    g.finish();
+}
+
+#[inline(never)]
+fn mid_hier_despawn(world: &mut MidWorld, parents: &[mid_ecs::world::Entity]) {
+    for &p in parents {
+        world.despawn(p);
+    }
+}
+
+#[inline(never)]
+fn bevy_hier_despawn(world: &mut BevyWorld, parents: &[BevyEntity]) {
+    for &p in parents {
+        world.despawn(p);
+    }
+}
+
+fn bench_hierarchy_despawn_parents(c: &mut Criterion) {
+    let mut g = c.benchmark_group("hierarchy_despawn_parents");
+
+    // Once, outside the timing: a despawned parent takes its children along.
+    {
+        let (mut world, parents) = mid_hier_tree();
+        let child = world.children(parents[0])[0];
+        mid_hier_despawn(&mut world, &parents);
+        assert!(!world.is_alive(child));
+    }
+    {
+        let (mut world, parents) = bevy_hier_tree();
+        let child = world.get::<BevyChildren>(parents[0]).unwrap()[0];
+        bevy_hier_despawn(&mut world, &parents);
+        assert!(world.get_entity(child).is_err());
+    }
+
+    g.bench_function("mid-ecs", |b| {
+        b.iter_batched(
+            mid_hier_tree,
+            |(mut world, parents)| {
+                mid_hier_despawn(&mut world, &parents);
+                black_box((world, parents))
+            },
+            BatchSize::LargeInput,
+        );
+    });
+
+    g.bench_function("bevy_ecs", |b| {
+        b.iter_batched(
+            bevy_hier_tree,
+            |(mut world, parents)| {
+                bevy_hier_despawn(&mut world, &parents);
+                black_box((world, parents))
+            },
+            BatchSize::LargeInput,
+        );
+    });
+
+    g.finish();
+}
+
 criterion_group!(
     benches,
     bench_spawn,
@@ -1181,6 +1388,9 @@ criterion_group!(
     bench_remove_single_component,
     bench_get_component_random_access,
     bench_insert_bundle_on_existing_entity,
-    bench_remove_bundle
+    bench_remove_bundle,
+    bench_hierarchy_spawn_children,
+    bench_hierarchy_iterate_children,
+    bench_hierarchy_despawn_parents
 );
 criterion_main!(benches);

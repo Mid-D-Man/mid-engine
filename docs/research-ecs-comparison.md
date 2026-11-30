@@ -357,7 +357,10 @@ that stood here before.
   (the earlier text said 1.97 for flecs), so stable CI clears both.
 - **Workloads.** All fourteen groups of `vs_bevy_ecs.rs` that have an engine in them got a flecs
   variant, with the same names, data and row counts. The spawn-and-propagate tree from the design
-  was not built, because the existing harness has no such group.
+  was not built at first. Three hierarchy groups were added to both binaries the same day:
+  `hierarchy_spawn_children`, `hierarchy_iterate_children` and `hierarchy_despawn_parents`, over 100
+  parents with 100 children each. They measure the parent-child case discussed under
+  "Relationships and hierarchies"; propagation down a deep tree is still not measured.
 - **Settings.** Queries are cached. The binding's `flecs_safety_locks` is on and cannot be turned
   off: with it off, `try_get` crashed in `flecs_ecs` 0.2.2, so the planned on and off pair is not
   possible. The C library is built in release mode. The flecs world is created outside every timed
