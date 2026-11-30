@@ -47,6 +47,8 @@ members = [
     "crates/mid-ui",
     "crates/mid-ui-mxui",
     "crates/mid-raster",
+    "crates/mid-paint-cpu",
+    "crates/mid-paint-cpu-ffi",
     "crates/mid-reflect",
     "crates/mid-editor",
     "crates/mid-editor-ffi",
