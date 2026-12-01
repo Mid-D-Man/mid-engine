@@ -49,7 +49,7 @@ use std::ops::Range;
 use super::iter_mut::select;
 use super::{Archetype, ArchetypeId, Archetypes, Column, RawColumn, Table};
 use crate::batching::{plan_batches, BatchingStrategy};
-use crate::component::ComponentId;
+use crate::component::{ComponentId, SparseShell};
 use crate::data_filter::DataFilter;
 use crate::query_data::{AccessEntry, QueryData, ReadOnlyQueryData};
 use crate::tick::{ComponentTicks, Tick};
@@ -107,6 +107,10 @@ pub struct TableAccess<'w> {
     /// The tracker's tick `Added`/`Changed` compare against. Meaningless
     /// (and unread) for a query with no such term or filter.
     last_run: Tick,
+    /// The Sparse Shell, for a filter that asks which entities hold a type
+    /// that lives there (`With`/`Without`, see `data_filter.rs`). Read
+    /// through `contains` only.
+    shell: &'w SparseShell,
     /// `Some` in shared mode only.
     table: Option<&'w Table>,
     /// Exclusive mode only.
@@ -124,12 +128,18 @@ pub struct TableAccess<'w> {
 }
 
 impl<'w> TableAccess<'w> {
-    fn shared(archetype: &'w Archetype, this_run: Tick, last_run: Tick) -> Self {
+    fn shared(
+        archetype: &'w Archetype,
+        shell: &'w SparseShell,
+        this_run: Tick,
+        last_run: Tick,
+    ) -> Self {
         Self {
             signature: &archetype.component_ids,
             entities: &archetype.table.entities,
             this_run,
             last_run,
+            shell,
             table: Some(&archetype.table),
             columns: Vec::new(),
             ticks: Vec::new(),
@@ -137,12 +147,13 @@ impl<'w> TableAccess<'w> {
         }
     }
 
-    fn exclusive(this_run: Tick, last_run: Tick) -> Self {
+    fn exclusive(shell: &'w SparseShell, this_run: Tick, last_run: Tick) -> Self {
         Self {
             signature: &[],
             entities: &[],
             this_run,
             last_run,
+            shell,
             table: None,
             columns: Vec::new(),
             ticks: Vec::new(),
@@ -333,6 +344,12 @@ impl<'w> TableAccess<'w> {
         self.last_run
     }
 
+    /// The Sparse Shell, for a filter's per-row membership test.
+    #[inline]
+    pub(crate) fn shell(&self) -> &'w SparseShell {
+        self.shell
+    }
+
     /// The change ticks of the column under `id`, for reading, with the
     /// full `'w` lifetime so a term can keep them. `None` if the table has
     /// no such column yet. In exclusive mode only a component the plan
@@ -478,10 +495,14 @@ impl<'w> TableAccess<'w> {
 /// place.
 fn plan_matches<Q: QueryData, F: DataFilter>(
     archetypes: &Archetypes,
+    shell: &SparseShell,
 ) -> (Q::State, F::State, Vec<ArchetypeId>) {
     let resolve = |type_id| archetypes.component_ids.get(&type_id).copied();
     let state = Q::get_state(&resolve);
-    let filter = F::get_state(&resolve);
+    let mut filter = F::get_state(&resolve);
+    if F::SHELL {
+        F::bind_shell(&mut filter, &|type_id| shell.is_live(type_id));
+    }
     let matched = if Q::is_satisfiable(&state) {
         let mut required = Vec::new();
         Q::collect_required(&state, &mut required);
@@ -495,8 +516,9 @@ fn plan_matches<Q: QueryData, F: DataFilter>(
 /// Fills `rows` with the rows of the archetype `table` points at that
 /// filter `F` keeps, ascending. Runs once per archetype, before any `Mut`
 /// term takes a slice, so a filter may read the ticks of a component the
-/// same query writes. Only called for a `F::TRACKED` filter: every other
-/// filter is fully decided at archetype level.
+/// same query writes. Only called when the filter decides per row: it is
+/// `F::TRACKED`, or `F::SHELL` with a type live in the Sparse Shell
+/// (`shell_rows`). Every other filter is fully decided at archetype level.
 fn select_rows<F: DataFilter>(filter: &F::State, table: &TableAccess<'_>, rows: &mut Vec<usize>) {
     rows.clear();
     let fetch = F::init_fetch(filter, table);
@@ -558,12 +580,25 @@ fn build_plan(
 /// The real `Iterator` behind `World::query_data`: walks the matched
 /// archetypes in order and, inside each, every row up to the length all of
 /// the query's column slices can serve. With a row-level filter
-/// (`F::TRACKED`) it instead walks only the rows the filter selected for
+/// (`F::TRACKED`, or a `With`/`Without` of a type that is live in the
+/// Sparse Shell) it instead walks only the rows the filter selected for
 /// the archetype, in ascending order.
+///
+/// The dense path comes first in `next()` and is byte-for-byte what it was
+/// before the Shell was visible to filters: a Shell-selected archetype sets
+/// `len` to 0, so the dense test fails for it and the selected rows are
+/// reached through the fallback, which a dense archetype never evaluates
+/// per row. A filter with no `With`/`Without` in it (`F::SHELL` false)
+/// has no fallback compiled in.
 pub(crate) struct IterData<'w, Q: QueryData, F: DataFilter> {
     archetypes: &'w Archetypes,
+    shell: &'w SparseShell,
     state: Q::State,
     filter: F::State,
+    /// `F::SHELL && F::shell_active(filter)`, once per query: some
+    /// `With`/`Without` of the filter names a type the Shell holds, so rows
+    /// are selected per archetype.
+    shell_rows: bool,
     this_run: Tick,
     last_run: Tick,
     matched: std::vec::IntoIter<ArchetypeId>,
@@ -572,8 +607,9 @@ pub(crate) struct IterData<'w, Q: QueryData, F: DataFilter> {
     fetch: Option<Q::Fetch<'w>>,
     row: usize,
     len: usize,
-    /// `F::TRACKED` only: the rows of the current archetype the filter
-    /// kept (all below `len`), and how many have been handed out.
+    /// `F::TRACKED` or `shell_rows` only: the rows of the current archetype
+    /// the filter kept (all below the length the slices can serve), and how
+    /// many have been handed out.
     rows: Vec<usize>,
     next_selected: usize,
 }
@@ -596,21 +632,34 @@ impl<'w, Q: QueryData, F: DataFilter> Iterator for IterData<'w, Q, F> {
                     self.row += 1;
                     return Some(item);
                 }
+            } else if F::SHELL && self.shell_rows {
+                if let Some(fetch) = self.fetch.as_mut() {
+                    if let Some(&row) = self.rows.get(self.next_selected) {
+                        self.next_selected += 1;
+                        return Some(Q::fetch(fetch, row));
+                    }
+                }
             }
             let archetype_id = self.matched.next()?;
             let archetype = self.archetypes.archetypes.get(archetype_id).expect(
                 "query_data's precomputed matched list only ever contains real, currently-existing archetype ids",
             );
-            let mut table = TableAccess::shared(archetype, self.this_run, self.last_run);
-            if F::TRACKED {
+            let mut table =
+                TableAccess::shared(archetype, self.shell, self.this_run, self.last_run);
+            let selecting = F::TRACKED || (F::SHELL && self.shell_rows);
+            if selecting {
                 select_rows::<F>(&self.filter, &table, &mut self.rows);
                 self.next_selected = 0;
             }
             let fetch = Q::init_fetch(&self.state, &mut table);
             self.len = Q::clamp_len(&fetch, table.len());
-            if F::TRACKED {
+            if selecting {
                 let keep = self.rows.partition_point(|&row| row < self.len);
                 self.rows.truncate(keep);
+                // Only the Shell fallback reads `len` here: zero sends
+                // every row of this archetype through `rows`. (The
+                // tracked path never reads it.)
+                self.len = 0;
             }
             self.fetch = Some(fetch);
             self.row = 0;
@@ -644,16 +693,20 @@ impl Archetypes {
     /// filter `F`. `F = ()` is the unfiltered query. `this_run` is the
     /// world's tick (what a `Ref` carries); `last_run` is the tracker's
     /// (read only by `Added`/`Changed`).
-    pub(crate) fn iter_data_filtered<Q: ReadOnlyQueryData, F: DataFilter>(
-        &self,
+    pub(crate) fn iter_data_filtered<'w, Q: ReadOnlyQueryData, F: DataFilter>(
+        &'w self,
+        shell: &'w SparseShell,
         this_run: Tick,
         last_run: Tick,
-    ) -> IterData<'_, Q, F> {
-        let (state, filter, matched) = plan_matches::<Q, F>(self);
+    ) -> IterData<'w, Q, F> {
+        let (state, filter, matched) = plan_matches::<Q, F>(self, shell);
+        let shell_rows = F::SHELL && F::shell_active(&filter);
         IterData {
             archetypes: self,
+            shell,
             state,
             filter,
+            shell_rows,
             this_run,
             last_run,
             matched: matched.into_iter(),
@@ -741,6 +794,8 @@ pub(crate) struct IterDataMut<'w, Q: QueryData, F: DataFilter, S> {
     /// Reused across archetypes, so entering one allocates nothing once
     /// the first has sized the slot lists.
     table: TableAccess<'w>,
+    /// `F::SHELL && F::shell_active(filter)`: see `IterData`.
+    shell_rows: bool,
     fetch: Option<Q::Fetch<'w>>,
     /// The next row `Q::fetch` will be called for. `Mut` terms hand their
     /// slices out one element per call, so every row up to the last
@@ -748,9 +803,27 @@ pub(crate) struct IterDataMut<'w, Q: QueryData, F: DataFilter, S> {
     /// (their items are dropped unused: dropping a `Mut` stamps nothing).
     row: usize,
     len: usize,
-    /// `F::TRACKED` only: see `IterData`.
+    /// `F::TRACKED` or `shell_rows` only: see `IterData`.
     rows: Vec<usize>,
     next_selected: usize,
+}
+
+impl<'w, Q: QueryData, F: DataFilter, S> IterDataMut<'w, Q, F, S> {
+    /// The next row of the current archetype the row filter kept, fetched
+    /// after dropping the skipped rows before it (see `row`).
+    #[inline]
+    fn next_selected_item(&mut self) -> Option<Q::Item<'w>> {
+        let fetch = self.fetch.as_mut()?;
+        let &target = self.rows.get(self.next_selected)?;
+        self.next_selected += 1;
+        while self.row < target {
+            drop(Q::fetch(fetch, self.row));
+            self.row += 1;
+        }
+        let item = Q::fetch(fetch, self.row);
+        self.row += 1;
+        Some(item)
+    }
 }
 
 impl<'w, Q: QueryData, F: DataFilter, S: ArchetypeSource<'w>> Iterator
@@ -761,17 +834,8 @@ impl<'w, Q: QueryData, F: DataFilter, S: ArchetypeSource<'w>> Iterator
     fn next(&mut self) -> Option<Self::Item> {
         loop {
             if F::TRACKED {
-                if let Some(fetch) = self.fetch.as_mut() {
-                    if let Some(&target) = self.rows.get(self.next_selected) {
-                        self.next_selected += 1;
-                        while self.row < target {
-                            drop(Q::fetch(fetch, self.row));
-                            self.row += 1;
-                        }
-                        let item = Q::fetch(fetch, self.row);
-                        self.row += 1;
-                        return Some(item);
-                    }
+                if let Some(item) = self.next_selected_item() {
+                    return Some(item);
                 }
             } else if self.row < self.len {
                 if let Some(fetch) = self.fetch.as_mut() {
@@ -779,19 +843,26 @@ impl<'w, Q: QueryData, F: DataFilter, S: ArchetypeSource<'w>> Iterator
                     self.row += 1;
                     return Some(item);
                 }
+            } else if F::SHELL && self.shell_rows {
+                if let Some(item) = self.next_selected_item() {
+                    return Some(item);
+                }
             }
             if !self.source.load_next(&mut self.table, &self.plan) {
                 return None;
             }
-            if F::TRACKED {
+            let selecting = F::TRACKED || (F::SHELL && self.shell_rows);
+            if selecting {
                 select_rows::<F>(&self.filter, &self.table, &mut self.rows);
                 self.next_selected = 0;
             }
             let fetch = Q::init_fetch(&self.state, &mut self.table);
             self.len = Q::clamp_len(&fetch, self.table.len());
-            if F::TRACKED {
+            if selecting {
                 let keep = self.rows.partition_point(|&row| row < self.len);
                 self.rows.truncate(keep);
+                // See `IterData::next`: zero sends every row through `rows`.
+                self.len = 0;
             }
             self.fetch = Some(fetch);
             self.row = 0;
@@ -817,15 +888,17 @@ impl Archetypes {
     /// (values *or* change ticks), and nothing else writes one it reads.
     pub(crate) unsafe fn iter_data_cell<'a, Q: QueryData + 'a, F: DataFilter + 'a>(
         &'a self,
+        shell: &'a SparseShell,
         this_run: Tick,
         last_run: Tick,
     ) -> impl Iterator<Item = Q::Item<'a>> + 'a {
-        let (state, filter, matched) = plan_matches::<Q, F>(self);
+        let (state, filter, matched) = plan_matches::<Q, F>(self, shell);
         let mut entries = Vec::new();
         Q::collect_access(&state, &mut entries);
         validate_access("WorldCell::query_iter_mut", &entries);
         let mut filter_ticks = Vec::new();
         F::collect_tick_reads(&filter, &mut filter_ticks);
+        let shell_rows = F::SHELL && F::shell_active(&filter);
         IterDataMut::<Q, F, _> {
             source: CellSource {
                 archetypes: self,
@@ -834,7 +907,8 @@ impl Archetypes {
             state,
             filter,
             plan: build_plan(&entries, &filter_ticks),
-            table: TableAccess::exclusive(this_run, last_run),
+            table: TableAccess::exclusive(shell, this_run, last_run),
+            shell_rows,
             fetch: None,
             row: 0,
             len: 0,
@@ -856,21 +930,24 @@ impl Archetypes {
     /// component `Q` also writes is *not* a conflict.
     pub(crate) fn iter_data_mut_filtered<'a, Q: QueryData + 'a, F: DataFilter + 'a>(
         &'a mut self,
+        shell: &'a SparseShell,
         this_run: Tick,
         last_run: Tick,
     ) -> impl Iterator<Item = Q::Item<'a>> + 'a {
-        let (state, filter, matched) = plan_matches::<Q, F>(self);
+        let (state, filter, matched) = plan_matches::<Q, F>(self, shell);
         let mut entries = Vec::new();
         Q::collect_access(&state, &mut entries);
         validate_access("query_data_mut", &entries);
         let mut filter_ticks = Vec::new();
         F::collect_tick_reads(&filter, &mut filter_ticks);
+        let shell_rows = F::SHELL && F::shell_active(&filter);
         IterDataMut::<Q, F, _> {
             source: ExclusiveSource(select(&mut self.archetypes, matched)),
             state,
             filter,
             plan: build_plan(&entries, &filter_ticks),
-            table: TableAccess::exclusive(this_run, last_run),
+            table: TableAccess::exclusive(shell, this_run, last_run),
+            shell_rows,
             fetch: None,
             row: 0,
             len: 0,
@@ -943,10 +1020,15 @@ pub struct QueryBatch<'w, Q: QueryData, F: DataFilter> {
 // to columns the query only reads, reachable only as typed `&[T]` through
 // terms whose `Fetch` holds a `&[T]`; (c) raw handles to row windows of
 // the columns the query writes, reachable only as `&mut [T]` through
-// `Mut` terms' `Fetch`; (d) plain state. All typed access to component
-// data goes through `Q::Fetch<'w>`, so requiring that to be `Send`
-// requires `T: Sync` for every read term and `T: Send` for every written
-// one, which is exactly what moving the access to another thread needs.
+// `Mut` terms' `Fetch`; (d) plain state; (e) a shared reference to the
+// Sparse Shell, which only a Shell-aware `With`/`Without` reads, only
+// through `SparseSet::contains` (the column's `sparse` index array: no
+// component value is read, and no reference to one is made), while the
+// world's structure cannot change (the `WorldCell` contract; no cell
+// method touches the Shell). All typed access to component data goes
+// through `Q::Fetch<'w>`, so requiring that to be `Send` requires
+// `T: Sync` for every read term and `T: Send` for every written one,
+// which is exactly what moving the access to another thread needs.
 // The windows of different batches are disjoint (see `WindowDesc`), so
 // two threads never write the same element, and a column one batch
 // writes no batch of the same query reads (the access check).
@@ -1022,12 +1104,14 @@ impl Archetypes {
     /// never conflict with each other: their windows are disjoint.
     pub(crate) unsafe fn par_batches_cell<'a, Q: QueryData + 'a, F: DataFilter + 'a>(
         &'a self,
+        shell: &'a SparseShell,
         this_run: Tick,
         last_run: Tick,
         strategy: &BatchingStrategy,
         threads: usize,
     ) -> Vec<QueryBatch<'a, Q, F>> {
-        let (state, filter, matched) = plan_matches::<Q, F>(self);
+        let (state, filter, matched) = plan_matches::<Q, F>(self, shell);
+        let shell_rows = F::SHELL && F::shell_active(&filter);
         let mut entries = Vec::new();
         Q::collect_access(&state, &mut entries);
         validate_access("WorldCell::query_batches", &entries);
@@ -1079,7 +1163,8 @@ impl Archetypes {
                     state: state.clone(),
                     filter: filter.clone(),
                     plan: plan.clone(),
-                    table: TableAccess::exclusive(this_run, last_run),
+                    table: TableAccess::exclusive(shell, this_run, last_run),
+                    shell_rows,
                     fetch: None,
                     row: 0,
                     len: 0,
@@ -1138,9 +1223,16 @@ impl Archetypes {
 
     /// The query's state and filter state, resolved against this world's
     /// registered component types.
-    fn query_states<Q: QueryData, F: DataFilter>(&self) -> (Q::State, F::State) {
+    fn query_states<Q: QueryData, F: DataFilter>(
+        &self,
+        shell: &SparseShell,
+    ) -> (Q::State, F::State) {
         let resolve = |type_id| self.component_ids.get(&type_id).copied();
-        (Q::get_state(&resolve), F::get_state(&resolve))
+        let mut filter = F::get_state(&resolve);
+        if F::SHELL {
+            F::bind_shell(&mut filter, &|type_id| shell.is_live(type_id));
+        }
+        (Q::get_state(&resolve), filter)
     }
 
     /// The item query `Q` filtered by `F` yields for `entity`, if it yields
@@ -1165,11 +1257,13 @@ impl Archetypes {
     /// the same entity for a writing `Q` must wait for this item to drop).
     pub(crate) unsafe fn get_data_cell<'a, Q: QueryData + 'a, F: DataFilter + 'a>(
         &'a self,
+        shell: &'a SparseShell,
         entity: Entity,
         this_run: Tick,
         last_run: Tick,
     ) -> Result<Q::Item<'a>, LookupMiss> {
-        let (state, filter) = self.query_states::<Q, F>();
+        let (state, filter) = self.query_states::<Q, F>(shell);
+        let shell_rows = F::SHELL && F::shell_active(&filter);
         let mut entries = Vec::new();
         Q::collect_access(&state, &mut entries);
         validate_access("WorldCell::query_get", &entries);
@@ -1192,7 +1286,8 @@ impl Archetypes {
             state,
             filter,
             plan,
-            table: TableAccess::exclusive(this_run, last_run),
+            table: TableAccess::exclusive(shell, this_run, last_run),
+            shell_rows,
             fetch: None,
             row: 0,
             len: 0,
@@ -1211,18 +1306,19 @@ impl Archetypes {
     /// Reads change ticks only, and only for a row-level filter.
     pub(crate) fn matches_entity<Q: QueryData, F: DataFilter>(
         &self,
+        shell: &SparseShell,
         entity: Entity,
         this_run: Tick,
         last_run: Tick,
     ) -> bool {
-        let (state, filter) = self.query_states::<Q, F>();
+        let (state, filter) = self.query_states::<Q, F>(shell);
         let Ok((archetype, row)) = self.locate_matching::<Q, F>(entity, &state, &filter) else {
             return false;
         };
-        if !F::TRACKED {
+        if !(F::TRACKED || (F::SHELL && F::shell_active(&filter))) {
             return true;
         }
-        let table = TableAccess::shared(archetype, this_run, last_run);
+        let table = TableAccess::shared(archetype, shell, this_run, last_run);
         let fetch = F::init_fetch(&filter, &table);
         F::matches_row(&fetch, row)
     }
@@ -1233,17 +1329,19 @@ impl Archetypes {
     /// filter.
     pub(crate) fn count_matching<Q: QueryData, F: DataFilter>(
         &self,
+        shell: &SparseShell,
         this_run: Tick,
         last_run: Tick,
     ) -> usize {
-        let (_state, filter, matched) = plan_matches::<Q, F>(self);
+        let (_state, filter, matched) = plan_matches::<Q, F>(self, shell);
+        let selecting = F::TRACKED || (F::SHELL && F::shell_active(&filter));
         let mut total = 0;
         for id in matched {
             let archetype = self.archetypes.get(id).expect(
                 "the precomputed matched list only ever contains real, currently-existing archetype ids",
             );
-            if F::TRACKED {
-                let table = TableAccess::shared(archetype, this_run, last_run);
+            if selecting {
+                let table = TableAccess::shared(archetype, shell, this_run, last_run);
                 let mut rows = Vec::new();
                 select_rows::<F>(&filter, &table, &mut rows);
                 total += rows.len();
@@ -1275,7 +1373,7 @@ mod tests {
     fn visited<Q: ReadOnlyQueryData>(world: &World) -> usize {
         world
             .archetypes
-            .iter_data_filtered::<Q, ()>(Tick::ZERO, Tick::ZERO)
+            .iter_data_filtered::<Q, ()>(&world.components, Tick::ZERO, Tick::ZERO)
             .matched
             .len()
     }
@@ -1321,7 +1419,9 @@ mod tests {
     /// Like `visited`, for the exclusive path's terms: the matched list
     /// both iterators share, built without borrowing anything mutably.
     fn matched_for<Q: QueryData>(world: &World) -> usize {
-        plan_matches::<Q, ()>(&world.archetypes).2.len()
+        plan_matches::<Q, ()>(&world.archetypes, &world.components)
+            .2
+            .len()
     }
 
     #[test]
@@ -1340,7 +1440,9 @@ mod tests {
     /// yields cannot show that: an archetype without the component
     /// produces no surviving rows either way.
     fn matched_with<F: DataFilter>(world: &World) -> usize {
-        plan_matches::<Entity, F>(&world.archetypes).2.len()
+        plan_matches::<Entity, F>(&world.archetypes, &world.components)
+            .2
+            .len()
     }
 
     #[test]
@@ -1403,7 +1505,7 @@ mod tests {
             written,
             written_ticks,
         };
-        let mut table = TableAccess::exclusive(Tick::default(), Tick::default());
+        let mut table = TableAccess::exclusive(&world.components, Tick::default(), Tick::default());
         table.load_window(&desc, &plan);
         let entities = table.len();
         let b_len = table.column::<B>(id_b).map_or(usize::MAX, |c| c.len());

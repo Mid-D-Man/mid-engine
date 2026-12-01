@@ -1,7 +1,7 @@
 // ============================================================================
 // NOTICE: Full documentation, design decisions, and fix history for this file
-// live in docs/mid-ecs.md, section "`Ref<T>`, `Added`/`Changed` terms and
-// filters"
+// live in docs/mid-ecs.md, sections "`Ref<T>`, `Added`/`Changed` terms and
+// filters" and "Shell-aware `With` and `Without`"
 // ============================================================================
 //! Row-level query filters: [`Added`] and [`Changed`], composing with
 //! [`With`], [`Without`] and [`Or`] in one filter type.
@@ -17,12 +17,14 @@
 //! family (`World::query_data_filtered`, `World::query_data_mut_filtered`
 //! and their `_since` forms), whose iterators were written for it.
 //! Everything `QueryFilter` accepts, `DataFilter` accepts too, with
-//! identical archetype-level behaviour; the reverse is the new part.
+//! identical behaviour for a component in the Archetype Core; the reverse
+//! is the new part, and so is one difference: `With` and `Without` here
+//! also see the Sparse Shell (below).
 //!
 //! | filter           | keeps a row if                                          |
 //! |------------------|---------------------------------------------------------|
-//! | `With<T>`        | the archetype has `T`                                   |
-//! | `Without<T>`     | the archetype lacks `T`                                 |
+//! | `With<T>`        | the entity has `T`, in the Archetype Core or the Sparse Shell |
+//! | `Without<T>`     | the entity has no `T` in either                         |
 //! | `Added<T>`       | the archetype has `T` **and** this row's `T` was inserted after the tracker's last-checked tick |
 //! | `Changed<T>`     | the archetype has `T` **and** this row's `T` was inserted or written after it |
 //! | `(F1, F2, ..)`   | every member keeps it                                   |
@@ -43,17 +45,38 @@
 //! `World::query_data_mut_filtered_since::<Mut<Hp>, Changed<Hp>>` is
 //! valid, and is the usual way to write it. A filter that is not
 //! row-level (`With`, `Without`, `()`, and tuples or `Or`s of only those)
-//! costs nothing per row: that path is the code that existed before this
-//! file.
+//! costs nothing per row while no `With`/`Without` names a type the Sparse
+//! Shell holds: that path is the code that existed before this file.
+//!
+//! **The Sparse Shell.** A component type lives in one storage for its
+//! whole life in a world, so `With<T>` and `Without<T>` have two places
+//! to look and only one of them ever holds a `T`. When a query is created
+//! the filter asks the Shell whether any entity holds each of its types.
+//! If none does, nothing changes: the filter is decided per archetype, as
+//! before. If some do, an archetype can no longer be ruled in or out as a
+//! whole (`With<T>` cannot discard an archetype that lacks `T`, since any
+//! of its entities may hold one in the Shell), so the filter is evaluated
+//! per row, over the archetype's entities, with the same survivor list as
+//! `Added` and `Changed`. A row costs one index-array lookup in the
+//! Shell's column. The dense path is still tried first and unchanged; an
+//! archetype that needs the per-row path never reaches it. The snapshot is
+//! taken once, at creation: the query borrows the world, so the Shell
+//! cannot change while it runs.
+//!
+//! The raw `QueryFilter` family (`World::query_static_filtered` and its
+//! siblings) is *not* Shell-aware: its iterators cannot take a per-row
+//! test, so there `With<T>` of a Shell-only type still matches nothing and
+//! `Without<T>` everything.
 //!
 //! **The tracker.** `Added` and `Changed` compare against a
 //! [`crate::ChangeTracker`], so a query using one is only accepted by the
 //! `_since` methods; the plain ones panic when the query is created, since
 //! a missing tracker would silently mean "everything is new".
 //!
-//! A filter names archetype-tracked components, like every filter:
-//! `Added<T>`/`Changed<T>` of a type the Archetype Core has never seen
-//! keeps nothing, and `Without` of it keeps everything.
+//! `Added<T>`/`Changed<T>` still name archetype-tracked components only:
+//! of a type the Archetype Core has never seen they keep nothing. A type
+//! nothing holds in either storage keeps nothing under `With` and
+//! everything under `Without`.
 
 use std::any::TypeId;
 
@@ -63,6 +86,8 @@ use crate::component::ComponentId;
 use crate::filter::{Or, QueryFilter, With, Without};
 use crate::query_data::{Added, Changed};
 use crate::tick::{ComponentTicks, Tick};
+use crate::world::Entity;
+use mid_collections::SparseSet;
 
 mod sealed {
     /// Empty on purpose: exists only so `DataFilter` can't be implemented
@@ -133,6 +158,27 @@ pub trait DataFilter: sealed::Sealed {
     /// archetype `matches_component_set` accepted.
     #[doc(hidden)]
     fn matches_row(fetch: &Self::Fetch<'_>, row: usize) -> bool;
+
+    /// `true` if some member is a [`With`] or [`Without`], which can consult
+    /// the Sparse Shell. Compiled-in only for such filters: an iterator
+    /// whose filter has none carries no Shell code at all.
+    #[doc(hidden)]
+    const SHELL: bool;
+
+    /// Records, once per query and before `matches_component_set` is first
+    /// asked, which of this filter's types have at least one component in
+    /// the Sparse Shell right now (`live` answers by `TypeId`). A filter
+    /// that is never bound sees the Archetype Core only, which is what
+    /// every state starts as.
+    #[doc(hidden)]
+    fn bind_shell(state: &mut Self::State, live: &dyn Fn(TypeId) -> bool);
+
+    /// Whether the Shell can change what this filter keeps: some member is
+    /// bound to a type that is live in it. When `false` the filter is
+    /// decided per archetype and the iterators walk every row, exactly as
+    /// before the Shell was visible to it.
+    #[doc(hidden)]
+    fn shell_active(state: &Self::State) -> bool;
 }
 
 // ── Archetype-level filters: delegate to `QueryFilter` ───────────────
@@ -177,15 +223,188 @@ macro_rules! impl_data_filter_via_query_filter {
                 fn matches_row(_fetch: &Self::Fetch<'_>, _row: usize) -> bool {
                     true
                 }
+
+                const SHELL: bool = false;
+
+                #[inline]
+                fn bind_shell(_state: &mut Self::State, _live: &dyn Fn(TypeId) -> bool) {}
+
+                #[inline]
+                fn shell_active(_state: &Self::State) -> bool {
+                    false
+                }
             }
         )+
     };
 }
 
 impl_data_filter_via_query_filter! {
-    impl[T: 'static] With<T>, |access| { access.add_with::<T>(); };
-    impl[T: 'static] Without<T>, |access| { access.add_without::<T>(); };
     impl[] (), |_access| {};
+}
+
+// ── With<T> and Without<T>: the Archetype Core, then the Sparse Shell ─
+
+/// What a [`With`] or [`Without`] resolves to for one query: `T`'s id in
+/// the Archetype Core (`None` if nothing archetype-tracked has held it)
+/// and whether any entity holds a `T` in the Sparse Shell at the moment
+/// the query is created (`false` until bound).
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct ShellTerm {
+    core: Option<ComponentId>,
+    shell: bool,
+}
+
+/// One archetype's worth of a [`With`]/[`Without`]: whether the archetype
+/// itself holds `T`, and, only when the Shell holds some `T`, the Shell's
+/// column of them and the archetype's entities to look up in it.
+#[doc(hidden)]
+pub struct ShellTermFetch<'a, T> {
+    core_has: bool,
+    entities: &'a [Entity],
+    set: Option<&'a SparseSet<Entity, T>>,
+}
+
+impl<T> ShellTermFetch<'_, T> {
+    /// Whether the entity in `row` has a `T` in the Shell. Reads the
+    /// column's index arrays only, never a `T`.
+    #[inline]
+    fn in_shell(&self, row: usize) -> bool {
+        match (self.set, self.entities.get(row)) {
+            (Some(set), Some(&entity)) => set.contains(entity),
+            _ => false,
+        }
+    }
+}
+
+#[inline]
+fn shell_term_fetch<'a, T: 'static>(
+    state: &ShellTerm,
+    table: &'a TableAccess<'_>,
+) -> ShellTermFetch<'a, T> {
+    ShellTermFetch {
+        core_has: state.core.is_some_and(|id| table.contains(id)),
+        entities: table.entities(),
+        set: if state.shell {
+            table.shell().column::<T>()
+        } else {
+            None
+        },
+    }
+}
+
+// An entity *has* `T` if the Archetype Core or the Sparse Shell holds one
+// for it. A type uses one storage for its whole life in a world
+// (`world.rs` panics otherwise), so at most one side can ever answer yes
+// and the other is a constant `false`. The archetype test below is the
+// necessary condition only: `With<T>` cannot rule an
+// archetype out while the Shell holds some `T`, since any of its rows
+// might be the one; `Without<T>` can rule one out when the archetype
+// itself holds `T`, and the Shell can only remove rows from the rest.
+// With no live `T` in the Shell this is `QueryFilter`'s test exactly, and
+// `matches_row` is never asked (`shell_active` is `false`).
+impl<T: 'static> sealed::Sealed for With<T> {}
+
+impl<T: 'static> DataFilter for With<T> {
+    const TRACKED: bool = false;
+    const SHELL: bool = true;
+    type State = ShellTerm;
+    type Fetch<'a> = ShellTermFetch<'a, T>;
+
+    #[inline]
+    fn get_state(resolve: &dyn Fn(TypeId) -> Option<ComponentId>) -> Self::State {
+        ShellTerm {
+            core: resolve(TypeId::of::<T>()),
+            shell: false,
+        }
+    }
+
+    #[inline]
+    fn matches_component_set(state: &Self::State, contains: &impl Fn(ComponentId) -> bool) -> bool {
+        state.shell || state.core.is_some_and(contains)
+    }
+
+    #[inline]
+    fn collect_tick_reads(_state: &Self::State, _out: &mut Vec<ComponentId>) {}
+
+    #[inline]
+    fn update_access(access: &mut FilteredAccess) {
+        access.add_with::<T>();
+    }
+
+    #[inline]
+    fn init_fetch<'a>(state: &Self::State, table: &'a TableAccess<'_>) -> Self::Fetch<'a> {
+        shell_term_fetch::<T>(state, table)
+    }
+
+    #[inline]
+    fn matches_row(fetch: &Self::Fetch<'_>, row: usize) -> bool {
+        fetch.core_has || fetch.in_shell(row)
+    }
+
+    #[inline]
+    fn bind_shell(state: &mut Self::State, live: &dyn Fn(TypeId) -> bool) {
+        state.shell = live(TypeId::of::<T>());
+    }
+
+    #[inline]
+    fn shell_active(state: &Self::State) -> bool {
+        state.shell
+    }
+}
+
+impl<T: 'static> sealed::Sealed for Without<T> {}
+
+impl<T: 'static> DataFilter for Without<T> {
+    const TRACKED: bool = false;
+    const SHELL: bool = true;
+    type State = ShellTerm;
+    type Fetch<'a> = ShellTermFetch<'a, T>;
+
+    #[inline]
+    fn get_state(resolve: &dyn Fn(TypeId) -> Option<ComponentId>) -> Self::State {
+        ShellTerm {
+            core: resolve(TypeId::of::<T>()),
+            shell: false,
+        }
+    }
+
+    #[inline]
+    fn matches_component_set(state: &Self::State, contains: &impl Fn(ComponentId) -> bool) -> bool {
+        !state.core.is_some_and(contains)
+    }
+
+    #[inline]
+    fn collect_tick_reads(_state: &Self::State, _out: &mut Vec<ComponentId>) {}
+
+    #[inline]
+    fn update_access(access: &mut FilteredAccess) {
+        access.add_without::<T>();
+    }
+
+    #[inline]
+    fn init_fetch<'a>(state: &Self::State, table: &'a TableAccess<'_>) -> Self::Fetch<'a> {
+        shell_term_fetch::<T>(state, table)
+    }
+
+    #[inline]
+    fn matches_row(fetch: &Self::Fetch<'_>, row: usize) -> bool {
+        // Only asked of an archetype `matches_component_set` accepted, one
+        // that does not itself hold `T`: the Shell is all that is left to
+        // rule a row out. (`Or` asks a member only after its archetype
+        // test passed, too.)
+        !fetch.in_shell(row)
+    }
+
+    #[inline]
+    fn bind_shell(state: &mut Self::State, live: &dyn Fn(TypeId) -> bool) {
+        state.shell = live(TypeId::of::<T>());
+    }
+
+    #[inline]
+    fn shell_active(state: &Self::State) -> bool {
+        state.shell
+    }
 }
 
 // ── Added<T> and Changed<T> ──────────────────────────────────────────
@@ -257,6 +476,16 @@ macro_rules! impl_tick_filter {
                     None => false,
                 }
             }
+
+            const SHELL: bool = false;
+
+            #[inline]
+            fn bind_shell(_state: &mut Self::State, _live: &dyn Fn(TypeId) -> bool) {}
+
+            #[inline]
+            fn shell_active(_state: &Self::State) -> bool {
+                false
+            }
         }
     };
 }
@@ -318,6 +547,22 @@ macro_rules! impl_data_filter_for_tuple {
                 let ($($F,)+) = fetch;
                 true $(&& $F::matches_row($F, row))+
             }
+
+            const SHELL: bool = false $(|| $F::SHELL)+;
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn bind_shell(state: &mut Self::State, live: &dyn Fn(TypeId) -> bool) {
+                let ($($F,)+) = state;
+                $($F::bind_shell($F, live);)+
+            }
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn shell_active(state: &Self::State) -> bool {
+                let ($($F,)+) = state;
+                false $(|| $F::shell_active($F))+
+            }
         }
     };
 }
@@ -361,6 +606,12 @@ pub trait DataOrGroup: sealed::OrSealed {
     fn init_fetch<'a>(state: &Self::State, table: &'a TableAccess<'_>) -> Self::Fetch<'a>;
     #[doc(hidden)]
     fn any_matches_row(fetch: &Self::Fetch<'_>, row: usize) -> bool;
+    #[doc(hidden)]
+    const SHELL: bool;
+    #[doc(hidden)]
+    fn bind_shell(state: &mut Self::State, live: &dyn Fn(TypeId) -> bool);
+    #[doc(hidden)]
+    fn shell_active(state: &Self::State) -> bool;
 }
 
 macro_rules! impl_data_or_group_for_tuple {
@@ -424,6 +675,22 @@ macro_rules! impl_data_or_group_for_tuple {
                 let ($($F,)+) = fetch;
                 false $(|| ($F.0 && <$F as DataFilter>::matches_row(&$F.1, row)))+
             }
+
+            const SHELL: bool = false $(|| $F::SHELL)+;
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn bind_shell(state: &mut Self::State, live: &dyn Fn(TypeId) -> bool) {
+                let ($($F,)+) = state;
+                $($F::bind_shell($F, live);)+
+            }
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn shell_active(state: &Self::State) -> bool {
+                let ($($F,)+) = state;
+                false $(|| $F::shell_active($F))+
+            }
         }
     };
 }
@@ -472,6 +739,18 @@ impl<T: DataOrGroup> DataFilter for Or<T> {
     #[inline]
     fn matches_row(fetch: &Self::Fetch<'_>, row: usize) -> bool {
         T::any_matches_row(fetch, row)
+    }
+
+    const SHELL: bool = T::SHELL;
+
+    #[inline]
+    fn bind_shell(state: &mut Self::State, live: &dyn Fn(TypeId) -> bool) {
+        T::bind_shell(state, live);
+    }
+
+    #[inline]
+    fn shell_active(state: &Self::State) -> bool {
+        T::shell_active(state)
     }
 }
 
@@ -1093,3 +1372,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod shell_tests;

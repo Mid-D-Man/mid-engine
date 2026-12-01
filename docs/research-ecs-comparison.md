@@ -337,7 +337,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 | 7 | Entity remapping and cloning | Bevy `map_entities`, `clone_entities` | Scene files, restoring a despawned entity after play, undo | M |
 | 8 | A `Relationship` trait over the hooks (**built 2026-12-01**) | Bevy | Custom relations next to `ChildOf`, `linked_spawn` cleanup | M |
 | 9 | Required components or templates | Bevy `#[require]`; flecs prefabs | Add Component, spawning a configured object, a scene format | M to L |
-| 10 | Queries across both storages | Bevy and flecs | "Every entity with X" regardless of storage | L |
+| 10 | Queries across both storages (**typed `With`/`Without` built 2026-12-01**) | Bevy and flecs | "Every entity with X" regardless of storage | L |
 | 11 | Run-time components | Bevy descriptors; flecs | Components defined in data or by a script | L |
 | 12 | Observer propagation, `yield_existing` | Flecs | Rarely needed first | M |
 | 13 | A table-level change counter | Flecs | Cheap bulk skipping for tools | S |
@@ -396,8 +396,9 @@ that stood here before.
    in the order above. Gap 5: the full concurrent allocator, `Commands` always returning real ids
    (built). Gap 8 (question 1): a one-to-many `Relationship` and `RelationshipTarget` trait pair like
    Bevy's, with `ChildOf` as one implementation and the cycle check opt-in (built 2026-12-01). Gap 10
-   (question 5): `With` and `Without` in typed filters should see Sparse Shell components too (not
-   built yet).
+   (question 5): `With` and `Without` in typed filters should see Sparse Shell components too (built
+   2026-12-01 for the `DataFilter` family; the raw `QueryFilter` methods stay Archetype Core only,
+   `docs/mid-ecs.md`, "Shell-aware `With` and `Without`").
 
 
 ## Addendum: blaze-ecs (2026-11-25)

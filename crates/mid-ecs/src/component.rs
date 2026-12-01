@@ -147,6 +147,8 @@ trait ComponentColumn: Any {
     fn remove_entity(&mut self, entity: Entity) -> bool;
     /// Whether `entity` has data in this column.
     fn contains_entity(&self, entity: Entity) -> bool;
+    /// How many entities have data in this column.
+    fn entity_count(&self) -> usize;
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -156,7 +158,10 @@ impl<T: 'static> ComponentColumn for SparseSet<Entity, T> {
         self.remove(entity).is_some()
     }
     fn contains_entity(&self, entity: Entity) -> bool {
-        self.get(entity).is_some()
+        self.contains(entity)
+    }
+    fn entity_count(&self) -> usize {
+        self.len()
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -289,6 +294,34 @@ impl SparseShell {
             .downcast_mut::<SparseSet<Entity, T>>()
             .expect("ComponentId must always map to a column of its own registered type")
             .remove(entity)
+    }
+
+    /// `T`'s column, if `T` was ever inserted. What a Shell-aware filter
+    /// (`With`/`Without`, see `data_filter.rs`) asks once per archetype and
+    /// then only calls `contains` on: membership reads the column's index
+    /// arrays, never a `T`.
+    #[inline]
+    pub(crate) fn column<T: 'static>(&self) -> Option<&SparseSet<Entity, T>> {
+        let id = self.existing_component_id::<T>()?;
+        Some(
+            self.columns
+                .get(id)?
+                .as_any()
+                .downcast_ref::<SparseSet<Entity, T>>()
+                .expect("ComponentId must always map to a column of its own registered type"),
+        )
+    }
+
+    /// Whether any entity currently holds a component of the type
+    /// `type_id` here. `false` for a type never inserted and for one
+    /// whose last component was removed. Read once per query by the
+    /// Shell-aware filters, to decide whether the Shell can change what
+    /// they keep at all.
+    pub(crate) fn is_live(&self, type_id: TypeId) -> bool {
+        self.component_ids
+            .get(&type_id)
+            .and_then(|&id| self.columns.get(id))
+            .is_some_and(|column| column.entity_count() > 0)
     }
 
     /// Whether `entity` currently has a `T` component attached.
