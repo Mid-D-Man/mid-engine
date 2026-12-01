@@ -150,7 +150,8 @@ Mid-ecs and Bevy share the design: a component on the child points at the parent
 (`ChildOf`), the parent holds a collection (`Children`), and hooks keep the two in step
 [src: `hierarchy.rs`; `bevy_ecs/src/relationship/mod.rs`]. Bevy generalizes it with `Relationship`
 and `RelationshipTarget` traits, one-to-many only, with a `linked_spawn` option that despawns the
-targets with the source. Mid-ecs has the specific case only.
+targets with the source. Mid-ecs had the specific case only until 2026-12-01, when the traits were built
+(gap 8, `docs/mid-ecs-relationships.md`); `ChildOf` is now one implementation.
 
 Flecs makes relationships the base of the model. A relationship is a pair of two ids encoded in one
 64-bit id, so adding one costs what adding a component costs; it can have wildcards, be transitive,
@@ -162,7 +163,7 @@ storage: `ChildOf` for large unstructured hierarchies (a scene with thousands of
 storage"].
 
 Implication: the cheap step is Bevy's, a `Relationship` trait over the hooks mid-ecs already has,
-which would let `ChildOf` be one case and give custom relations. Pairs with wildcards are a
+which lets `ChildOf` be one case and gives custom relations (built, see above). Pairs with wildcards are a
 different project and are not recommended now.
 
 ### Change detection
@@ -334,7 +335,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 | 5 | Reserved entity ids in `Commands` (**built 2026-11-30**) | Bevy; flecs | Handing a new id on within one system, spawning from other threads | M |
 | 6 | Disabling an entity | Bevy; flecs | The explorer's Disable button, Unity-style active toggles | S to M |
 | 7 | Entity remapping and cloning | Bevy `map_entities`, `clone_entities` | Scene files, restoring a despawned entity after play, undo | M |
-| 8 | A `Relationship` trait over the hooks | Bevy | Custom relations next to `ChildOf`, `linked_spawn` cleanup | M |
+| 8 | A `Relationship` trait over the hooks (**built 2026-12-01**) | Bevy | Custom relations next to `ChildOf`, `linked_spawn` cleanup | M |
 | 9 | Required components or templates | Bevy `#[require]`; flecs prefabs | Add Component, spawning a configured object, a scene format | M to L |
 | 10 | Queries across both storages | Bevy and flecs | "Every entity with X" regardless of storage | L |
 | 11 | Run-time components | Bevy descriptors; flecs | Components defined in data or by a script | L |
@@ -394,7 +395,7 @@ that stood here before.
 7. Answered 2026-11-30, for the ECS work that follows: parity first (gaps 5, 8, 10), then the tooling gaps
    in the order above. Gap 5: the full concurrent allocator, `Commands` always returning real ids
    (built). Gap 8 (question 1): a one-to-many `Relationship` and `RelationshipTarget` trait pair like
-   Bevy's, with `ChildOf` as one implementation and the cycle check opt-in (not built yet). Gap 10
+   Bevy's, with `ChildOf` as one implementation and the cycle check opt-in (built 2026-12-01). Gap 10
    (question 5): `With` and `Without` in typed filters should see Sparse Shell components too (not
    built yet).
 

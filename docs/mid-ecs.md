@@ -3554,6 +3554,20 @@ exist yet.
 (`reserve_many`). A `Commands` benchmark. Whether the `Arc` clone per queued spawn is worth removing.
 (`docs/architecture.md`'s row for `mid-collections` was corrected in the same pass.)
 
+### Relationships: `relationship.rs` (`Relationship`, `RelationshipTarget`)
+
+A source entity points at one target; the target lists its sources in the order they
+were added; component hooks keep the two in step. `ChildOf` and `Children` are one
+implementation. Per relationship, three `const` choices, all off by default: refuse
+loops (`ACYCLIC`, on for `ChildOf`), allow a self link (`ALLOW_SELF_REFERENTIAL`), and
+despawn the sources with the target (`LINKED_SPAWN`, on for `Children`). Hooks are
+enabled per world with `World::enable_relationship::<R>()`; `World::relate` does it
+itself. Built 2026-12-01 as gap 8 of `docs/research-ecs-comparison.md`; the design, the
+tests, the mutation result and the timing against the old hierarchy code are in
+`docs/mid-ecs-relationships.md`, and the hierarchy's own behaviour in
+`docs/mid-ecs-hierarchy.md`. Lib tests: 1,259 (1,299 with all features); 42 doctests
+(43 with all features); sandbox, rustc 1.97.
+
 ### Multi-term queries: `query_data.rs` (`QueryData`, `Has`, `World::query_data`)
 
 Gap-list item 1 against bevy_ecs: queries over three or more components,
