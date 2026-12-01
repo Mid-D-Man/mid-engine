@@ -4,12 +4,14 @@
 # live in docs/mid-editor.md, section "scripts/editor_host_selftest.sh"
 # ============================================================================
 # Builds the editor's C host for a desktop, runs a scripted session on a software renderer (Xvfb and Mesa), and saves screenshots.
-# It exercises the real host: the real C file, the real Rust static library through its C header, and raylib 6.0 (its desktop backend).
+# It exercises the real host: the real C file, the real Rust static library (the editor core and the CPU paint backend in one archive)
+# through their C headers, and raylib 6.0 (its desktop backend). The session runs twice, once with raylib painting the editor and once
+# with the CPU backend painting it (EDITOR_BACKEND=cpu), into shots/ and shots-cpu/.
 # What it cannot show is the phone: OpenGL ES 2 with the highp shader, touch input, the NDK link and the APK.
 #
 # Needs: a C compiler, make, cargo, git, xvfb-run, and the X11 and GL development packages (libx11-dev libxrandr-dev libxinerama-dev
 # libxcursor-dev libxi-dev libgl-dev) plus libgl1-mesa-dri for the software renderer.
-# Output: build/editor-selftest/shots/*.png. Exit 0 when the script ran and every expected screenshot was written.
+# Output: build/editor-selftest/shots/*.png and shots-cpu/*.png. Exit 0 when both sessions ran and every expected screenshot was written.
 set -euo pipefail
 set -E
 trap 'printf "error: %s stopped at line %s: %s\n" "$(basename "$0")" "$LINENO" "$BASH_COMMAND" >&2' ERR
@@ -22,15 +24,17 @@ OUT="${EDITOR_SELFTEST_OUT:-$root/build/editor-selftest}"
 RAYLIB_DIR="${EDITOR_RAYLIB_DIR:-$OUT/raylib}"
 HOST="$root/apps/editor-android"
 FFI="$root/crates/mid-editor-ffi"
+CPU_FFI="$root/crates/mid-paint-cpu-ffi"
 SHOTS="$OUT/shots"
+SHOTS_CPU="$OUT/shots-cpu"
 EXPECTED=(01_initial 02_hierarchy_selected 03_inspector 04_console 05_console_1000_cubes 06_view_2d 07_play_mode 08_orbited)
 
 log() { printf '\n== %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 for tool in cc make cargo git xvfb-run; do command -v "$tool" >/dev/null 2>&1 || die "$tool not found"; done
-mkdir -p "$OUT" "$SHOTS"
-rm -f "$SHOTS"/*.png
+mkdir -p "$OUT" "$SHOTS" "$SHOTS_CPU"
+rm -f "$SHOTS"/*.png "$SHOTS_CPU"/*.png
 
 log "raylib $RAYLIB_TAG for the desktop"
 if [ ! -d "$RAYLIB_DIR/src" ]; then
@@ -41,26 +45,31 @@ if [ ! -f "$RAYLIB_DIR/src/libraylib.a" ]; then
 fi
 [ -f "$RAYLIB_DIR/src/libraylib.a" ] || die "raylib did not produce libraylib.a"
 
-log "the Rust core (mid-editor-ffi, release)"
-cargo build --release -p mid-editor-ffi
+log "the Rust core and the CPU paint backend (mid-editor-ffi with paint-cpu, release)"
+cargo build --release -p mid-editor-ffi --features paint-cpu
 LIB="${CARGO_TARGET_DIR:-$root/target}/release/libmid_editor_ffi.a"
 [ -f "$LIB" ] || die "$LIB is missing"
 
 log "the C host with -Wall -Wextra"
 cc -std=gnu99 -O1 -Wall -Wextra -Wno-unused-parameter -DPLATFORM_DESKTOP -DEDITOR_SELFTEST -DEDITOR_VERSION='"selftest"' \
-    -I"$RAYLIB_DIR/src" -I"$FFI/include" "$HOST/main.c" "$LIB" "$RAYLIB_DIR/src/libraylib.a" \
+    -I"$RAYLIB_DIR/src" -I"$FFI/include" -I"$CPU_FFI/include" "$HOST/main.c" "$LIB" "$RAYLIB_DIR/src/libraylib.a" \
     -lGL -lm -lpthread -ldl -lrt -lX11 -o "$OUT/editor-host-selftest"
 
-log "the scripted session on a software renderer"
-(
-    cd "$HOST"
-    EDITOR_SHOTS="$SHOTS" LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1024x1400x24" "$OUT/editor-host-selftest"
-) 2>&1 | tail -25
+# One scripted session, with the editor painted by the backend named in $1 (gpu or cpu), screenshots into $2.
+run_session() {
+    local backend="$1" dir="$2" missing="" s
+    log "the scripted session on a software renderer, painted by the $backend path"
+    (
+        cd "$HOST"
+        EDITOR_BACKEND="$backend" EDITOR_SHOTS="$dir" LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1024x1400x24" "$OUT/editor-host-selftest"
+    ) 2>&1 | tail -25
+    for s in "${EXPECTED[@]}"; do
+        if [ ! -s "$dir/$s.png" ]; then missing="$missing $s"; fi
+    done
+    [ -z "$missing" ] || die "$backend session: screenshots missing:$missing"
+    ls -la "$dir"
+}
 
-missing=""
-for s in "${EXPECTED[@]}"; do
-    if [ ! -s "$SHOTS/$s.png" ]; then missing="$missing $s"; fi
-done
-[ -z "$missing" ] || die "screenshots missing:$missing"
-ls -la "$SHOTS"
-echo "self-test passed: ${#EXPECTED[@]} screenshots in $SHOTS"
+run_session gpu "$SHOTS"
+run_session cpu "$SHOTS_CPU"
+echo "self-test passed: ${#EXPECTED[@]} screenshots from each of the two paint paths, in $SHOTS and $SHOTS_CPU"

@@ -29,15 +29,19 @@ extern "C" {
 #define MID_CPU_FLAG_LINEAR    1u  /* blend in linear light instead of sRGB */
 #define MID_CPU_FLAG_NO_CLEAR  2u  /* draw over the buffer instead of clearing it */
 
-/* Kinds of MidPaintItem. */
+/* Kinds of MidPaintItem. The first five and the item type itself are also declared by mid_editor.h, with the same values and layout.
+ * A host that includes both headers, in either order, gets one declaration: whichever comes second skips its own. */
+#ifndef MID_EDITOR_H
 #define MID_PAINT_RECT       0u  /* a, b = x, y; c, d = width, height; extra = corner radius */
 #define MID_PAINT_PUSH_CLIP  1u  /* a, b = x, y; c, d = width, height; extra = 0 */
 #define MID_PAINT_POP_CLIP   2u
 #define MID_PAINT_LINE       3u  /* a, b = start; c, d = end; extra = width */
 #define MID_PAINT_TEXT       4u  /* skipped and counted: the host draws its own text */
+#endif
 #define MID_PAINT_GLYPHS     5u  /* skipped and counted until a glyph rasterizer exists */
 #define MID_PAINT_CUSTOM     6u  /* a, b, c, d = rectangle; text_start = slot id; reported, not drawn */
 
+#ifndef MID_EDITOR_H
 /* One shape: 36 bytes, colors 0xRRGGBBAA. Same layout as the editor's paint list. */
 typedef struct MidPaintItem {
     uint32_t kind;
@@ -47,6 +51,7 @@ typedef struct MidPaintItem {
     uint32_t text_start;
     uint32_t text_len;
 } MidPaintItem;
+#endif
 
 /* One glyph of a run, as an offset from the run origin. */
 typedef struct MidGlyphPos {

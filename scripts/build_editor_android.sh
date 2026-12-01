@@ -5,13 +5,16 @@
 # ============================================================================
 # Builds the Mid Engine editor as an Android APK for armeabi-v7a (the 32-bit ARM ABI a Galaxy A13 installs), with no Gradle and no Java code:
 #   raylib   raylib 6.0 from source for Android (the NDK's clang)
-#   editor   crates/mid-editor-ffi as a Rust static library for armv7-linux-androideabi
+#   editor   crates/mid-editor-ffi as a Rust static library for armv7-linux-androideabi, with the CPU paint backend (crates/mid-paint-cpu-ffi)
+#            bundled into it: a host links one Rust static library, because two of them each carry the standard library and collide
 #   compile  apps/editor-android/main.c to an object file
 #   link     libmain.so (the object, the Rust library, raylib) and checks on it
 #   package  AndroidManifest.xml, assets, aapt, zipalign, a debug signature
 # The shape follows the Tower of Babylon repository's scripts/build_android.sh, which builds the same way for the same phone.
 #
 # Usage: scripts/build_editor_android.sh [stage ...]    (no argument: every stage, in order)
+# EDITOR_DEFAULT_BACKEND=cpu makes the app start with the CPU paint backend instead of raylib's drawing (gpu, the default); three fingers down
+# switch at run time either way.
 # Needs: ANDROID_NDK_HOME (r26d is what the other projects use) and ANDROID_HOME with build-tools 34.0.0 and platforms/android-34, a JDK
 # (keytool), git, make, rustup with the armv7-linux-androideabi target for the toolchain this repository names, and unzip.
 # Output: build/editor-android/mid-editor-armv7-debug.apk
@@ -38,6 +41,9 @@ OUT="${EDITOR_OUT:-$root/build/editor-android}"
 HOST="$root/apps/editor-android"
 FFI="$root/crates/mid-editor-ffi"
 HEADER="${EDITOR_HEADER:-$FFI/include/mid_editor.h}"
+DEFAULT_BACKEND="${EDITOR_DEFAULT_BACKEND:-gpu}"
+CPU_FFI="$root/crates/mid-paint-cpu-ffi"
+CPU_HEADER="${EDITOR_CPU_HEADER:-$CPU_FFI/include/mid_paint_cpu.h}"
 RUSTLIB="$OUT/libmid_editor_ffi.a"
 APK_NAME="mid-editor-armv7-debug.apk"
 
@@ -99,26 +105,27 @@ stage_raylib() {
     ls -la "$OUT/raylib/src/libraylib.a"
 }
 
-# The names of the functions the header declares, and the ones the library defines. The NDK's llvm-nm is older than the LLVM inside rustc and
+# The names of the functions a header declares, and the ones the library defines, for one prefix (mid_editor_ or mid_cpu_). $4 is the header's
+# name as the messages say it. The NDK's llvm-nm is older than the LLVM inside rustc and
 # exits 1 with "Unknown attribute kind" on some members of a Rust static library (the bitcode rustc embeds) while still listing every symbol
 # it can read, so its exit status and complaints are ignored (kept in editor-nm.log). The Tower of Babylon build found this out the hard way:
 # the exit status stopped the whole script, silently.
 check_header_matches_library() {
-    local lib="$1" syms fn missing="" extra=""
+    local lib="$1" header="$2" prefix="$3" label="$4" syms fn missing="" extra=""
     syms="$("$NM" --defined-only "$lib" 2>"$OUT/editor-nm.log" || true)"
     if [ -z "$syms" ]; then
-        echo "warning: llvm-nm could not read $lib (build/editor-android/editor-nm.log): the check against mid_editor.h is skipped" >&2
+        echo "warning: llvm-nm could not read $lib (build/editor-android/editor-nm.log): the check against $label is skipped" >&2
         return 0
     fi
-    for fn in $(grep -o 'mid_editor_[a-z_]*(' "$HEADER" | tr -d '(' | sort -u); do
+    for fn in $(grep -o "${prefix}[a-z_]*(" "$header" | tr -d '(' | sort -u); do
         if ! grep -qw "$fn" <<<"$syms"; then missing="$missing $fn"; fi
     done
-    [ -z "$missing" ] || die "the library lacks functions that mid_editor.h declares:$missing"
+    [ -z "$missing" ] || die "the library lacks functions that $label declares:$missing"
     while IFS= read -r fn; do
-        if [ -n "$fn" ] && ! grep -q "${fn}(" "$HEADER"; then extra="$extra $fn"; fi
-    done < <(grep -o ' T mid_editor_[a-z_]*' <<<"$syms" | sed 's/ T //' | sort -u)
-    [ -z "$extra" ] || die "the library exports functions that mid_editor.h does not declare:$extra"
-    echo "mid_editor.h and the library agree"
+        if [ -n "$fn" ] && ! grep -q "${fn}(" "$header"; then extra="$extra $fn"; fi
+    done < <(grep -o " T ${prefix}[a-z_]*" <<<"$syms" | sed 's/ T //' | sort -u)
+    [ -z "$extra" ] || die "the library exports functions that $label does not declare:$extra"
+    echo "$label and the library agree"
 }
 
 # Builds only the static library (cargo rustc --crate-type staticlib). The NDK's clang is handed to cargo through the variables cargo and the
@@ -151,19 +158,24 @@ stage_editor() {
         export "CARGO_TARGET_${upper}_LINKER=$CC"
         export ANDROID_NDK_HOME="$NDK"
         export CARGO_TARGET_DIR="$tdir"
-        cargo rustc -p mid-editor-ffi --lib --crate-type staticlib --release --target "$TRIPLE"
+        cargo rustc -p mid-editor-ffi --features paint-cpu --lib --crate-type staticlib --release --target "$TRIPLE"
     ) 2>&1 | tee "$OUT/editor.log"
     local built="$tdir/$TRIPLE/release/libmid_editor_ffi.a"
     [ -f "$built" ] || die "cargo finished but $built is missing (see build/editor-android/editor.log)"
-    check_header_matches_library "$built"
+    check_header_matches_library "$built" "$HEADER" mid_editor_ mid_editor.h
+    check_header_matches_library "$built" "$CPU_HEADER" mid_cpu_ mid_paint_cpu.h
     cp "$built" "$RUSTLIB"
     ls -la "$RUSTLIB"
-    summary "- Rust core: built for $TRIPLE, libmid_editor_ffi.a $(du -h "$RUSTLIB" | cut -f1) before linking"
+    summary "- Rust core and CPU paint backend: built for $TRIPLE, libmid_editor_ffi.a $(du -h "$RUSTLIB" | cut -f1) before linking"
 }
 
 stage_compile() {
     log "the host as an armv7 Android object"
     require_tools
+    case "$DEFAULT_BACKEND" in
+        gpu|cpu) ;;
+        *) die "EDITOR_DEFAULT_BACKEND must be gpu or cpu, not '$DEFAULT_BACKEND'" ;;
+    esac
     [ -f "$OUT/raylib/src/raylib.h" ] || die "raylib.h not found, run the raylib stage first"
     rm -rf "$OUT/obj"
     mkdir -p "$OUT/obj"
@@ -175,7 +187,14 @@ stage_compile() {
     local cflags=(-std=gnu99 "$OPT" -fPIC -ffunction-sections -fdata-sections -funwind-tables -fstack-protector-strong
                   -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration
                   -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2 "-DEDITOR_VERSION=\"$VERSION_NAME\""
-                  -I"$OUT/raylib/src" -I"$FFI/include")
+                  -I"$OUT/raylib/src" -I"$FFI/include" -I"$CPU_FFI/include")
+    if [ "$DEFAULT_BACKEND" = "cpu" ]; then
+        cflags+=(-DEDITOR_DEFAULT_BACKEND_CPU)
+        echo "default paint backend: cpu (-DEDITOR_DEFAULT_BACKEND_CPU)"
+    else
+        echo "default paint backend: gpu"
+    fi
+    summary "- Default paint backend: $DEFAULT_BACKEND (three fingers down switch at run time)"
     "$CC" "${cflags[@]}" -c "$HOST/main.c" -o "$OUT/obj/main.o"
     echo "1 source compiled"
 }
@@ -206,6 +225,7 @@ so_ok() {
     local so="$OUT/stage/lib/$ABI/libmain.so" all needed n bad=""
     all="$("$NM" --defined-only "$so" 2>/dev/null || true)"
     grep -qw mid_editor_new <<<"$all" || die "libmain.so does not contain the editor core (no mid_editor_new)"
+    grep -qw mid_cpu_render <<<"$all" || die "libmain.so does not contain the CPU paint backend (no mid_cpu_render)"
     needed="$("$READELF" -d "$so" | grep NEEDED | sed 's/.*\[\(.*\)\]/\1/' | tr '\n' ' ')"
     # EDITOR_EXTRA_NEEDED_OK is empty in a real build. The script's own test sets it, because a stand-in toolchain on a PC links against the PC's libraries.
     for n in $needed; do

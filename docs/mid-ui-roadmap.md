@@ -174,6 +174,14 @@ render time on the dense accumulator; now the 3D scenes are 1.7 to 5.6 times fas
 2D scene is 13 percent slower (numbers and the A/B method in `docs/mid-paint-cpu.md`). The phone is still the
 missing part of the done-when.
 
+*Update 2026-12-01:* the host side of the phone run exists. The Android editor host can paint through
+`mid-paint-cpu-ffi` (bundled into `mid-editor-ffi` under the `paint-cpu` feature, one Rust static library for the
+link), switch to it with three fingers down, and print the render, upload and text cost and the frame rate in
+the console, next to the same figures for raylib's drawing. It also runs the backend's own scene at startup and
+prints whether the bytes match the pinned hash, which is the first 32-bit ARM run of the backend. The remaining
+step is the user's: run the Editor Android APK workflow, install it, and read the console at 1000 and 5000 cubes
+on both paths.
+
 ### A4. Text, tier T1 (roadmap U1, built properly)
 
 Needs A2 and the text types from B1. A font reader for `cmap`, `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`

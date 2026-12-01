@@ -3,8 +3,10 @@
  * live in docs/mid-editor.md, section "apps/editor-android/main.c"
  * ============================================================================
  * The native host of the Mid Engine editor: a raylib window, the touch points,
- * a font, and a painter for the core's paint list. Everything the editor does
- * lives in the Rust core (crates/mid-editor) behind include/mid_editor.h.
+ * a font, and two painters for the core's paint list: raylib's own drawing (the
+ * GPU path) and the CPU backend (crates/mid-paint-cpu-ffi, include/mid_paint_cpu.h)
+ * into a texture. Everything the editor does lives in the Rust core
+ * (crates/mid-editor) behind include/mid_editor.h.
  *
  * Built two ways: for Android by scripts/build_editor_android.sh (-DPLATFORM_ANDROID
  * -DGRAPHICS_API_OPENGL_ES2), and for a desktop self-test by
@@ -18,6 +20,7 @@
 
 #include "raylib.h"
 #include "mid_editor.h"
+#include "mid_paint_cpu.h"
 
 #ifndef EDITOR_VERSION
 #define EDITOR_VERSION "dev"
@@ -28,6 +31,19 @@
 #define MAX_TOUCH 10
 #define MAX_CLIPS 8
 #define TEXT_BUF 512
+#define CPU_CLEAR 0x1B1B1FFFu /* the dark gray the GPU path clears to, as 0xRRGGBBAA */
+#define CPU_SELFTEST_HASH 0xa4f2d86c3ef10871ULL /* the pinned hash of the backend's own scene, see mid_paint_cpu.h */
+/* Which painter a build starts on: the GPU path unless built with -DEDITOR_DEFAULT_BACKEND_CPU (scripts/build_editor_android.sh does when
+ * EDITOR_DEFAULT_BACKEND=cpu). Three fingers down still switch at run time. */
+#if defined(EDITOR_DEFAULT_BACKEND_CPU)
+#define DEFAULT_BACKEND_IS_CPU 1
+#else
+#define DEFAULT_BACKEND_IS_CPU 0
+#endif
+
+#ifndef STATS_WINDOW_S
+#define STATS_WINDOW_S 4.0 /* seconds of frames behind each timing line in the console */
+#endif
 
 #if defined(GRAPHICS_API_OPENGL_ES2)
 /* raylib's default ES2 shaders with only the precision changed. Its vertex shader is mediump, which on this phone's GPU has about
@@ -103,7 +119,9 @@ static void apply_clip(Rectangle r) {
     BeginScissorMode((int)floorf(r.x), (int)floorf(r.y), (int)ceilf(r.width) + 1, (int)ceilf(r.height) + 1);
 }
 
-static void draw_paint(const MidEditor *ed) {
+/* Draws the paint list with raylib. With shapes = 0 only the text is drawn (clips still apply), which is what the CPU path needs on top
+ * of its texture: the backend skips text items, so the host draws them. */
+static void draw_paint(const MidEditor *ed, int shapes) {
     size_t n = 0, pool_len = 0;
     const MidPaintItem *items = mid_editor_paint_items(ed, &n);
     const char *pool = mid_editor_paint_text(ed, &pool_len);
@@ -117,6 +135,7 @@ static void draw_paint(const MidEditor *ed) {
         switch (it->kind) {
         case MID_PAINT_RECT: {
             Rectangle r = { it->a, it->b, it->c, it->d };
+            if (!shapes) break;
             if (it->extra > 0.5f && r.width > 0.0f && r.height > 0.0f) {
                 float m = r.width < r.height ? r.width : r.height;
                 float roundness = it->extra * 2.0f / m;
@@ -140,6 +159,7 @@ static void draw_paint(const MidEditor *ed) {
             break;
         case MID_PAINT_LINE: {
             Vector2 p0 = { it->a, it->b }, p1 = { it->c, it->d };
+            if (!shapes) break;
             DrawLineEx(p0, p1, it->extra, color_of(it->color));
             break;
         }
@@ -158,6 +178,191 @@ static void draw_paint(const MidEditor *ed) {
     while (depth > 0) { depth--; EndScissorMode(); }
 }
 
+/* ---- the CPU painter: the backend draws the shapes into a framebuffer, a texture shows it, the host draws the text ----------------------- */
+enum { BACKEND_GPU = 0, BACKEND_CPU = 1 };
+static int g_backend = BACKEND_GPU;
+static int g_cpu_ok = 0;      /* the backend's interface version is the one this host was built for */
+static int g_cpu_hash_ok = 0; /* and its own scene drew the pinned bytes */
+static uint8_t *g_fb = NULL;  /* RGBA8, g_fb_w by g_fb_h, rows g_fb_w * 4 bytes apart */
+static Texture2D g_fb_tex;
+static int g_fb_w = 0, g_fb_h = 0;
+
+/* What the frames of the current window cost, in milliseconds, and the last render's report. */
+typedef struct {
+    double start;
+    int frames;
+    double frame_sum, paint_sum, paint_max, upload_sum, text_sum;
+    size_t items;
+    MidCpuReport rep;
+} Stats;
+static Stats g_stats;
+static unsigned g_cpu_frames_total = 0; /* frames the CPU path drew since start, for the self-test */
+static unsigned g_cpu_bad_total = 0;    /* of those, frames whose render failed or reported an unknown or bad shape */
+
+static uint64_t fnv1a64(const uint8_t *p, size_t n) {
+    uint64_t h = 0xcbf29ce484222325ULL;
+    while (n--) {
+        h ^= *p++;
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+static void host_log(MidEditor *ed, const char *line) {
+    mid_editor_log(ed, line, strlen(line));
+#if defined(EDITOR_SELFTEST)
+    fprintf(stderr, "host log: %s\n", line); /* so the CI log shows what the console shows */
+#endif
+}
+
+static size_t paint_count(const MidEditor *ed) {
+    size_t n = 0;
+    (void)mid_editor_paint_items(ed, &n);
+    return n;
+}
+
+static void fb_release(void) {
+    if (g_fb != NULL) {
+        UnloadTexture(g_fb_tex);
+        free(g_fb);
+    }
+    g_fb = NULL;
+    g_fb_w = g_fb_h = 0;
+}
+
+/* Makes the framebuffer and its texture w by h. Returns 1 when they exist at that size. */
+static int fb_ensure(int w, int h) {
+    Image img;
+    if (w <= 0 || h <= 0) return 0;
+    if (g_fb != NULL && w == g_fb_w && h == g_fb_h) return 1;
+    fb_release();
+    g_fb = (uint8_t *)calloc((size_t)w * (size_t)h, 4u);
+    if (g_fb == NULL) return 0;
+    img.data = g_fb;
+    img.width = w;
+    img.height = h;
+    img.mipmaps = 1;
+    img.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+    g_fb_tex = LoadTextureFromImage(img); /* copies the pixels to the GPU; the host keeps its own buffer */
+    if (g_fb_tex.id == 0) {
+        free(g_fb);
+        g_fb = NULL;
+        return 0;
+    }
+    SetTextureFilter(g_fb_tex, TEXTURE_FILTER_POINT); /* the texture is shown 1:1, a filter would only blur it */
+    g_fb_w = w;
+    g_fb_h = h;
+    return 1;
+}
+
+/* Draws the backend's own scene and compares the bytes with the hash pinned in its header: the same bytes on every target, so a match
+ * on the phone says the 32-bit ARM build draws what x86_64 and wasm draw. Writes a console line and returns 1 when the backend is usable. */
+static int cpu_selftest(char *line, size_t cap) {
+    MidPaintItem items[16];
+    static uint8_t px[MID_CPU_SELFTEST_WIDTH * MID_CPU_SELFTEST_HEIGHT * 4u];
+    MidCpuReport rep;
+    int32_t rc;
+    uint64_t h;
+    size_t n;
+    if (mid_cpu_abi_version() != MID_CPU_ABI_VERSION) {
+        snprintf(line, cap, "cpu backend: interface %u, host built for %u", (unsigned)mid_cpu_abi_version(), (unsigned)MID_CPU_ABI_VERSION);
+        return 0;
+    }
+    n = mid_cpu_selftest_items(items, 16);
+    rc = mid_cpu_render(items, n, NULL, 0, px, sizeof px, MID_CPU_SELFTEST_WIDTH, MID_CPU_SELFTEST_HEIGHT, MID_CPU_SELFTEST_WIDTH * 4u,
+                        MID_CPU_SELFTEST_CLEAR, 0, NULL, 0, &rep);
+    h = fnv1a64(px, sizeof px);
+    if (rc == MID_CPU_OK && h == CPU_SELFTEST_HASH) {
+        g_cpu_hash_ok = 1;
+        snprintf(line, cap, "cpu selftest: hash ok (%016llx)", (unsigned long long)h);
+    } else {
+        snprintf(line, cap, "cpu selftest DIFFERS: rc %d, hash %016llx", (int)rc, (unsigned long long)h);
+    }
+    return 1;
+}
+
+static void stats_reset(void) {
+    memset(&g_stats, 0, sizeof g_stats);
+    g_stats.start = GetTime();
+}
+
+/* Adds one frame to the window; when the window is over, writes one console line and starts the next. */
+static void stats_frame(MidEditor *ed, double frame_s) {
+    char line[128];
+    double now = GetTime();
+    g_stats.frames++;
+    g_stats.frame_sum += frame_s * 1000.0;
+    if (now - g_stats.start < STATS_WINDOW_S || g_stats.frames < 2) return;
+    {
+        double n = (double)g_stats.frames, frame_ms = g_stats.frame_sum / n;
+        double fps = frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0;
+        if (g_backend == BACKEND_CPU) {
+            snprintf(line, sizeof line, "cpu paint %.1f (max %.1f) up %.1f text %.1f ms | %.1f fps, %u items", g_stats.paint_sum / n,
+                     g_stats.paint_max, g_stats.upload_sum / n, g_stats.text_sum / n, fps, (unsigned)g_stats.items);
+        } else {
+            snprintf(line, sizeof line, "gpu frame %.1f ms | %.1f fps, %u items", frame_ms, fps, (unsigned)g_stats.items);
+        }
+        host_log(ed, line);
+        if (g_backend == BACKEND_CPU && (g_stats.rep.skipped_unknown != 0 || g_stats.rep.skipped_shapes != 0)) {
+            snprintf(line, sizeof line, "cpu: %u unknown, %u bad shapes skipped", (unsigned)g_stats.rep.skipped_unknown,
+                     (unsigned)g_stats.rep.skipped_shapes);
+            host_log(ed, line);
+        }
+    }
+    stats_reset();
+}
+
+static void set_backend(MidEditor *ed, int want) {
+    char line[96];
+    if (want == BACKEND_CPU) {
+        if (!g_cpu_ok) {
+            host_log(ed, "cpu backend is not available");
+            return;
+        }
+        if (!fb_ensure(GetScreenWidth(), GetScreenHeight())) {
+            host_log(ed, "cpu framebuffer failed, staying on gpu");
+            return;
+        }
+    }
+    g_backend = want;
+    stats_reset();
+    snprintf(line, sizeof line, "paint: %s (three fingers down: %s)", want == BACKEND_CPU ? "cpu" : "gpu", want == BACKEND_CPU ? "gpu" : "cpu");
+    host_log(ed, line);
+}
+
+/* Renders the paint list into the framebuffer and uploads it, timing both. On failure the host goes back to the GPU path. */
+static void cpu_paint(MidEditor *ed) {
+    size_t n = 0;
+    const MidPaintItem *items = mid_editor_paint_items(ed, &n);
+    double t0, t1, t2;
+    int32_t rc;
+    char line[96];
+    if (!fb_ensure(GetScreenWidth(), GetScreenHeight())) {
+        host_log(ed, "cpu framebuffer failed, back on gpu");
+        g_cpu_bad_total++;
+        set_backend(ed, BACKEND_GPU);
+        return;
+    }
+    t0 = GetTime();
+    rc = mid_cpu_render(items, n, NULL, 0, g_fb, (size_t)g_fb_w * (size_t)g_fb_h * 4u, (uint32_t)g_fb_w, (uint32_t)g_fb_h,
+                        (size_t)g_fb_w * 4u, CPU_CLEAR, 0, NULL, 0, &g_stats.rep);
+    t1 = GetTime();
+    g_cpu_frames_total++;
+    if (rc != MID_CPU_OK) {
+        snprintf(line, sizeof line, "cpu render failed (code %d), back on gpu", (int)rc);
+        host_log(ed, line);
+        g_cpu_bad_total++;
+        set_backend(ed, BACKEND_GPU);
+        return;
+    }
+    if (g_stats.rep.skipped_unknown != 0 || g_stats.rep.skipped_shapes != 0) g_cpu_bad_total++;
+    UpdateTexture(g_fb_tex, g_fb);
+    t2 = GetTime();
+    g_stats.paint_sum += (t1 - t0) * 1000.0;
+    if ((t1 - t0) * 1000.0 > g_stats.paint_max) g_stats.paint_max = (t1 - t0) * 1000.0;
+    g_stats.upload_sum += (t2 - t1) * 1000.0;
+}
+
 /* ---- touch: raylib reports the points that are down; the core wants down, move, up --------------------------------------------------- */
 typedef struct { int id; Vector2 pos; } TouchRec;
 static TouchRec g_prev[MAX_TOUCH];
@@ -169,10 +374,26 @@ static int find_touch(const TouchRec *list, int n, int id) {
     return -1;
 }
 
+/* Three fingers down at once switch the paint backend and are not the editor's: the touches in progress are forgotten, and the rest of
+ * that touch is ignored until every finger is up. */
+static int g_three_down = 0;
+
 static void pump_touch(MidEditor *ed) {
     TouchRec cur[MAX_TOUCH];
     int n = GetTouchPointCount(), i;
     if (n > MAX_TOUCH) n = MAX_TOUCH;
+    if (g_three_down) {
+        if (n == 0) g_three_down = 0;
+        g_prev_n = 0;
+        return;
+    }
+    if (n >= 3 && g_prev_n < 3) {
+        g_three_down = 1;
+        mid_editor_cancel_pointers(ed);
+        set_backend(ed, g_backend == BACKEND_CPU ? BACKEND_GPU : BACKEND_CPU);
+        g_prev_n = 0;
+        return;
+    }
     for (i = 0; i < n; i++) {
         cur[i].id = GetTouchPointId(i);
         cur[i].pos = GetTouchPosition(i);
@@ -197,6 +418,7 @@ static void pump_touch(MidEditor *ed) {
 #if defined(EDITOR_SELFTEST)
 /* ---- the desktop self-test: a scripted session that taps by label and saves screenshots ----------------------------------------------- */
 static int g_selftest_failed = 0;
+static int g_selftest_cpu = 0; /* the session runs on the CPU path (EDITOR_BACKEND=cpu) */
 
 static int find_label(const MidEditor *ed, const char *label, float *x, float *y) {
     size_t n = 0, pool_len = 0, i, want = strlen(label);
@@ -307,7 +529,20 @@ int main(void) {
     mid_editor_log(ed, info, strlen(info));
 #endif
 
+    g_cpu_ok = cpu_selftest(info, sizeof info);
+    host_log(ed, info);
+#if defined(EDITOR_SELFTEST)
+    {
+        const char *want = getenv("EDITOR_BACKEND");
+        g_selftest_cpu = want != NULL && strcmp(want, "cpu") == 0;
+    }
+    set_backend(ed, g_selftest_cpu ? BACKEND_CPU : BACKEND_GPU);
+#else
+    set_backend(ed, DEFAULT_BACKEND_IS_CPU ? BACKEND_CPU : BACKEND_GPU);
+#endif
+
     while (!WindowShouldClose()) {
+        double text_t0 = 0.0;
         w = GetScreenWidth();
         h = GetScreenHeight();
         if (w != last_w || h != last_h) {
@@ -317,15 +552,27 @@ int main(void) {
         }
 #if !defined(EDITOR_SELFTEST)
         pump_touch(ed);
+#if defined(PLATFORM_DESKTOP)
+        if (IsKeyPressed(KEY_B)) set_backend(ed, g_backend == BACKEND_CPU ? BACKEND_GPU : BACKEND_CPU);
+#endif
 #endif
         mid_editor_frame(ed, GetFrameTime());
+        g_stats.items = paint_count(ed);
+        if (g_backend == BACKEND_CPU) cpu_paint(ed); /* before the frame is opened, so the render is not inside the draw calls */
 
         BeginDrawing();
         ClearBackground((Color){ 0x1B, 0x1B, 0x1F, 0xFF });
 #if defined(GRAPHICS_API_OPENGL_ES2)
         if (shader_ok) BeginShaderMode(shader);
 #endif
-        draw_paint(ed);
+        if (g_backend == BACKEND_CPU) {
+            DrawTexture(g_fb_tex, 0, 0, WHITE);
+            text_t0 = GetTime();
+            draw_paint(ed, 0);
+            g_stats.text_sum += (GetTime() - text_t0) * 1000.0;
+        } else {
+            draw_paint(ed, 1);
+        }
 #if defined(GRAPHICS_API_OPENGL_ES2)
         if (shader_ok) EndShaderMode();
 #endif
@@ -333,10 +580,23 @@ int main(void) {
         if (selftest_tick(ed, frame++)) { EndDrawing(); break; }
 #endif
         EndDrawing();
+        stats_frame(ed, (double)GetFrameTime());
     }
 
+#if defined(EDITOR_SELFTEST)
+    /* The backend's own scene must hash to the pinned value; a session on the CPU path must have stayed there, drawn every frame with the
+     * backend and never met an unknown kind, a bad shape or a failed render; a session on the GPU path must not have touched it. */
+    if (!g_cpu_hash_ok) { fprintf(stderr, "selftest: the cpu backend's own scene does not hash to the pinned value\n"); g_selftest_failed = 1; }
+    if (g_selftest_cpu && (g_backend != BACKEND_CPU || g_cpu_frames_total < 50 || g_cpu_bad_total != 0)) {
+        fprintf(stderr, "selftest: cpu path: backend %d, %u frames, %u bad\n", g_backend, g_cpu_frames_total, g_cpu_bad_total);
+        g_selftest_failed = 1;
+    }
+    if (!g_selftest_cpu && g_cpu_frames_total != 0) { fprintf(stderr, "selftest: the gpu session used the cpu path\n"); g_selftest_failed = 1; }
+    fprintf(stderr, "selftest: backend %s, cpu frames %u, bad %u\n", g_backend == BACKEND_CPU ? "cpu" : "gpu", g_cpu_frames_total, g_cpu_bad_total);
+#endif
     if (mid_editor_panic_count(ed) != 0) TraceLog(LOG_ERROR, "the editor core caught %u panic(s)", mid_editor_panic_count(ed));
     mid_editor_free(ed);
+    fb_release();
     if (g_font_ok) UnloadFont(g_font);
 #if defined(GRAPHICS_API_OPENGL_ES2)
     if (shader_ok) UnloadShader(shader);

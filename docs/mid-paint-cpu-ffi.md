@@ -8,6 +8,12 @@ pixel buffer the host owns. It is kept apart from the core so the core stays fre
 builds as `lib`, `staticlib` and `cdylib`; built for `wasm32-unknown-unknown` the same functions are the wasm
 export. The header is `crates/mid-paint-cpu-ffi/include/mid_paint_cpu.h`.
 
+The Android editor host uses it through `mid-editor-ffi`, which carries it in its own static library under
+the `paint-cpu` feature (`docs/mid-editor-ffi.md`), because a host links one Rust static library. The
+header and `mid_editor.h` coexist: each skips the item type and the five shared kinds when the other has
+been included. How the host draws with it, and what it logs, is in `docs/mid-editor.md`, section
+`apps/editor-android/main.c`.
+
 ## Decisions
 
 - **A stateless call.** There is no handle and no lifetime to manage: the host passes the list, a glyph pool and a
@@ -65,7 +71,13 @@ written, the slot count capped by the room, a huge buffer length accepted, memor
 and all were caught. The wasm build, driven by `tools/check.mjs` under node (V8), renders the self-test scene to
 `0xa4f2d86c3ef10871`, the native hash.
 
-Not run: a C compiler against the header, the browser, 32-bit ARM.
+A C host has used it since 2026-11-30 (`apps/editor-android/main.c`, desktop self-test, x86_64, sandbox): the
+header compiled under `gnu99`, `c99` and `c11` with `-pedantic`, the host rendered the self-test scene through
+`mid_cpu_abi_version`, `mid_cpu_selftest_items` and `mid_cpu_render` and got `0xa4f2d86c3ef10871`, and it drew
+the editor's paint list for 97 frames of a scripted session with no error, no unknown kind and no bad shape.
+
+Not run: the browser, 32-bit ARM (the phone's own run of the self-test scene is the first thing the new host
+does at startup and prints in the console), the panic path.
 
 ## CI and Workflows
 
@@ -78,7 +90,12 @@ Covered by `.github/workflows/mid-paint-cpu-test.yml`; see `docs/mid-paint-cpu.m
 `MID_CPU_PANIC` comes from a `catch_unwind` around the call body. Nothing in the render can be made to panic from the
 outside, so the guard has not been exercised.
 
-### The header was not compiled
+### The header was not compiled, and then it did not compile with the editor's
 
 `mid_paint_cpu.h` was written by hand and checked by reading it against the Rust structs; no C compiler was run on
 it. The layouts it describes are checked from the Rust side (`tests/layout.rs` of `mid-paint-cpu` and the ABI tests).
+The first host that included it next to `mid_editor.h` failed: both declare `MidPaintItem` and `MID_PAINT_RECT` and
+the others, and C does not allow a struct to be defined twice (`redefinition of 'struct MidPaintItem'`); the
+kinds were an `enum` in one and `#define`s in the other. Fixed by a guard in each header (`docs/mid-editor-ffi.md`,
+section `include/mid_editor.h`). The header compiles alone and with the editor's, in both orders, under three C
+standards; the check is a compile of a small C file here, not a test in the repository.

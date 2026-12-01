@@ -7,6 +7,12 @@ for its own tests), declared in `include/mid_editor.h`. It exists so that the co
 Rust: this crate is the only place with `unsafe`, and it has no `[lints]` table for that reason, like
 the other FFI crates in the workspace.
 
+With the `paint-cpu` feature the same static library also carries the CPU paint backend's C ABI
+(`mid_cpu_render` and the other `mid_cpu_*` functions of `docs/mid-paint-cpu-ffi.md`). A host links one
+Rust static library, because two of them each carry the standard library's symbols and the link
+collides, so the backend rides in this one. The feature is off by default: the editor's own tests and
+any host that paints with its own drawing do not carry it.
+
 A host creates an editor with `mid_editor_new`, feeds it `mid_editor_pointer` events and
 `mid_editor_resize`, calls `mid_editor_frame` once per frame, reads the paint list with
 `mid_editor_paint_items` and `mid_editor_paint_text`, and frees it with `mid_editor_free`. The Android
@@ -27,8 +33,17 @@ and `mid_editor_log` pass text in; `mid_editor_panic_count` and `mid_editor_vers
 - Every function accepts NULL and does nothing. A bad phase, a non-UTF-8 string or a bad size is
   ignored, never a crash.
 - A measure callback that returns a non-finite or negative width falls back to an estimate.
+- **`pub use mid_paint_cpu_ffi` under the `paint-cpu` feature** is what makes rustc link that crate, and
+  with it the five `mid_cpu_*` functions it exports, into this crate's static library. An unused
+  dependency is not linked, so the line is the mechanism and wraps nothing. Checked with `nm`: the
+  archive has the five symbols with the feature and none without, 45 KB more on 17.8 MB before the
+  link strips it (sandbox, host target, release).
 
-**Tests:** 3 unit tests and `tests/ffi.rs` (5 tests): a full session through the C API, NULL and bad
+**Tests:** `tests/paint_cpu.rs`, built only with the feature (3 tests): the backend is in the library and
+speaks interface version 1; the editor's own paint list, through the pointer a C host passes (the
+editor's item cast to the backend's, 36 bytes each), renders with every text item skipped and counted,
+nothing unknown and nothing bad, and most of the screen differs from the clear color; two renders of one
+frame are the same bytes. Besides that, 3 unit tests and `tests/ffi.rs` (5 tests): a full session through the C API, NULL and bad
 input everywhere, the version string, and two checks that read `include/mid_editor.h` against the
 source (every declared function is exported and the reverse; the enum values and the item layout match).
 
@@ -36,6 +51,13 @@ source (every declared function is exported and the reverse; the enum values and
 
 **What it does:** the hand-written header. It declares the opaque editor type, the phase and paint
 kind constants, the 36-byte `MidPaintItem`, the measure callback type and every function.
+
+**The two paint headers coexist (2026-11-30).** `mid_paint_cpu.h` declares the same item type and the
+same five kinds, as `#define`s where this header has an `enum`, and the two did not compile together:
+`redefinition of 'struct MidPaintItem'` (checked with gcc on the headers as they were). Each header now
+skips the shared declarations when the other has been included, `#ifndef MID_PAINT_CPU_H` here and
+`#ifndef MID_EDITOR_H` there, so a host that uses both includes them in either order. The lines
+`MID_PAINT_RECT = 0` and the others stay in this file for `tests/ffi.rs`, which reads them.
 
 **Decisions:** the build script checks the header against the built library's symbols in both
 directions, so a function cannot be added on one side and forgotten on the other.
@@ -45,7 +67,11 @@ directions, so a function cannot be added on one side and forgotten on the other
 ## Verification status
 
 - 8 tests (3 unit, 5 integration) pass on rustc 1.97.1 and 1.75.0, on the default and the scalar
-  `mid-math` backend. `clippy --no-deps --all-targets` and `rustfmt` are clean.
+  `mid-math` backend. `clippy --no-deps --all-targets` and `rustfmt` are clean. With `paint-cpu`, 11
+  (3 more), on rustc 1.97.1 only, on both math backends, with clippy `--no-deps --all-targets` clean
+  (2026-11-30); rustfmt is not installed in the sandbox and 1.75 was not tried.
+- Both headers compile together in both include orders and alone, with `-Wall -Wextra -pedantic` under
+  `gnu99`, `c99` and `c11` (gcc; clang is not installed in the sandbox).
 - The real C host drives it through the header in the desktop self-test (`docs/mid-editor.md`).
 - Not verified: the library built for `armv7-linux-androideabi` and linked into `libmain.so`.
 

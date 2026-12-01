@@ -13,7 +13,12 @@ crate-type = ["lib", "staticlib"]
 
 [dependencies]
 mid-editor = { path = "../mid-editor" }
+# The CPU paint backend's C ABI. A host links one Rust static library, because two of them each carry the standard library's
+# symbols and collide, so this crate carries the backend when a host asks for it (feature paint-cpu).
+mid-paint-cpu-ffi = { path = "../mid-paint-cpu-ffi", optional = true }
 
 [features]
 # Forces mid-math's scalar vector backend, which is the one 32-bit ARM uses.
 force-scalar = ["mid-editor/force-scalar"]
+# Bundles mid_cpu_render and the other mid_cpu_* functions (include/mid_paint_cpu.h) into this crate's static library.
+paint-cpu = ["dep:mid-paint-cpu-ffi"]

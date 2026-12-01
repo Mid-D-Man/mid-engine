@@ -98,7 +98,14 @@ check "the APK signature verifies" bash -c "apksigner verify '$apk'"
 dyn="$(nm -D --defined-only "$out/stage/lib/armeabi-v7a/libmain.so")"
 check "libmain.so exports ANativeActivity_onCreate" grep -q "ANativeActivity_onCreate" <<<"$dyn"
 check "libmain.so contains the editor core" grep -q "mid_editor_new" <<<"$dyn"
+check "libmain.so contains the CPU paint backend" grep -q "mid_cpu_render" <<<"$dyn"
 check "the log names the matching header" grep -q "mid_editor.h and the library agree" "$work/run1.log"
+check "the log names the matching CPU header" grep -q "mid_paint_cpu.h and the library agree" "$work/run1.log"
+
+check "the log names the default paint backend" grep -q "default paint backend: gpu" "$work/run1.log"
+EDITOR_DEFAULT_BACKEND=cpu run "$out" compile > "$work/run_cpu.log" 2>&1 || true
+check "EDITOR_DEFAULT_BACKEND=cpu compiles and says so" grep -q "default paint backend: cpu" "$work/run_cpu.log"
+check "the host's object is built with the CPU default" grep -q "EDITOR_DEFAULT_BACKEND_CPU" "$work/run_cpu.log"
 
 # ---- a second run keeps the signing key ----------------------------------------------------------------------------------------------------
 cert1="$(apksigner verify --print-certs "$apk" 2>/dev/null | grep -m1 'SHA-256' || true)"
@@ -126,12 +133,19 @@ check "an unknown stage is refused" fails "unknown stage 'wibble'" run "$out" wi
 check "link before the editor stage says so" fails "not built yet" run "$work/empty" link
 mkdir -p "$work/noheaders/raylib/src"
 check "compile without raylib.h says so" fails "raylib.h not found" run "$work/noheaders" compile
+check "an unknown default paint backend is refused" fails "EDITOR_DEFAULT_BACKEND must be gpu or cpu" env EDITOR_DEFAULT_BACKEND=wibble bash -c "ANDROID_NDK_HOME='$ndk' ANDROID_HOME='$sdk' EDITOR_OUT='$out' bash '$script' compile"
 
 # A header that declares a function the library lacks, and a library function the header lacks.
 sed 's|mid_editor_version(void);|mid_editor_version(void);\nvoid mid_editor_missing_one(void);|' "$root/crates/mid-editor-ffi/include/mid_editor.h" > "$work/header_extra.h"
 check "a header function the library lacks is caught" fails "lacks functions that mid_editor.h declares: mid_editor_missing_one" env EDITOR_HEADER="$work/header_extra.h" EDITOR_TARGET_DIR="$work/tgt1" bash -c "ANDROID_NDK_HOME='$ndk' ANDROID_HOME='$sdk' EDITOR_OUT='$work/o2' EDITOR_RUST_TRIPLE=x86_64-unknown-linux-gnu bash '$script' editor"
 grep -v 'mid_editor_log' "$root/crates/mid-editor-ffi/include/mid_editor.h" > "$work/header_short.h"
 check "a library function the header lacks is caught" fails "exports functions that mid_editor.h does not declare: mid_editor_log" env EDITOR_HEADER="$work/header_short.h" EDITOR_TARGET_DIR="$work/tgt1" bash -c "ANDROID_NDK_HOME='$ndk' ANDROID_HOME='$sdk' EDITOR_OUT='$work/o3' EDITOR_RUST_TRIPLE=x86_64-unknown-linux-gnu bash '$script' editor"
+
+# The same two checks for the CPU backend's header.
+sed 's|uint32_t mid_cpu_abi_version(void);|uint32_t mid_cpu_abi_version(void);\nvoid mid_cpu_missing_one(void);|' "$root/crates/mid-paint-cpu-ffi/include/mid_paint_cpu.h" > "$work/cpu_header_extra.h"
+check "a CPU header function the library lacks is caught" fails "lacks functions that mid_paint_cpu.h declares: mid_cpu_missing_one" env EDITOR_CPU_HEADER="$work/cpu_header_extra.h" EDITOR_TARGET_DIR="$work/tgt1" bash -c "ANDROID_NDK_HOME='$ndk' ANDROID_HOME='$sdk' EDITOR_OUT='$work/o4' EDITOR_RUST_TRIPLE=x86_64-unknown-linux-gnu bash '$script' editor"
+grep -v 'mid_cpu_alloc' "$root/crates/mid-paint-cpu-ffi/include/mid_paint_cpu.h" > "$work/cpu_header_short.h"
+check "a library function the CPU header lacks is caught" fails "exports functions that mid_paint_cpu.h does not declare: mid_cpu_alloc" env EDITOR_CPU_HEADER="$work/cpu_header_short.h" EDITOR_TARGET_DIR="$work/tgt1" bash -c "ANDROID_NDK_HOME='$ndk' ANDROID_HOME='$sdk' EDITOR_OUT='$work/o5' EDITOR_RUST_TRIPLE=x86_64-unknown-linux-gnu bash '$script' editor"
 
 # A link that pulls in a library the phone does not have.
 check "a library the phone lacks is refused" fails "needs libraries the phone does not have" env FAKE_LINK_EXTRA="-Wl,--no-as-needed -lcrypt" bash -c "ANDROID_NDK_HOME='$ndk' ANDROID_HOME='$sdk' EDITOR_OUT='$out' EDITOR_RUST_TRIPLE=x86_64-unknown-linux-gnu EDITOR_SKIP_ELF_CHECK=1 EDITOR_EXTRA_NEEDED_OK='$host_libs' bash '$script' link"

@@ -26,6 +26,10 @@ typedef struct MidEditor MidEditor;
 /* Pointer phases for mid_editor_pointer. */
 enum { MID_PHASE_DOWN = 0, MID_PHASE_MOVE = 1, MID_PHASE_UP = 2, MID_PHASE_CANCEL = 3 };
 
+/* The item type and its kinds are also declared by mid_paint_cpu.h, the CPU paint backend's header, with the same layout and the same
+ * values. A host that includes both, in either order, gets one declaration: whichever comes second skips its own. */
+#ifndef MID_PAINT_CPU_H
+
 /* Paint item kinds. */
 enum {
     MID_PAINT_RECT = 0,       /* a,b = x,y   c,d = w,h    extra = corner radius        */
@@ -44,6 +48,8 @@ typedef struct MidPaintItem {
     uint32_t text_start; /* byte offset into the text pool */
     uint32_t text_len;   /* length in bytes */
 } MidPaintItem;
+
+#endif /* MID_PAINT_CPU_H */
 
 /* Returns the width in pixels of UTF-8 text (not NUL-terminated) drawn `size`
  * pixels tall. Called while a frame is being built. */

@@ -306,18 +306,53 @@ selection whose entity dies, which the public interface cannot cause.
 **What it does:** the host. It opens a raylib window (`InitWindow(0, 0)` on Android), loads the font
 and, on OpenGL ES 2, the highp shader, creates the editor with a measure callback, and each frame
 turns raylib's touch points into down, move and up events, calls `mid_editor_frame`, and paints the
-list: rounded rectangles, scissor clips, thick lines and text. With `-DEDITOR_SELFTEST` it instead runs
-a scripted session on a desktop, tapping by label, and writes screenshots.
+list: rounded rectangles, scissor clips, thick lines and text. It has two painters. The GPU path is
+raylib's own drawing and the default. The CPU path hands the whole list to the CPU paint backend
+(`docs/mid-paint-cpu-ffi.md`), which draws the shapes into an RGBA8 framebuffer; the host uploads that
+to a texture, draws it over the window, and draws the text items itself, because the backend skips text
+by contract. With `-DEDITOR_SELFTEST` the host instead runs a scripted session on a desktop, tapping by
+label, and writes screenshots.
 
 **Decisions:**
 - The host is thin on purpose. It owns no editor state; the core decides everything.
+- **Three fingers down at once switch the paint backend** on the phone (`B` on a desktop), so one
+  installed APK can be timed on both paths in the same session. The touches in progress are forgotten
+  with `mid_editor_cancel_pointers` and the rest of that touch is ignored until every finger is up, so
+  the switch does not orbit the camera. The GPU path stays the default, so nothing that worked changes.
+  The gesture is the only run-time switch, and a phone can claim a multi-finger touch for itself (some
+  Samsung settings do), so a build can instead start on the CPU path: the workflow input
+  `paint_backend` (`EDITOR_DEFAULT_BACKEND=cpu` for the script, `-DEDITOR_DEFAULT_BACKEND_CPU` for the
+  host). The gesture still switches back.
+- **The backend's own scene runs at startup.** The host draws the 64 by 48 scene of the C API and
+  compares the bytes with the hash pinned in `mid_paint_cpu.h` (FNV-1a 64, `0xa4f2d86c3ef10871`), then
+  writes `cpu selftest: hash ok` or `cpu selftest DIFFERS` to the console. On the phone this is the
+  first run of the backend on 32-bit ARM: a match says it draws the bytes x86_64 and wasm32 draw.
+- **Timing goes to the console, not to a file.** Every four seconds one line: on the CPU path the mean
+  render, the worst render, the mean texture upload, the mean time to issue the text, the frame rate
+  and the item count (`cpu paint 41.2 (max 48.0) up 6.0 text 1.1 ms | 11.0 fps, 2481 items`); on the
+  GPU path the mean frame and the frame rate (`gpu frame 17.2 ms | 58.1 fps, 2481 items`). The console
+  keeps the newest 40 lines, so the lines are one per window and short. The upload number is the call
+  that hands the pixels to the driver; a driver may finish the copy later, so the frame rate is the
+  honest total and the upload is a lower bound.
+- **Text goes on top of the texture.** The backend draws no text, so the host draws it after the
+  texture, with the same clips. A text item that a later shape should cover is therefore drawn above
+  it. The editor's panels do not overlap that way today; glyph runs in the backend (A4 of
+  `docs/mid-ui-roadmap.md`) remove the limit.
+- **Any failure puts the host back on the GPU path** and says why in the console: a render that
+  returns a code other than `MID_CPU_OK`, a framebuffer or texture that cannot be made, a backend
+  whose interface version is not the one the host was built for.
+- The framebuffer is the size of the window and is made again when the window changes size; the
+  texture uses the nearest filter, since it is shown pixel for pixel.
 - Touch is derived from the set of points raylib reports each frame (a new id is a down, a changed
   position a move, a vanished id an up).
 - The self-test taps by reading the paint list for a label, so it exercises the text pool through
   the C ABI too.
 
 **Tests:** compiled with `-Wall -Wextra` for the desktop and `-Werror=implicit-function-declaration`
-for Android; run through `scripts/editor_host_selftest.sh`.
+for Android; run through `scripts/editor_host_selftest.sh`, which runs the whole scripted session on
+each paint path. The self-test fails if the backend's own scene does not hash to the pinned value, if
+a CPU session fell back to the GPU path, drew fewer than 50 frames with the backend or met a render
+error, an unknown kind or a bad shape, or if a GPU session touched the backend.
 
 ### `apps/editor-android/AndroidManifest.xml`
 
@@ -329,10 +364,11 @@ OpenGL ES 2, no permissions. The script fills in the SDK levels and the version.
 ### `scripts/build_editor_android.sh`
 
 **What it does:** five stages, each runnable alone: `raylib` (raylib 6.0 from source for Android
-armv7), `editor` (`cargo rustc` of `mid-editor-ffi` as a static library for
-`armv7-linux-androideabi`, then the header check), `compile` (the host to an object file), `link`
-(`libmain.so`, then checks that it exports `ANativeActivity_onCreate` and the editor core, needs
-only phone libraries, and is a 32-bit ARM ELF file) and `package` (manifest, assets, `aapt`,
+armv7), `editor` (`cargo rustc` of `mid-editor-ffi` with the `paint-cpu` feature as a static library
+for `armv7-linux-androideabi`, then the check of `mid_editor.h` and the check of `mid_paint_cpu.h`
+against the library's symbols), `compile` (the host to an object file), `link`
+(`libmain.so`, then checks that it exports `ANativeActivity_onCreate`, the editor core and the CPU
+backend, needs only phone libraries, and is a 32-bit ARM ELF file) and `package` (manifest, assets, `aapt`,
 `zipalign`, a debug signature).
 
 **Decisions:**
@@ -342,19 +378,30 @@ only phone libraries, and is a 32-bit ARM ELF file) and `package` (manifest, ass
   about the bitcode in Rust static libraries).
 - The Rust stage resolves the whole workspace with a fresh lockfile, because the repository commits
   none. The editor crates have no outside dependencies, so there is nothing to pin.
-- `EDITOR_SKIP_ELF_CHECK` and `EDITOR_EXTRA_NEEDED_OK` exist only for the script's own test.
+- **One Rust static library.** The CPU backend is bundled into `libmid_editor_ffi.a` by a cargo
+  feature, not linked as a second archive: two Rust static libraries each carry the standard
+  library's symbols, and the link would collide. The header check is one function used twice, with the
+  prefix (`mid_editor_`, `mid_cpu_`) and the header's name as arguments, so each header is held to its
+  own symbols in both directions.
+- `EDITOR_DEFAULT_BACKEND` (`gpu`, the default, or `cpu`; anything else stops the compile stage) picks the
+  painter the app starts on. The compile stage prints the choice, and the run summary repeats it.
+- `EDITOR_SKIP_ELF_CHECK` and `EDITOR_EXTRA_NEEDED_OK` exist only for the script's own test, and
+  `EDITOR_CPU_HEADER` (like `EDITOR_HEADER`) lets that test point the check at a doctored header.
 
 **Tests:** `scripts/tests/editor_android_script_check.sh`; `shellcheck` is clean.
 
 ### `scripts/editor_host_selftest.sh`
 
-**What it does:** builds raylib for the desktop, the Rust library and the real host, runs the scripted
-session under Xvfb with Mesa's software renderer, and checks that eight screenshots were written:
-the initial state, a hierarchy selection, the inspector, the console, 1000 cubes, the 2D view, play
-mode and an orbited camera.
+**What it does:** builds raylib for the desktop, the Rust library with the CPU backend and the real
+host, runs the scripted session under Xvfb with Mesa's software renderer, and checks that eight
+screenshots were written: the initial state, a hierarchy selection, the inspector, the console, 1000
+cubes, the 2D view, play mode and an orbited camera. It runs the session twice, with raylib painting
+(`shots/`) and with the CPU backend painting (`shots-cpu/`, `EDITOR_BACKEND=cpu`).
 
 **Decisions:** the screenshots are the review artifact. They show what the host actually drew, which
-a passing test does not.
+a passing test does not. Two sets let a reviewer put the same frame from the two paths side by side.
+The host also echoes its console lines to stderr in this build, so the CI log shows the selftest hash
+and the timing lines.
 
 **Tests:** it is the test. `shellcheck` is clean.
 
@@ -363,11 +410,13 @@ a passing test does not.
 **What it does:** runs the build script against a stand-in NDK (the host's `gcc` behind the NDK's
 compiler names, ignoring the Android-only link flags), a tiny library standing in for raylib's
 entry point, a Rust stage built for the host's own triple, and the real `aapt`, `zipalign` and
-`apksigner`. It checks the success path (30 checks: the APK exists, its package, version, SDK levels,
+`apksigner`. It checks the success path (the APK exists, its package, version, SDK levels,
 launcher activity, native code, the font at the path the host opens, a valid signature, the same key
-on a second run, version defaults) and the failures (no NDK, no SDK, a missing tool, an unknown
-stage, a header function the library lacks and the reverse, a library the phone does not have, code
-that is not 32-bit ARM).
+on a second run, version defaults, the backend inside `libmain.so`, both headers agreeing with the
+library, the default paint backend named in the log) and the failures (no NDK, no SDK, a missing tool,
+an unknown stage, an unknown default backend, a header function the library lacks and the reverse for
+each of the two headers, a library the phone does not have, code that is not 32-bit ARM): 38 checks,
+30 of them before the CPU backend.
 
 **Tests:** it is the test.
 
@@ -422,6 +471,28 @@ Sandbox, rustc 1.97.1, x86_64.
   the real C host and header, eight screenshots written, three looked at: the hierarchy with
   indentation and a selection, the inspector, and play mode at 1000 cubes with turning boxes). The
   script check of the Android packaging was not rerun; the host and the C API did not change.
+- **The CPU backend in the host (2026-11-30), sandbox, x86_64:** the desktop self-test ran both
+  sessions with the real C host, the real library with `paint-cpu` and raylib 6.0 on a software
+  renderer. The GPU session drew no frame with the backend; the CPU session drew all 97 frames with it,
+  no render error, no unknown kind, no bad shape, and the backend's own scene hashed to
+  `0xa4f2d86c3ef10871` in both. All 16 screenshots were written and two pairs were looked at (the first
+  frame, and 1000 cubes in play mode, orbited): the same editor, the same layout and text, the same
+  cubes. Pixel difference between the two paths, mean absolute difference per channel and the share of
+  pixels differing by more than 16 levels: 0.9 and 1.5 percent in the static panels, 4.7 and 9.5 percent
+  at 1000 cubes in the console view, 7.0 and 9.7 percent in play mode. They are two rasterizers:
+  raylib draws hard lines and the backend draws anti-aliased ones, which also makes the PNGs of the CPU
+  session two to three times larger. Timing in this sandbox is a software renderer and a PC core and says
+  nothing about the phone (`cpu paint` 3 to 6 ms for 232 to 3,101 items at 540 by 1204).
+  `scripts/tests/editor_android_script_check.sh` ran against the new script, 38 checks, none failing
+  (the success path, the new checks that `libmain.so` holds the backend and that both headers agree
+  with the library, the default backend, and the new failure paths). `mid-editor-ffi` has 3 more tests with the feature on (11 in all): the backend
+  is in the library, the editor's own paint list renders through it with the pointer cast a C host
+  makes (every text item skipped and counted, nothing unknown, nothing bad), and two renders of one
+  frame are the same bytes.
+- **Not verified, the CPU path:** it has never run on the phone, so its speed there, the texture
+  upload on the phone's GPU, three-finger touches on the phone and the 32-bit ARM hash are all open;
+  the `mid-editor-ffi` library built for `armv7-linux-androideabi` with the backend inside; the Android
+  link of the new host.
 - **Not verified:** any of the world-backed editor on the phone, including the Rust build and link
   for 32-bit ARM with `mid-ecs` and `rayon` in the editor's static library; how the new panels look
   on the screen; the 32-bit x86 job of `editor-android.yml` with the new dependencies; frame time on
@@ -434,11 +505,21 @@ Sandbox, rustc 1.97.1, x86_64.
   (Java 17, the Android SDK with build-tools 34.0.0 and platform 34, NDK r26d, Rust with the armv7
   target, the debug-key cache, then `scripts/build_editor_android.sh`; the APK and the logs are kept).
   The version name is `0.1.<run number>` and the version code is the run number.
+- The `rust-tests` job tests `mid-editor-ffi` with `paint-cpu` on the host, with the scalar backend and
+  on 32-bit x86, and has one more step that runs the backend crates (`mid-raster`, `mid-paint-cpu`,
+  `mid-paint-cpu-ffi`) on 32-bit x86, so a pointer-width mistake in the rasterizer shows before the
+  phone does. That step is `continue-on-error` because no 32-bit run of the backend has been seen
+  yet and its failure must not stop the APK; once it has passed, the flag comes off. The host-selftest
+  job keeps both screenshot sets, and the `apk` cache key covers the backend crates. The run form has a
+  new choice, `paint_backend` (`gpu` or `cpu`), which is the painter the installed app starts on.
 - `scripts/tests/editor_android_script_check.sh` is not in the workflow; it needs a raylib source
   directory for its headers and the Ubuntu packaging tools, and is run by hand.
 
 ## Not built yet
 
+- The CPU path's open parts: text drawn by the backend (it is on top of the texture today), a texture
+  update of only the rectangles that changed (the whole frame is uploaded each time), the backend on a
+  second core, and the same switch for the web host. What it costs on the phone is the next number.
 - Editing the world: edit commands, undo and redo, gizmos, text entry. The inspector only reads.
 - Folds in the hierarchy, a search field, component groups, an Add Component button and a tool
   rail (see "Design direction").

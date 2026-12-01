@@ -15,6 +15,11 @@ use std::sync::OnceLock;
 use mid_editor::input::Phase;
 use mid_editor::{Editor, PaintItem, TextMeasure};
 
+/// The CPU paint backend, bundled so that a host links one Rust static library. The `pub use` is what makes rustc link the crate, and
+/// with it the `mid_cpu_*` functions it exports, into this crate's static library. Nothing here wraps them.
+#[cfg(feature = "paint-cpu")]
+pub use mid_paint_cpu_ffi;
+
 /// The C type of the host's text-measure callback.
 pub type MidTextMeasureFn =
     unsafe extern "C" fn(user: *mut c_void, text: *const c_char, len: usize, size: f32) -> f32;
