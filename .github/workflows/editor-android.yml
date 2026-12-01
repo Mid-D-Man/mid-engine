@@ -19,6 +19,11 @@ on:
         description: "raylib tag to build from"
         type: string
         default: "6.0"
+      paint_backend:
+        description: "Which painter the app starts on (three fingers down switch at run time): raylib's own drawing, or the CPU paint backend"
+        type: choice
+        default: "gpu"
+        options: ["gpu", "cpu"]
 
 permissions:
   contents: read
@@ -50,18 +55,24 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: cargo-registry-editor-${{ hashFiles('crates/mid-editor/Cargo.toml', 'crates/mid-editor-ffi/Cargo.toml', 'crates/mid-ui/Cargo.toml', 'crates/mid-math/Cargo.toml') }}
+          key: cargo-registry-editor-${{ hashFiles('crates/mid-editor/Cargo.toml', 'crates/mid-editor-ffi/Cargo.toml', 'crates/mid-ui/Cargo.toml', 'crates/mid-math/Cargo.toml', 'crates/mid-paint-cpu-ffi/Cargo.toml', 'crates/mid-paint-cpu/Cargo.toml', 'crates/mid-raster/Cargo.toml') }}
           restore-keys: |
             cargo-registry-editor-
 
-      - name: Tests (host, default math backend)
-        run: cargo test -p mid-ui -p mid-editor -p mid-editor-ffi --no-fail-fast
+      - name: Tests (host, default math backend; mid-editor-ffi with the CPU paint backend inside)
+        run: cargo test -p mid-ui -p mid-editor -p mid-editor-ffi --features mid-editor-ffi/paint-cpu --no-fail-fast
 
       - name: Tests (host, scalar math backend, the one 32-bit ARM uses)
-        run: cargo test -p mid-editor -p mid-editor-ffi --features mid-editor/force-scalar,mid-editor-ffi/force-scalar --no-fail-fast
+        run: cargo test -p mid-editor -p mid-editor-ffi --features mid-editor/force-scalar,mid-editor-ffi/force-scalar,mid-editor-ffi/paint-cpu --no-fail-fast
 
       - name: Tests (32-bit x86, so a pointer-width mistake shows)
         run: cargo test -p mid-ui -p mid-editor -p mid-editor-ffi --target i686-unknown-linux-gnu --no-fail-fast
+
+      # The CPU paint backend runs on the phone's 32-bit ARM, and no run of it on any 32-bit target has been seen yet. Informational until one
+      # has passed (then drop continue-on-error): a failure here is a finding about the backend, and must not stop the APK from being built.
+      - name: Tests (32-bit x86, the CPU paint backend)
+        continue-on-error: true
+        run: cargo test -p mid-raster -p mid-paint-cpu -p mid-paint-cpu-ffi -p mid-editor-ffi --features mid-editor-ffi/paint-cpu --target i686-unknown-linux-gnu --no-fail-fast
 
   # Builds the real host with the real Rust library and raylib's desktop backend, runs a scripted session on a software renderer, and keeps
   # the screenshots. If this passes and the APK job fails, the fault is in the Android part (NDK, GLES, packaging).
@@ -91,7 +102,9 @@ jobs:
         if: always()
         with:
           name: editor-host-selftest-screenshots
-          path: build/editor-selftest/shots/*.png
+          path: |
+            build/editor-selftest/shots/*.png
+            build/editor-selftest/shots-cpu/*.png
           if-no-files-found: ignore
 
   apk:
@@ -136,7 +149,7 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             build/editor-android/target
-          key: editor-android-v1-${{ hashFiles('crates/mid-editor/**/*.rs', 'crates/mid-editor-ffi/**/*.rs', 'crates/mid-ui/**/*.rs', 'crates/mid-math/**/*.rs', 'crates/mid-*/Cargo.toml') }}
+          key: editor-android-v1-${{ hashFiles('crates/mid-editor/**/*.rs', 'crates/mid-editor-ffi/**/*.rs', 'crates/mid-ui/**/*.rs', 'crates/mid-math/**/*.rs', 'crates/mid-paint-cpu*/**/*.rs', 'crates/mid-raster/**/*.rs', 'crates/mid-*/Cargo.toml') }}
           restore-keys: |
             editor-android-v1-
 
@@ -161,6 +174,7 @@ jobs:
           EDITOR_VERSION_CODE: ${{ github.run_number }}
           EDITOR_VERSION_NAME: 0.1.${{ github.run_number }}
           EDITOR_RAYLIB_TAG: ${{ inputs.raylib_tag }}
+          EDITOR_DEFAULT_BACKEND: ${{ inputs.paint_backend }}
         run: bash scripts/build_editor_android.sh
 
       - uses: actions/upload-artifact@v4
