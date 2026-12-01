@@ -228,6 +228,8 @@ pub struct World {
     pub(crate) hooks: HookRegistry,
     /// Whether the hierarchy hooks are registered (`hierarchy.rs`).
     pub(crate) hierarchy_enabled: bool,
+    /// The relationships whose hooks are registered (`relationship.rs`).
+    pub(crate) relationships: crate::hash::TypeIdMap<()>,
     storage_claims: StorageClaims,
     change_tick: Tick,
     /// The change tick at which every stored tick was last clamped
@@ -250,6 +252,7 @@ impl World {
             messages: MessageRegistry::default(),
             observers: ObserverRegistry::default(),
             hierarchy_enabled: false,
+            relationships: Default::default(),
             storage_claims: StorageClaims::default(),
             change_tick: Tick::new(1),
             last_check_tick: Tick::ZERO,
@@ -271,6 +274,7 @@ impl World {
             messages: MessageRegistry::default(),
             observers: ObserverRegistry::default(),
             hierarchy_enabled: false,
+            relationships: Default::default(),
             storage_claims: StorageClaims::default(),
             change_tick: Tick::new(1),
             last_check_tick: Tick::ZERO,

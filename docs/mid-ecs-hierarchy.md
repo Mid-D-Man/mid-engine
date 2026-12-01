@@ -8,6 +8,13 @@ component hooks. Setting or removing a `ChildOf` is all it takes; the parent's
 `Children` follows, an empty one is removed, and despawning a parent despawns
 everything below it.
 
+Since gap 8 (2026-12-01) `ChildOf` and `Children` are one implementation of the
+general `Relationship` and `RelationshipTarget` traits (`docs/mid-ecs-relationships.md`):
+the hooks, the cycle check, the cascading despawn and the two iterators are the generic
+code, and this module keeps the hierarchy's names and its `World` and `Commands`
+methods as thin wrappers over it. Everything below describes behaviour, which did not
+change; where the mechanism did, it says so.
+
 Built on what already existed: component hooks (`docs/mid-ecs.md`, "Component
 hooks"), `Commands`, and the Archetype Core. Source: `crates/mid-ecs/src/hierarchy.rs`,
 with the `Commands` side in `commands.rs`, the C surface in `ffi.rs`, and
@@ -25,18 +32,22 @@ with the `Commands` side in `commands.rs`, the C surface in `ffi.rs`, and
   the Archetype Core. The cost of the Archetype Core: `insert_static` never
   overwrites, so moving a child is a removal and an insert.
 - **Hooks, opt-in per world.** `World::enable_hierarchy()` registers the four
-  hooks and is idempotent. A world without any hooks pays nothing on structural
+  hooks (it is `enable_relationship::<ChildOf>()` behind a cached flag) and is
+  idempotent. A world without any hooks pays nothing on structural
   changes; with the hierarchy on, every structural change checks the hook table.
   That cost is **not measured**. The `World` hierarchy methods and the
   `Commands` methods enable it themselves; `mid_app::HierarchyPlugin` does it for
   an `App`. A `ChildOf` inserted by hand before enabling has no `Children` behind
   it (a test pins this down).
-- **Despawn is recursive** once the hierarchy is on. `Children`'s despawn hook
+- **Despawn is recursive** once the hierarchy is on (`Children` sets
+  `RelationshipTarget::LINKED_SPAWN`; a custom relationship does not unless it asks).
+  `Children`'s despawn hook
   queues one command that despawns the whole subtree, deepest and last first. It
   is one command, not one per level, because the hook-command loop gives up after
   1,000 rounds and a per-level scheme would panic on a chain deeper than that (a
   test despawns a 2,500-deep chain).
-- **Cycles are refused.** `set_parent` and `add_children` return a
+- **Cycles are refused** (`ChildOf` sets `Relationship::ACYCLIC`; a custom
+  relationship allows loops unless it asks). `set_parent` and `add_children` return a
   `HierarchyError` (`NotAlive`, `SelfParent`, `Cycle`) and change nothing. A
   `ChildOf` inserted by hand that points at itself, at a dead entity, or at a
   descendant is removed as soon as the operation that inserted it finishes. A
@@ -48,8 +59,10 @@ with the `Commands` side in `commands.rs`, the C surface in `ffi.rs`, and
 - **Removal searches from the back.** Despawning a subtree takes the newest
   child out first, so each removal is at the end of its list; removing an
   arbitrary child is still O(children).
-- **`Children` has no public constructor**, so it cannot be inserted by hand. An
-  entity with no children has no `Children`.
+- **`Children` has no public constructor**, so it cannot be inserted by hand. Under
+  the public `RelationshipTarget` trait this is kept by the `Internal` token: the
+  methods that build or change a target's list take one that only the crate can make.
+  An entity with no children has no `Children`.
 - **Losing `Children` detaches.** Removing the `Children` component from a live
   parent detaches its children (they stay alive).
 - **The hierarchy components are plain components.** Observers see their
@@ -90,8 +103,12 @@ entity `MID_ECS_NOT_ALIVE`, no parent `MID_ECS_NOT_FOUND`.
 
 ### `hierarchy.rs`
 
-**What it does:** the components, the four hooks (`ChildOf` insert and discard,
-`Children` discard and despawn), the `World` methods, and the two iterators.
+**What it does:** the components and their trait impls (`ChildOf: Relationship` with
+`ACYCLIC`, `Children: RelationshipTarget` with `LINKED_SPAWN`), the `World` hierarchy
+methods as wrappers over the generic ones, and `HierarchyError`, which converts from
+`RelationshipError`. The four hooks, the cycle walk, the subtree despawn and the two
+iterators now live in `relationship.rs` (`Ancestors` and `Descendants` are generic there,
+defaulting to `ChildOf`, so the names here still work).
 
 **Decisions:**
 - Hook commands re-check before acting: the link command confirms the child still
@@ -143,7 +160,8 @@ and remove-parent reporting, recursive despawn through C, the counts returned by
   traversal is on `World` only.
 - Inserting a child at an index, and reordering children.
 - A C `Commands` counterpart.
-- Custom relationships (Bevy's generic `Relationship` trait). Only parent/child.
+- Custom relationships were listed here and are built (gap 8):
+  `docs/mid-ecs-relationships.md`.
 - Enabling the hierarchy automatically in `App::new` (a deliberate omission, see
   the decisions).
 
@@ -174,6 +192,11 @@ Sandbox, rustc 1.97.1, one core. Real CI has not run this.
   `World` is one private field and additive methods.
 - Not measured: the cost of a world with the hierarchy on, and the cost of
   despawning large subtrees.
+- Re-verified after the move to the generic relationship code (gap 8): the 41
+  hierarchy tests and the 10 FFI tests pass (one import added to the test module), the
+  C smoke test passes under valgrind, and a timing comparison against the old code
+  shows no regression beyond noise (`docs/mid-ecs-relationships.md`, "Verification
+  status").
 
 ## CI and Workflows
 

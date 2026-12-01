@@ -513,6 +513,23 @@ impl EntityCommands<'_> {
         })
     }
 
+    /// Queues [`World::relate`] with this entity as the source: it will point
+    /// at `target` through `R`. Refused links (a dead entity, a loop in an
+    /// acyclic relationship) do nothing, like every other command. `target` may
+    /// be a queued spawn's real id (`commands.spawn().id()`).
+    pub fn relate<R: crate::relationship::Relationship>(&mut self, target: Entity) -> &mut Self {
+        self.queue(move |world, source| {
+            let _ = world.relate::<R>(source, target);
+        })
+    }
+
+    /// Queues [`World::unrelate`]: removes this entity's `R`.
+    pub fn unrelate<R: crate::relationship::Relationship>(&mut self) -> &mut Self {
+        self.queue(|world, source| {
+            world.unrelate::<R>(source);
+        })
+    }
+
     /// Queues [`World::remove_parent`].
     pub fn remove_parent(&mut self) -> &mut Self {
         self.queue(|world, child| {

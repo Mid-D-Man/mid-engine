@@ -30,6 +30,7 @@ pub mod query;
 pub mod query_data;
 #[cfg(feature = "reflect")]
 pub mod reflect;
+pub mod relationship;
 mod removal;
 pub mod resource;
 pub mod schedule;
@@ -68,6 +69,7 @@ pub use query_data::{
 };
 #[cfg(feature = "reflect")]
 pub use reflect::{ComponentReflectError, EntityReflection, ReflectComponent};
+pub use relationship::{Internal, Relationship, RelationshipError, RelationshipTarget};
 pub use resource::{ResourceFfiError, ResourceId};
 pub use state::{NextState, State, States};
 pub use system::{

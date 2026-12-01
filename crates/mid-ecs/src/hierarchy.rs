@@ -10,6 +10,11 @@
 //! parent's `Children` follows, and an empty one is removed. Both components
 //! live in the Archetype Core, so they can be queried like any other.
 //!
+//! `ChildOf` and `Children` are one implementation of the general
+//! [`Relationship`] and [`RelationshipTarget`] traits (`relationship.rs`): the
+//! one that opts in to the cycle check and to despawning the children with their
+//! parent. The hooks are the generic ones.
+//!
 //! The hooks are not registered until [`World::enable_hierarchy`] is called
 //! (a world without hooks pays nothing on structural changes). The
 //! hierarchy methods on `World` call it themselves; `mid_app::HierarchyPlugin`
@@ -32,13 +37,9 @@
 use std::fmt;
 use std::ops::Deref;
 
-use crate::hooks::{DeferredWorld, HookContext};
+pub use crate::relationship::{Ancestors, Descendants};
+use crate::relationship::{Internal, Relationship, RelationshipError, RelationshipTarget};
 use crate::world::{Entity, World};
-
-/// Hierarchies deeper than this are treated as cycles when walking up.
-/// A real hierarchy is nowhere near it; the bound only guarantees that a
-/// corrupted one cannot make a walk spin forever.
-const MAX_DEPTH: usize = 1 << 20;
 
 /// The parent of an entity.
 ///
@@ -67,10 +68,6 @@ impl ChildOf {
 pub struct Children(Vec<Entity>);
 
 impl Children {
-    fn single(child: Entity) -> Self {
-        Self(vec![child])
-    }
-
     /// The children as a slice, in order.
     #[inline]
     pub fn as_slice(&self) -> &[Entity] {
@@ -127,153 +124,54 @@ impl fmt::Display for HierarchyError {
 
 impl std::error::Error for HierarchyError {}
 
-// ── hooks ───────────────────────────────────────────────────────────────────
+// ── the traits ──────────────────────────────────────────────────────────────
 
-// Whether walking up from `at` reaches `target` (including `at == target`).
-fn reaches(mut at: Entity, target: Entity, parent_of: impl Fn(Entity) -> Option<Entity>) -> bool {
-    for _ in 0..MAX_DEPTH {
-        if at == target {
-            return true;
-        }
-        match parent_of(at) {
-            Some(parent) => at = parent,
-            None => return false,
-        }
-    }
-    true
-}
+impl Relationship for ChildOf {
+    type Target = Children;
+    const ACYCLIC: bool = true;
 
-// Appends `child` to `parent`'s `Children`, creating it if there is none.
-// Runs as a hook-queued command, so it re-checks that the link it was queued
-// for still stands: a later change in the same operation may have undone it.
-fn link_child(world: &mut World, parent: Entity, child: Entity) {
-    if !world.is_alive(parent)
-        || !world.is_alive(child)
-        || world.get_static::<ChildOf>(child) != Some(&ChildOf(parent))
-    {
-        return;
+    #[inline]
+    fn get(&self) -> Entity {
+        self.0
     }
-    match world.get_static_mut::<Children>(parent) {
-        Some(children) => {
-            debug_assert!(!children.0.contains(&child), "child linked twice");
-            children.0.push(child);
-        }
-        None => {
-            world.insert_static(parent, Children::single(child));
-        }
+
+    #[inline]
+    fn from_entity(entity: Entity) -> Self {
+        ChildOf(entity)
     }
 }
 
-fn child_of_on_insert(world: &mut DeferredWorld<'_>, ctx: HookContext) {
-    let child = ctx.entity;
-    let Some(&ChildOf(parent)) = world.get_static::<ChildOf>(child) else {
-        // Inserted through the Sparse Shell, which the hierarchy does not
-        // read. Take it out again rather than leave a link nothing follows.
-        if world.get::<ChildOf>(child).is_some() {
-            world.commands().queue(move |w| {
-                w.remove::<ChildOf>(child);
-            });
-        }
-        return;
-    };
-    // `reaches` counts `parent == child` as a loop, so a self parent is
-    // refused here too.
-    let valid = world.is_alive(parent)
-        && !reaches(parent, child, |e| world.get_static::<ChildOf>(e).map(|c| c.0));
-    if valid {
-        world.commands().queue(move |w| link_child(w, parent, child));
-    } else {
-        world.commands().queue(move |w| {
-            if w.get_static::<ChildOf>(child) == Some(&ChildOf(parent)) {
-                w.remove_static::<ChildOf>(child);
-            }
-        });
+impl RelationshipTarget for Children {
+    const LINKED_SPAWN: bool = true;
+    type Relationship = ChildOf;
+
+    #[inline]
+    fn sources(&self) -> &[Entity] {
+        &self.0
+    }
+
+    #[inline]
+    fn sources_mut(&mut self, _: Internal) -> &mut Vec<Entity> {
+        &mut self.0
+    }
+
+    #[inline]
+    fn from_sources(sources: Vec<Entity>, _: Internal) -> Self {
+        Children(sources)
     }
 }
 
-fn child_of_on_discard(world: &mut DeferredWorld<'_>, ctx: HookContext) {
-    let child = ctx.entity;
-    let Some(&ChildOf(parent)) = world.get_static::<ChildOf>(child) else { return };
-    let Some(children) = world.get_static_mut::<Children>(parent) else { return };
-    // Searched from the back: removing the newest child first (the order a
-    // despawn walks them in) is then constant time.
-    if let Some(index) = children.0.iter().rposition(|&e| e == child) {
-        children.0.remove(index);
-    }
-    if children.0.is_empty() {
-        world.commands().queue(move |w| {
-            if w.get_static::<Children>(parent).is_some_and(|c| c.0.is_empty()) {
-                w.remove_static::<Children>(parent);
-            }
-        });
-    }
-}
-
-fn children_on_discard(world: &mut DeferredWorld<'_>, ctx: HookContext) {
-    let parent = ctx.entity;
-    let Some(children) = world.get_static::<Children>(parent) else { return };
-    if children.0.is_empty() {
-        return;
-    }
-    // Losing `Children` while still alive means the children are detached.
-    // When the parent is being despawned they are despawned instead (see
-    // `children_on_despawn`), and the parent is gone by the time this runs.
-    let kids = children.0.clone();
-    world.commands().queue(move |w| {
-        if !w.is_alive(parent) {
-            return;
-        }
-        for kid in kids {
-            if w.get_static::<ChildOf>(kid) == Some(&ChildOf(parent)) {
-                w.remove_static::<ChildOf>(kid);
-            }
-        }
-    });
-}
-
-fn children_on_despawn(world: &mut DeferredWorld<'_>, ctx: HookContext) {
-    let parent = ctx.entity;
-    let Some(children) = world.get_static::<Children>(parent) else { return };
-    if children.0.is_empty() {
-        return;
-    }
-    let kids = children.0.clone();
-    // One command for the whole subtree, not one per level: levels would each
-    // cost a round of the hook-command loop, which is bounded.
-    world.commands().queue(move |w| {
-        despawn_subtrees(w, &kids, Some(parent));
-    });
-}
-
-// Despawns `roots` and everything below them, deepest and last first. When
-// `expected_parent` is given, a root that no longer points at it has been
-// moved by something else in the meantime and is left alone. Returns how many
-// entities it despawned.
-fn despawn_subtrees(world: &mut World, roots: &[Entity], expected_parent: Option<Entity>) -> usize {
-    let mut order = Vec::new();
-    let mut stack = Vec::new();
-    for &root in roots {
-        if let Some(parent) = expected_parent {
-            if world.get_static::<ChildOf>(root) != Some(&ChildOf(parent)) {
-                continue;
-            }
-        }
-        stack.push(root);
-        while let Some(entity) = stack.pop() {
-            order.push(entity);
-            stack.extend(world.children(entity).iter().rev().copied());
+impl From<RelationshipError> for HierarchyError {
+    fn from(error: RelationshipError) -> Self {
+        match error {
+            RelationshipError::NotAlive(e) => HierarchyError::NotAlive(e),
+            RelationshipError::SelfReferential(e) => HierarchyError::SelfParent(e),
+            RelationshipError::Cycle { source, target } => HierarchyError::Cycle {
+                child: source,
+                parent: target,
+            },
         }
     }
-    let mut despawned = 0;
-    // Reverse pre-order: every child goes before its parent, and the last
-    // sibling before the first, which keeps each `Children` removal at the
-    // end of its list.
-    for &entity in order.iter().rev() {
-        if world.despawn(entity) {
-            despawned += 1;
-        }
-    }
-    despawned
 }
 
 // ── World API ───────────────────────────────────────────────────────────────
@@ -299,12 +197,7 @@ impl World {
             return;
         }
         self.hierarchy_enabled = true;
-        self.register_component_hooks::<ChildOf>()
-            .on_insert(child_of_on_insert)
-            .on_discard(child_of_on_discard);
-        self.register_component_hooks::<Children>()
-            .on_discard(children_on_discard)
-            .on_despawn(children_on_despawn);
+        self.enable_relationship::<ChildOf>();
     }
 
     /// The parent of `entity`, if it has one.
@@ -334,37 +227,18 @@ impl World {
 
     /// The parent, grandparent and so on of `entity`, nearest first.
     pub fn ancestors(&self, entity: Entity) -> Ancestors<'_> {
-        Ancestors {
-            world: self,
-            next: self.parent(entity),
-            left: MAX_DEPTH,
-        }
+        self.iter_ancestors::<ChildOf>(entity)
     }
 
     /// Everything below `entity`, depth first, each entity's children in
     /// order. Does not include `entity` itself.
     pub fn descendants(&self, entity: Entity) -> Descendants<'_> {
-        Descendants {
-            world: self,
-            stack: self.children(entity).iter().rev().copied().collect(),
-        }
+        self.iter_descendants::<Children>(entity)
     }
 
     // Everything `set_parent` checks, with no changes made.
     fn check_parent(&self, child: Entity, parent: Entity) -> Result<(), HierarchyError> {
-        if !self.is_alive(child) {
-            return Err(HierarchyError::NotAlive(child));
-        }
-        if !self.is_alive(parent) {
-            return Err(HierarchyError::NotAlive(parent));
-        }
-        if child == parent {
-            return Err(HierarchyError::SelfParent(child));
-        }
-        if reaches(parent, child, |e| self.parent(e)) {
-            return Err(HierarchyError::Cycle { child, parent });
-        }
-        Ok(())
+        Ok(self.check_relation::<ChildOf>(child, parent)?)
     }
 
     /// Makes `parent` the parent of `child`, last in its `Children`. If
@@ -376,15 +250,7 @@ impl World {
     /// `parent` is a descendant of `child`. Nothing changes then.
     pub fn set_parent(&mut self, child: Entity, parent: Entity) -> Result<(), HierarchyError> {
         self.enable_hierarchy();
-        self.check_parent(child, parent)?;
-        if self.parent(child) == Some(parent) {
-            return Ok(());
-        }
-        // The Archetype Core never overwrites, so a move is a removal (which
-        // takes `child` out of the old parent's list) and an insert.
-        self.remove_static::<ChildOf>(child);
-        self.insert_static(child, ChildOf(parent));
-        Ok(())
+        Ok(self.relate_enabled::<ChildOf>(child, parent)?)
     }
 
     /// [`Self::set_parent`] with the arguments the other way round.
@@ -424,7 +290,7 @@ impl World {
     /// Detaches `child` from its parent, leaving it alive. `false` if it had
     /// none.
     pub fn remove_parent(&mut self, child: Entity) -> bool {
-        self.remove_static::<ChildOf>(child).is_some()
+        self.unrelate::<ChildOf>(child)
     }
 
     /// Detaches those of `children` that are children of `parent`, leaving
@@ -442,59 +308,13 @@ impl World {
     /// Detaches every child of `parent`, leaving them alive. Returns how
     /// many there were.
     pub fn clear_children(&mut self, parent: Entity) -> usize {
-        let count = self.children(parent).len();
-        if count > 0 {
-            // Losing `Children` detaches what it listed (`children_on_discard`).
-            self.remove_static::<Children>(parent);
-        }
-        count
+        self.clear_related::<Children>(parent)
     }
 
     /// Despawns every descendant of `parent`, keeping `parent`. Returns how
     /// many entities it despawned.
     pub fn despawn_children(&mut self, parent: Entity) -> usize {
-        let kids = self.children(parent).to_vec();
-        if kids.is_empty() {
-            return 0;
-        }
-        despawn_subtrees(self, &kids, Some(parent))
-    }
-}
-
-/// The ancestors of an entity, nearest first. See [`World::ancestors`].
-pub struct Ancestors<'w> {
-    world: &'w World,
-    next: Option<Entity>,
-    left: usize,
-}
-
-impl Iterator for Ancestors<'_> {
-    type Item = Entity;
-
-    fn next(&mut self) -> Option<Entity> {
-        let current = self.next?;
-        if self.left == 0 {
-            return None;
-        }
-        self.left -= 1;
-        self.next = self.world.parent(current);
-        Some(current)
-    }
-}
-
-/// The descendants of an entity, depth first. See [`World::descendants`].
-pub struct Descendants<'w> {
-    world: &'w World,
-    stack: Vec<Entity>,
-}
-
-impl Iterator for Descendants<'_> {
-    type Item = Entity;
-
-    fn next(&mut self) -> Option<Entity> {
-        let entity = self.stack.pop()?;
-        self.stack.extend(self.world.children(entity).iter().rev().copied());
-        Some(entity)
+        self.despawn_related::<Children>(parent)
     }
 }
 
@@ -502,6 +322,7 @@ impl Iterator for Descendants<'_> {
 mod tests {
     use super::*;
     use crate::commands::CommandQueue;
+    use crate::hooks::{DeferredWorld, HookContext};
     use crate::observer::{Add, Despawn, On, Remove};
     use crate::system_param::ResMut;
     use std::collections::{HashMap, HashSet};
