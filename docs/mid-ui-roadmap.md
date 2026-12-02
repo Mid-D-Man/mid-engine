@@ -182,6 +182,16 @@ prints whether the bytes match the pinned hash, which is the first 32-bit ARM ru
 step is the user's: run the Editor Android APK workflow, install it, and read the console at 1000 and 5000 cubes
 on both paths.
 
+*Update 2026-12-01 (later):* that run happened. The backend takes 49 ms for the plain editor screen and 401 ms at
+5,000 cubes on the phone, 3 to 3.5 times raylib's drawing (`docs/mid-paint-cpu.md`, "On the phone"). The A3
+done-when named "within reach of 60 fps for the editor's scenes", and it is not met: the phone is about 8 to 12 times
+slower than this sandbox on the same list, and the lines of the 3D view are 70 to 98 percent of the frame. Options,
+with what is known of each: threads over bands of rows (same bytes, large expected gain, cannot be measured on the
+one-core sandbox, needs an origin in the canvas and threads the wasm build lacks); a thin-line rasterizer (removes
+most of the line cost, changes the coverage values and the pinned hashes); fewer shapes from the editor for the 3D
+view (not a backend change); or accepting the backend as the portable and exact path and raylib's drawing as the
+fast one on the phone. The order of A4 and B2 waits for that choice.
+
 ### A4. Text, tier T1 (roadmap U1, built properly)
 
 Needs A2 and the text types from B1. A font reader for `cmap`, `head`, `hhea`, `hmtx`, `maxp`, `loca`, `glyf`

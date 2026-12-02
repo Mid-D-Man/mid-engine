@@ -196,6 +196,8 @@ typedef struct {
     MidCpuReport rep;
 } Stats;
 static Stats g_stats;
+static int g_split_pending = 0;         /* the next busy CPU frame also gets timed by kind of shape, once per switch to the CPU path */
+static unsigned g_split_done = 0;       /* how many such timings were written, for the self-test */
 static unsigned g_cpu_frames_total = 0; /* frames the CPU path drew since start, for the self-test */
 static unsigned g_cpu_bad_total = 0;    /* of those, frames whose render failed or reported an unknown or bad shape */
 
@@ -325,9 +327,49 @@ static void set_backend(MidEditor *ed, int want) {
         }
     }
     g_backend = want;
+    g_split_pending = want == BACKEND_CPU;
     stats_reset();
     snprintf(line, sizeof line, "paint: %s (three fingers down: %s)", want == BACKEND_CPU ? "cpu" : "gpu", want == BACKEND_CPU ? "gpu" : "cpu");
     host_log(ed, line);
+}
+
+/* Times one render of the items of `keep`'s kinds (clips always kept, so the clip stack stays balanced), in milliseconds. `n_in` items go in,
+ * `scratch` has room for all of them. */
+static double time_subset(const MidPaintItem *items, size_t n_in, MidPaintItem *scratch, int want_kind, int rounded) {
+    size_t n = 0, i;
+    double t0;
+    MidCpuReport rep;
+    for (i = 0; i < n_in; i++) {
+        uint32_t k = items[i].kind;
+        if (k == MID_PAINT_PUSH_CLIP || k == MID_PAINT_POP_CLIP) {
+            scratch[n++] = items[i];
+        } else if ((int)k == want_kind && (k != MID_PAINT_RECT || (items[i].extra > 0.5f) == (rounded != 0))) {
+            scratch[n++] = items[i];
+        }
+    }
+    t0 = GetTime();
+    (void)mid_cpu_render(scratch, n, NULL, 0, g_fb, (size_t)g_fb_w * (size_t)g_fb_h * 4u, (uint32_t)g_fb_w, (uint32_t)g_fb_h,
+                         (size_t)g_fb_w * 4u, CPU_CLEAR, 0, NULL, 0, &rep);
+    return (GetTime() - t0) * 1000.0;
+}
+
+/* Once per switch to the CPU path, renders the current list four more times, each with one kind of shape, and writes one console line:
+ * what clearing costs, what the plain rectangles cost, the rounded ones and the lines. The frame stalls for the length of those renders. This
+ * is how the phone says where its time goes, which a PC cannot say for it. */
+static void cpu_split(MidEditor *ed, const MidPaintItem *items, size_t n) {
+    MidPaintItem *scratch = (MidPaintItem *)malloc((n + 1u) * sizeof *scratch);
+    char line[128];
+    double clear_ms, rect_ms, rrect_ms, line_ms;
+    if (scratch == NULL) return;
+    (void)time_subset(items, n, scratch, -1, 0); /* a warm-up: the first touch of a fresh framebuffer is page faults, not painting */
+    clear_ms = time_subset(items, n, scratch, -1, 0);
+    rect_ms = time_subset(items, n, scratch, MID_PAINT_RECT, 0);
+    rrect_ms = time_subset(items, n, scratch, MID_PAINT_RECT, 1);
+    line_ms = time_subset(items, n, scratch, MID_PAINT_LINE, 0);
+    free(scratch);
+    snprintf(line, sizeof line, "cpu split ms: clear %.1f rect %.1f rrect %.1f line %.1f (each with clear)", clear_ms, rect_ms, rrect_ms, line_ms);
+    host_log(ed, line);
+    g_split_done++;
 }
 
 /* Renders the paint list into the framebuffer and uploads it, timing both. On failure the host goes back to the GPU path. */
@@ -342,6 +384,10 @@ static void cpu_paint(MidEditor *ed) {
         g_cpu_bad_total++;
         set_backend(ed, BACKEND_GPU);
         return;
+    }
+    if (g_split_pending && n > 100) {
+        g_split_pending = 0;
+        cpu_split(ed, items, n);
     }
     t0 = GetTime();
     rc = mid_cpu_render(items, n, NULL, 0, g_fb, (size_t)g_fb_w * (size_t)g_fb_h * 4u, (uint32_t)g_fb_w, (uint32_t)g_fb_h,
@@ -587,6 +633,7 @@ int main(void) {
     /* The backend's own scene must hash to the pinned value; a session on the CPU path must have stayed there, drawn every frame with the
      * backend and never met an unknown kind, a bad shape or a failed render; a session on the GPU path must not have touched it. */
     if (!g_cpu_hash_ok) { fprintf(stderr, "selftest: the cpu backend's own scene does not hash to the pinned value\n"); g_selftest_failed = 1; }
+    if (g_selftest_cpu && g_split_done != 1) { fprintf(stderr, "selftest: the cpu split was written %u times, not once\n", g_split_done); g_selftest_failed = 1; }
     if (g_selftest_cpu && (g_backend != BACKEND_CPU || g_cpu_frames_total < 50 || g_cpu_bad_total != 0)) {
         fprintf(stderr, "selftest: cpu path: backend %d, %u frames, %u bad\n", g_backend, g_cpu_frames_total, g_cpu_bad_total);
         g_selftest_failed = 1;

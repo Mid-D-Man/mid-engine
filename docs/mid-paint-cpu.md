@@ -85,14 +85,18 @@ with the editor's own taps and frames: the default scene, play mode after 30 fra
 inspector open, the 2D view, and 200, 1,000 and 5,000 cubes through the Console buttons. Each is rendered,
 hashed with FNV-1a 64 and compared with a pinned value. The images contain no text.
 
+`examples/time_phone.rs` is the same timing at the phone's screen size, 1080 by 2338 (see "On the phone"). It prints, for 12,
+1,000 and 5,000 cubes, the best time of the whole list and of its parts.
+
 ### The C ABI
 
 The C ABI, its header, its tests and the node check are in `docs/mid-paint-cpu-ffi.md`.
 
 ## Not built yet
 
-See the list in the overview. Also open: the phone, and what is left of the 3D scenes' time after the sparse
-accumulator (blending, below).
+See the list in the overview. The phone was measured on 2026-12-01 and the backend is 3 to 3.5 times slower there than
+raylib's own drawing; what to do about that is open (section "On the phone"). The speed-ups that give the same bytes
+are in; the ones that do not are not built.
 
 ## Verification status
 
@@ -183,7 +187,82 @@ Sandbox only, rustc 1.97.1:
   out. In the 5,000 cube scene building and flattening the paths is about 1.4 ms of the 8 ms, so most of what is
   left is the blend of each partly covered pixel (a read, `over` and a write), which the SIMD item addresses.
   This is a sandbox number, not the phone's.
-- **Not run:** the phone, 32-bit ARM, rustc 1.75, rustfmt, real CI, the browser (`ImageData` itself).
+- **Not run:** 32-bit ARM beyond the screenshots of the next section, rustc 1.75, rustfmt, real CI, the browser
+  (`ImageData` itself).
+
+## On the phone (2026-12-01)
+
+**What was measured.** The Editor Android APK of the 2026-12-01 delivery ran on the owner's phone (a 32-bit ARM
+Samsung Galaxy A13, the editor reports a 1080 by 2338 screen and unit 2.63) and five screenshots of its Console came
+back [phone]. The host prints one timing line per four seconds, newest first. Steady windows:
+
+| Scene | raylib's own drawing | The CPU backend |
+|---|---|---|
+| 12 cubes, 233 items | 16.7 ms, 59.8 fps (the 60 fps cap) | render 49.1 ms (worst 66.4), upload 4.5, text 2.8: 17.0 fps |
+| 1,000 cubes, about 12,000 items | 22.4 ms, 44.7 fps | no window finished |
+| 5,000 cubes, about 59,700 items | 112 to 120 ms, 8.4 to 8.9 fps; the editor's own core 7.3 to 7.5 ms | render 400.8 ms (worst 406.5), upload 9.9, text 5.2: 2.3 fps |
+
+The first CPU window after the switch at 12 cubes read 60.4 ms with a worst frame of 449.4 ms, which is start-up.
+Three-finger switching worked on this phone (the log shows three switches). **Not seen in them:** the line of the
+backend's own scene at start-up (it is on none of the screenshots; the console shows newest first, so it is the oldest
+line and may sit below the navigation bar), and the backend's picture, since no screenshot was taken while the CPU path was showing. So whether
+the 32-bit ARM build draws the pinned bytes, and what the picture looks like, are still open.
+
+**Reading of the numbers.** The backend works on the phone and is slower than the GPU path by about 3 times at 12
+cubes and 3.5 times at 5,000 [phone]. Its frame at 12 cubes is 49 ms before the text and upload: a plain editor screen
+is not interactive on this path. The GPU path is also slow at 5,000 cubes, and for a different reason: it spends 1.9
+microseconds a shape on the host's own drawing calls, with the core's 7.5 ms a small part [phone].
+
+**Reproducing the frame here.** `cargo run --release -p mid-paint-cpu --example time_phone` drives the editor at
+1080 by 2338 with the same taps and a two-finger pinch. At 12 cubes the list is 228 items against the phone's 233 and
+at 1,000 cubes 12,013 against 12,089, so those two scenes are the phone's [run]. The pinch cannot zoom out far enough
+for 5,000 cubes to reach the phone's 59,700 items and stops near 37,000, so that scene is smaller than the phone's.
+Before the speed-ups this sandbox (one x86_64 core) rendered the 12 cube frame in 6.3 ms against the phone's 49.1: the
+phone is about 7.7 times slower on the same list [run, phone]. At 5,000 cubes 37,000 items took 20.4 ms here, which
+scales by item count to about 33 ms for 59,700 and puts the phone near 12 times slower [reasoned: linear in items].
+A factor of 8 to 12 is what a small in-order 32-bit core costs against a PC core, so the numbers do not say that
+32-bit ARM has a cliff of its own; they say the work per frame is large.
+
+**Where the time goes** (x86_64, one core, minimum of 15, clean build). The line path is 70 to 98 percent of the frame
+in these scenes: 12 cubes 4.6 of 6.4 ms, 1,000 cubes 11.4 of 13.1, 5,000 cubes 19.2 of 20.4, while all the
+rectangles together are about 1 to 1.5 ms. Split inside the lines (unclipped, so a little more than in the frame):
+
+| Scene | Build and flatten | Accumulate and resolve | Blend |
+|---|---|---|---|
+| 12 cubes (186 long grid lines) | 0 % | 21 % | 79 % |
+| 1,000 cubes (11,970 lines) | 14 % | 56 % | 29 % |
+| 5,000 cubes (37,170 lines) | 22 % | 51 % | 26 % |
+
+That is the reason for the three speed-ups of 2026-12-01 in `docs/mid-raster.md`: one segment list per line without a
+path, a blend in place over a row slice, and a 32-bit division. Together they are 1.08 to 1.17 times faster here with
+identical bytes and 10 to 22 percent fewer instructions [run], and the phone should gain more from the division than
+this machine does [reasoned]. That is a gain worth having and it is far from the 3.5 times that parity with the GPU
+path needs.
+
+**What was tried and not built.**
+- **A tiled render.** Items binned into tiles of 512 down to 32 pixels, each tile rendered under a clip, give
+  byte-identical output on every scene [run], which confirms that coverage does not depend on the region. They are no
+  faster: 1.0x at 1,000 and 5,000 cubes, 0.76 to 1.0x with small tiles, and 1.5x at 12 cubes with tiles of 256 or 512,
+  where the long lines make a cache difference. The guess that the 10 MB framebuffer's cache misses dominate is not
+  supported on this machine; the phone's caches are smaller, and that cannot be tested from here.
+- **Threads.** The phone has eight cores and the frame splits into bands of rows with no shared state. A prototype
+  that shifted each band's items up in `f32` was not byte-identical (the shift can move a value by one fixed-point unit
+  in rare cases), and shifting after the fixed-point conversion needs an origin in the canvas, which does not exist
+  yet. This sandbox has one core, so no speed-up of threads can be measured here; it is the one change with a large
+  expected gain and no evidence yet. It also needs threads in the backend, which the wasm build does not have.
+- **A rasterizer for thin lines** that walks the line and does not build a polygon would remove most of the 70 percent
+  that is building, accumulating and resolving. Its coverage would not be the polygon's, so it changes the pinned
+  hashes and the oracle comparison, which is a decision about the output and not only about speed.
+
+**A profile that was wrong.** A first run counted operations with atomic counters inside `div_round`, the span and the
+run callback. Atomics cost about 20 cycles each, so every timing taken with them in was inflated by about 30 percent,
+including a claim that blending cost 80 ns a run. The counts were valid and the timings were not; all the timings above
+were retaken on a build without them, and the counters were removed.
+
+**For the next phone run.** The host now prints one more line the first time a switch to the CPU path meets a busy frame
+(more than 100 items): `cpu split ms: clear 3.1 rect 8.2 rrect 4.1 line 330.0 (each with clear)`, the phone's own
+split of the frame into the clear, the plain rectangles, the rounded ones and the lines. The frame stalls for the four
+renders it takes. This is the number that says whether the lines are as dominant on the phone as they are here.
 
 ## CI and Workflows
 

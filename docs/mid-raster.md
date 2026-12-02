@@ -64,8 +64,16 @@ What this slice is, against the A2 text of the roadmap:
   (2^20 pixels), so every product the rasterizer forms stays inside an `i64`. NaN and infinities give `None`.
 - `div_round` is round-half-up for a positive divisor, `floor((2a + b) / 2b)`, and `floor_div` is Euclidean
   division, so negative coordinates round the same way as positive ones.
+- Since 2026-12-01 `div_round` divides in 32 bits when the numerator and the denominator both fit an `i32`, which
+  nearly all do (a row's height times a coordinate difference), and in 64 bits otherwise. The result is the same
+  quotient. The reason is the phone: a 32-bit ARM core has no 64-bit divide, so each one is a library call, and the
+  rasterizer does one per pixel row and cell a segment crosses (about 130,000 per frame of the editor's 12 cube scene
+  and 470,000 at 37,000 lines, counted [run]). On x86_64 it is one instruction either way, so the gain there is small
+  and the gain on the phone is an expectation, not a measurement.
 
-**Tests:** `tests/coverage.rs` (ties, saturation, non-finite, the helpers).
+**Tests:** `tests/coverage.rs` (ties, saturation, non-finite, the helpers); `tests/fast_paths.rs` holds the 32-bit path to the
+64-bit formula on 400,000 random pairs and on numerators and denominators on each side of 2^31, ties and negatives
+included.
 
 ### `clip.rs`
 
@@ -80,7 +88,9 @@ bottom entry).
 
 **What it does:** `SurfaceMut` (a borrowed buffer with an explicit stride, validated at construction), `Surface`
 (an owned, tightly packed buffer), `BlendSpace` and `over(dst, src, space)`. `SurfaceMut::fill_span` writes one
-color over part of a row with no blending, and `clear` uses it.
+color over part of a row with no blending, and `clear` uses it. `SurfaceMut::span_mut` (2026-12-01) lends the bytes
+of a span of one row, so the canvas can blend a whole run in place instead of reading and writing every pixel through
+an index with its bounds checks (`pixel` and `set` were not inlined in the release build [run: callgrind]).
 
 **Decisions:**
 - The stride is never assumed to be `width * 4`. `SurfaceMut::new` returns `None` when the stride is below a
@@ -197,18 +207,25 @@ fresh canvas for each).
 
 ### `shapes.rs`
 
-**What it does:** `rounded_rect` and `line` as paths, `KAPPA`, and the closed-form rectangle: `rect_coverage`
-(one pixel), `rect_bounds` and `rect_mask`.
+**What it does:** `rounded_rect` and `line` as paths, `line_segments`, `KAPPA`, and the closed-form rectangle:
+`rect_coverage` (one pixel), `rect_bounds` and `rect_mask`.
 
 **Decisions:**
 - A rounded rectangle is four lines and four cubic quarter circles with the control offset `KAPPA * r`. The
   radius is held between zero and half of the shorter side; a radius that is not finite counts as zero.
 - A line is a rectangle with butt caps, centered on the segment. The normal needs one `sqrt` and two divisions,
   which IEEE defines exactly. A line with no length, no width or a non-finite value is `None`.
+- `line_segments` (2026-12-01) gives the edges `line` flattens to without building the path or its vector: the same
+  four points, the same fixed-point conversion, the same order, and the closing edge left out when it is a point. It
+  is `None` exactly when `line` is `None` or the path would not flatten. A line was one `Path`, one `Vec` of
+  commands and one `Vec` of segments before it reached the rasterizer; building and flattening was 20 percent of the
+  line time in the 5,000 cube scene [run].
 - The closed-form rectangle is the exact overlap area of the rectangle with the pixel, mapped with the same
   rounding as the rasterizer, so the two agree on every pixel (tested on random rectangles).
 
-**Tests:** `tests/coverage.rs`, `tests/oracle.rs`.
+**Tests:** `tests/coverage.rs`, `tests/oracle.rs`; `tests/fast_paths.rs` holds `line_segments` to
+`line(..).flatten()` on 60,000 random lines (short, long, axis-aligned, a hair wide) and on 16 awkward ones (no
+length, no width, every argument NaN, infinite, beyond the fixed-point limit, a length that overflows).
 
 ### `canvas.rs`
 
@@ -226,10 +243,20 @@ as `docs/mid-ui-contracts.md` section 2.5 asks.
   its bounds that lies inside the clip into runs, with a scratch the canvas keeps, and each run is blended in
   one step by the same function that writes the rectangle spans (the output is the pixel-at-a-time blend of the
   mask, which `tests/sparse.rs` checks in both blend spaces).
+- **Three exact speed-ups (2026-12-01).** `stroke_line` takes the edges from `line_segments` and goes to
+  `fill_segments`, the part of `fill_path` after flattening. A run that is not opaque is blended in place over
+  `span_mut`, four bytes at a time, with the same `over` per pixel as before. `div_round` divides in 32 bits when it
+  can (see `fixed.rs`). Each gives the bytes it gave: the 115 older tests, golden hashes in both blend spaces included,
+  pass unchanged, and `tests/fast_paths.rs` compares each with what it replaced. Measured on this sandbox at the
+  phone's screen size, old and new build alternating 8 times, minimum of each: 12 cubes 6.27 to 5.83 ms (1.08x),
+  1,000 cubes 13.24 to 11.92 (1.11x), 37,000 lines 21.80 to 18.67 (1.17x) [run]. Counted by callgrind, the render takes
+  10, 21 and 22 percent fewer instructions in those three [run].
 - Random garbage (3,000 shapes and clips built from random `f32` bit patterns, including NaN, infinities and
   huge values) neither panics nor hangs; that is tested.
 
-**Tests:** `tests/canvas.rs` (19 tests) and `tests/golden.rs` with `tests/golden/scenes.rs`: a scene of rectangles,
+**Tests:** `tests/canvas.rs` (19 tests); `tests/fast_paths.rs` paints 40 sessions of 120 random lines through `stroke_line`
+and through `fill_path` of the line, clips and translucent colors in both blend spaces, and compares bytes and
+skipped-shape counts; and `tests/golden.rs` with `tests/golden/scenes.rs`: a scene of rectangles,
 a rounded rectangle, a thick line, a star under even-odd, a ring, nested clips and translucent colors, drawn in
 both blend spaces, plus 300 random curved paths under both fill rules, each hashed with FNV-1a 64 and compared
 with a pinned value. `tools/wasm-hash` builds the same file into a wasm32 module and `check.mjs` compares the
@@ -241,17 +268,23 @@ See the list in the overview. The sparse accumulator is built (2026-11-30). What
 `docs/mid-paint-cpu.md`: lines were 93 to 98 percent of the render time in five of the seven scenes [run], the 3D
 scenes are 1.7 to 5.6 times faster with identical output [run], and the 2D scene is 13 percent slower, 0.62 to
 0.70 ms [run]. Still open:
-the tolerance against `tiny-skia` is a measurement on a fixed set, not a bound; speed on the phone has not been
-measured; blending itself (a read, the `over` formula and a write for every partly covered pixel) is now most of
-what is left in the 3D scenes and is the SIMD item; and a scratch that outlives the canvas would save the
-allocation each render makes.
+the tolerance against `tiny-skia` is a measurement on a fixed set, not a bound; a scratch that outlives the canvas
+would save the allocation each render makes. The phone was measured on 2026-12-01 and is slow (`docs/mid-paint-cpu.md`,
+section "On the phone"). Two ways to make the rasterizer much faster are not built, and the reasons are there: a
+render in bands or tiles across the phone's cores, which gives the same bytes (a tiled render matched the whole one
+byte for byte on every scene tried [run]) but cannot be timed on this one-core sandbox, and a rasterizer for thin
+lines that does not build a polygon, which would change coverage values and so the pinned hashes.
 
 ## Verification status
 
 Sandbox only, rustc 1.97.1:
 
-- **78 tests pass:** 15 blend, 19 canvas, 26 coverage, 9 sparse, 3 golden, 5 oracle, 1 doctest. The 69 older
-  ones, golden hashes included, passed unchanged on the sparse accumulator.
+- **83 tests pass:** 15 blend, 19 canvas, 26 coverage, 5 fast paths, 9 sparse, 3 golden, 5 oracle, 1 doctest. The 69
+  older ones, golden hashes included, passed unchanged on the sparse accumulator, and the 78 of them on the three
+  speed-ups of 2026-12-01.
+- **Mutants on the speed-ups:** 7, all caught: the closing-edge test inverted, an edge reversed, `stroke_line` dropping
+  its fourth edge, the division truncating instead of flooring, the denominator cast to `i32` without the range check,
+  the blend writing a wrong channel, and a span one pixel too long.
 - **The oracle, `tiny-skia` 0.11.4,** on a 32 by 32 surface, white on transparent, anti-aliasing on, the same
   control points. The table is the largest and the mean difference over the pixels either side touches, on the
   0 to 255 scale, and the ceiling the test holds:

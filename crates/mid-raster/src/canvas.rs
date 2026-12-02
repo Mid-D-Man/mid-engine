@@ -10,7 +10,7 @@ use mid_math::Color32;
 use crate::clip::{ClipStack, IRect};
 use crate::cover::{self, FillRule, Scratch};
 use crate::fixed::{floor_div, from_f32, ONE};
-use crate::path::Path;
+use crate::path::{Path, Segment};
 use crate::pixel::{over, BlendSpace, SurfaceMut};
 use crate::shapes::{self, rect_bounds, rect_coverage};
 
@@ -161,9 +161,10 @@ impl<'a> Canvas<'a> {
             self.surface.fill_span(y as u32, x0 as u32, x1 as u32, src);
             return;
         }
-        for x in x0..x1 {
-            let dst = self.surface.pixel(x as u32, y as u32);
-            self.surface.set(x as u32, y as u32, over(dst, src, self.space));
+        let space = self.space;
+        for px in self.surface.span_mut(y as u32, x0 as u32, x1 as u32).chunks_exact_mut(4) {
+            let out = over(Color32 { r: px[0], g: px[1], b: px[2], a: px[3] }, src, space);
+            px.copy_from_slice(&[out.r, out.g, out.b, out.a]);
         }
     }
 
@@ -182,8 +183,8 @@ impl<'a> Canvas<'a> {
 
     /// Draws a line of the given width with butt caps.
     pub fn stroke_line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Color32) {
-        match shapes::line(x0, y0, x1, y1, width) {
-            Some(p) => self.fill_path(&p, FillRule::NonZero, color),
+        match shapes::line_segments(x0, y0, x1, y1, width) {
+            Some((segs, n)) => self.fill_segments(&segs[..n], FillRule::NonZero, color),
             None => self.stats.skipped_shapes += 1,
         }
     }
@@ -194,7 +195,12 @@ impl<'a> Canvas<'a> {
             self.stats.skipped_shapes += 1;
             return;
         };
-        let Some(bounds) = cover::bounds(&segs) else {
+        self.fill_segments(&segs, rule, color);
+    }
+
+    // Fills the outline given as fixed-point edges: the part of `fill_path` after the path has been flattened.
+    fn fill_segments(&mut self, segs: &[Segment], rule: FillRule, color: Color32) {
+        let Some(bounds) = cover::bounds(segs) else {
             return;
         };
         let region = bounds.intersect(&self.clip.current());
@@ -203,7 +209,7 @@ impl<'a> Canvas<'a> {
         }
         // The scratch is taken out so the callback can borrow the canvas.
         let mut scratch = std::mem::take(&mut self.scratch);
-        cover::rasterize_runs(&segs, region, rule, &mut scratch, &mut |y, x0, x1, c| {
+        cover::rasterize_runs(segs, region, rule, &mut scratch, &mut |y, x0, x1, c| {
             self.fill_span(x0, x1, y, color, c);
         });
         self.scratch = scratch;

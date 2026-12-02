@@ -44,5 +44,11 @@ pub fn floor_div(a: i64, b: i64) -> i64 {
 /// `a / b` rounded to the nearest integer with ties up, for a positive `b`.
 #[inline]
 pub fn div_round(a: i64, b: i64) -> i64 {
-    (2 * a + b).div_euclid(2 * b)
+    let (n, d) = (2 * a + b, 2 * b);
+    // Nearly every operand fits 32 bits, and a 32-bit division is a single instruction where a 64-bit one is a library call on 32-bit ARM.
+    // `d` is positive, so the 32-bit division cannot overflow and gives the same quotient.
+    if let (Ok(n32), Ok(d32)) = (i32::try_from(n), i32::try_from(d)) {
+        return n32.div_euclid(d32) as i64;
+    }
+    n.div_euclid(d)
 }

@@ -99,6 +99,14 @@ impl<'a> SurfaceMut<'a> {
         self.data[i + 3] = c.a;
     }
 
+    /// The bytes of the pixels `x0..x1` of row `y`, four per pixel in the order red, green, blue, alpha. The span must lie inside the
+    /// surface. One slice for a whole span lets a caller work on it without an index and a bounds check for every pixel.
+    pub fn span_mut(&mut self, y: u32, x0: u32, x1: u32) -> &mut [u8] {
+        let start = self.index(x0, y);
+        let end = start + x1.saturating_sub(x0) as usize * 4;
+        &mut self.data[start..end]
+    }
+
     /// Writes `c` to the pixels `x0..x1` of row `y`, with no blending. The span
     /// must lie inside the surface.
     pub fn fill_span(&mut self, y: u32, x0: u32, x1: u32, c: Color32) {

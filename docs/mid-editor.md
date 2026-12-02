@@ -334,6 +334,11 @@ label, and writes screenshots.
   keeps the newest 40 lines, so the lines are one per window and short. The upload number is the call
   that hands the pixels to the driver; a driver may finish the copy later, so the frame rate is the
   honest total and the upload is a lower bound.
+- **One timing by kind, once per switch.** The first time the CPU path meets a frame of more than 100 items after a
+  switch, the host also renders that list four times (clear only, plain rectangles, rounded rectangles, lines, each
+  with the clips) and writes `cpu split ms: clear .. rect .. rrect .. line ..` to the console, after a warm-up render,
+  so the phone can say where its time goes. The frame stalls for those renders (about a second at 5,000 cubes). The
+  scripted self-test fails unless that line was written exactly once in a CPU session.
 - **Text goes on top of the texture.** The backend draws no text, so the host draws it after the
   texture, with the same clips. A text item that a later shape should cover is therefore drawn above
   it. The editor's panels do not overlap that way today; glyph runs in the backend (A4 of
@@ -489,10 +494,10 @@ Sandbox, rustc 1.97.1, x86_64.
   is in the library, the editor's own paint list renders through it with the pointer cast a C host
   makes (every text item skipped and counted, nothing unknown, nothing bad), and two renders of one
   frame are the same bytes.
-- **Not verified, the CPU path:** it has never run on the phone, so its speed there, the texture
-  upload on the phone's GPU, three-finger touches on the phone and the 32-bit ARM hash are all open;
-  the `mid-editor-ffi` library built for `armv7-linux-androideabi` with the backend inside; the Android
-  link of the new host.
+- **The CPU path on the phone (2026-12-01):** the APK built, installed and ran, the CPU path drew frames and the
+  three-finger switch worked [phone]. Its speed is in `docs/mid-paint-cpu.md`, section "On the phone": 3 to 3.5 times
+  slower than raylib's drawing. Still open: the 32-bit ARM hash line (it scrolled out of the screenshots), the CPU
+  path's picture on the phone, and the new split line.
 - **Not verified:** any of the world-backed editor on the phone, including the Rust build and link
   for 32-bit ARM with `mid-ecs` and `rayon` in the editor's static library; how the new panels look
   on the screen; the 32-bit x86 job of `editor-android.yml` with the new dependencies; frame time on

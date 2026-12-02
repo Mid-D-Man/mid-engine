@@ -1,6 +1,6 @@
 # mid-ui: where it stands, and the road to an editor on its own UI
 
-Status: **kept current**. First written 2026-11-25, at the end of the research phase; last updated 2026-12-01 (the backend in the Android host). The plan is in
+Status: **kept current**. First written 2026-11-25, at the end of the research phase; last updated 2026-12-01 (the first phone run of the CPU backend). The plan is in
 `docs/mid-ui-roadmap.md`; this document says what exists, what does not, and what to do next. Evidence tags
 as in the roadmap: **[src]**, **[doc]**, **[gap]**, **[run]**, *reasoned*.
 
@@ -99,14 +99,16 @@ the roadmap, section "Decisions needed from the maintainer".
 1. **P3: run the Editor Android APK workflow** with the world-backed editor on the phone and send the Console
    numbers. It tests the 32-bit ARM link with `mid-ecs` and `rayon` for the first time and gives the baseline
    that A3 and A9 are compared with.
-2. **A3, the rest:** run the Editor Android APK with the CPU backend behind the C ABI and time the 1,000 and
-   5,000 cube scenes against the raylib host on the phone; wire the backend into a host. The sparse
-   accumulator in `mid-raster` is built (the 3D scenes are 1.7 to 5.6 times faster in the sandbox, `docs/mid-paint-cpu.md`);
-   the phone run is what is left of this item.
-   The backend is now wired into the Android host (2026-12-01): it is bundled into `mid-editor-ffi`'s static
-   library behind a feature, the host draws the editor through it into a texture, three fingers down switch
-   between it and raylib's drawing, and the console prints the cost of each. The desktop self-test runs
-   both paths with the real host. Nothing of it has run on the phone: the next APK build is the P3 run.
+2. **A3, the rest: make the CPU backend fast enough for the phone, or decide that it need not be.** The backend is
+   wired into the Android host (bundled into `mid-editor-ffi`'s static library behind a feature; three fingers down
+   switch between it and raylib's drawing; the console prints the cost of each) and the desktop self-test runs both
+   paths with the real host. P3 ran on 2026-12-01 and the backend is slow on the phone: 49 ms for the plain editor
+   screen (12 cubes) and 401 ms at 5,000 cubes, against 17 and 112 to 120 ms for raylib's drawing, 3 to 3.5 times
+   slower (`docs/mid-paint-cpu.md`, section "On the phone"). The sparse accumulator and three more exact speed-ups are
+   in (1.08 to 1.17 times on the sandbox, identical bytes). A structural change is needed to reach 60 fps, and which
+   one is the owner's call (`docs/mid-ui-roadmap.md`, the update of 2026-12-01). A4 text waits for that choice: text
+   drawn by a backend that takes 49 ms to draw nothing else is not yet useful on this phone. The next phone run adds
+   a split of the frame by kind of shape to the console.
 3. **B2: the node-model benchmark** crate. A1 now gives it the pure solver (`solve.rs`, a flat breadth-first
    list in, rectangles out) to run in the three node shapes.
 4. **B3 and B4:** the `.mxui` v1 vocabulary now that the size model exists (B3), then input (B4) before A5.

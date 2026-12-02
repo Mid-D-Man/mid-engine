@@ -6,8 +6,8 @@
 
 use crate::clip::IRect;
 use crate::cover::Mask;
-use crate::fixed::{floor_div, ONE};
-use crate::path::Path;
+use crate::fixed::{floor_div, from_f32, ONE};
+use crate::path::{Path, Segment};
 
 /// The control point offset of a cubic that approximates a quarter circle,
 /// `4 * (sqrt(2) - 1) / 3`.
@@ -64,6 +64,33 @@ pub fn line(x0: f32, y0: f32, x1: f32, y1: f32, width: f32) -> Option<Path> {
         .line_to(x0 - nx, y0 - ny)
         .close();
     Some(p)
+}
+
+/// The edges that `line(..)` flattens to, in the same order and with the same fixed-point values, without building the path or its
+/// vector: at most four, and the count of them. `None` exactly when `line` is `None` or its path would not flatten (a coordinate that
+/// is not finite). The edge that closes the outline is left out when it would be a point, as the path's own closing does.
+pub fn line_segments(x0: f32, y0: f32, x1: f32, y1: f32, width: f32) -> Option<([Segment; 4], usize)> {
+    if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite() && width.is_finite())
+        || width <= 0.0
+    {
+        return None;
+    }
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let len = (dx * dx + dy * dy).sqrt();
+    if !(len.is_finite() && len > 0.0) {
+        return None;
+    }
+    let half = width * 0.5;
+    let (nx, ny) = (-dy / len * half, dx / len * half);
+    let pt = |x: f32, y: f32| -> Option<(i64, i64)> { Some((from_f32(x)?, from_f32(y)?)) };
+    let (a, b) = (pt(x0 + nx, y0 + ny)?, pt(x1 + nx, y1 + ny)?);
+    let (c, d) = (pt(x1 - nx, y1 - ny)?, pt(x0 - nx, y0 - ny)?);
+    let mut segs = [[a.0, a.1, b.0, b.1], [b.0, b.1, c.0, c.1], [c.0, c.1, d.0, d.1], [0; 4]];
+    if d != a {
+        segs[3] = [d.0, d.1, a.0, a.1];
+        return Some((segs, 4));
+    }
+    Some((segs, 3))
 }
 
 /// Exact coverage of pixel `(px, py)` by the fixed-point rectangle with the
