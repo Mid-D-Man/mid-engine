@@ -2295,13 +2295,18 @@ C counterpart alongside it, not as an afterthought).
 - *Archetype Core only.* The Sparse Shell has no archetype signature to
   test. A `With`/`Without` there would be a per-entity lookup, a different
   cost model, and `query2` already works that way (drive off one storage,
-  check the other per entity).
+  check the other per entity). **Since 2026-12-01 this holds for these
+  `QueryFilter` methods only**; the `query_data_filtered` family asks the
+  Shell too ("Shell-aware `With` and `Without`", below).
 - *Archetype-tracked components only.* A type that only ever lived in the
   Sparse Shell has no `ComponentId` in the Archetype Core's numbering, so
   `With` of it matches nothing. The two storage systems stay independent.
-  This is tested (`filter_on_a_sparse_shell_only_type_matches_nothing`)
-  and is a silent footgun if forgotten, so it is stated in the module doc
-  comment too.
+  This is tested (`filter_on_a_sparse_shell_only_type_matches_nothing`,
+  and `the_raw_filters_still_see_the_archetype_core_only` beside the
+  Shell-aware ones) and is a silent footgun if forgotten, so it is stated
+  in the module doc comment too. It is why the methods that take a
+  `QueryFilter` and the ones that take a `DataFilter` answer differently for
+  a Shell-only type, on purpose.
 
 **Measured (sandbox, rustc 1.91.1, callgrind Ir, `bench` profile).**
 `query2_static_ref` and its filtered forms over 10,000 entities (5,000
@@ -3942,6 +3947,151 @@ everything.)
   covers it.
 - No `AnyOf`. (Resource change detection and the tick wraparound check are built:
   see "Resource change detection" and "Tick wraparound".)
+
+### Shell-aware `With` and `Without` (`data_filter.rs`, `data_filter/shell_tests.rs`, gap 10)
+
+Gap 10 of `docs/research-ecs-comparison.md`, built 2026-12-01 as the maintainer
+chose it (asked, not assumed): `With` and `Without` in typed filters see the
+Sparse Shell as well as the Archetype Core, so `With<Selected>` works when
+`Selected` is a Shell component (the volatile tags the Shell exists for). Only
+those two filters; terms (`&T`, `Mut<T>`, `Ref<T>`) still read the Archetype
+Core only, and `Added`/`Changed` still need ticks, which the Shell has none of.
+
+**Where it works.** Everything that takes a `DataFilter`:
+`World::query_data_filtered`, `query_data_mut_filtered` and their `_since`
+forms, `Query<D, F>` (iteration, `get`, `get_mut`, `contains`, `count`,
+`single`, `par_iter`, `par_iter_mut`, `into_batches`), and `WorldCell`'s
+`query_*`. **Where it does not:** the `QueryFilter` methods
+(`query_static_filtered` and its three siblings), whose frozen iterators have no
+per-row test. There `With<T>` of a Shell-only type still matches nothing, as the
+"`filter.rs`" section says. The same names answering differently by method
+family is a deliberate split, stated in both module docs and pinned by a test
+(`the_raw_filters_still_see_the_archetype_core_only`); making the raw family
+shell-aware would mean touching the iterators `docs/mid-ecs.md` holds
+byte-for-byte fixed for the LTO inlining budget.
+
+**Decisions.**
+- **A type uses one storage for its whole life in a world** (`world.rs` panics
+  otherwise, "never both"). I found this by writing a test that put one type in
+  both; it panicked. So at most one of the two places a `With<T>` looks can ever
+  answer yes, and "in both" needs no semantics.
+- **A snapshot, once per query.** `DataFilter` gained three sealed items:
+  `SHELL` (a `const`: some member is a `With`/`Without`), `bind_shell` (records
+  which of the filter's types have at least one component in the Shell *now*) and
+  `shell_active`. The matched-list builder calls `bind_shell` before it asks any
+  archetype. The query borrows the world, so the Shell cannot change under it. A
+  filter that is never bound (the access checker's, say) sees the Core only, which
+  is what every filter state starts as.
+- **Archetype test and row test.** With no `T` live in the Shell nothing changes:
+  `With<T>` / `Without<T>` decide per archetype and every row is walked. With some
+  live, `With<T>` can no longer discard an archetype lacking `T` (any of its rows
+  may hold one), `Without<T>` still discards an archetype that holds `T`, and the
+  rest are decided per row by one `contains` on `T`'s Shell column, over the
+  archetype's entities. `Or` members are judged on their own, after their own
+  archetype test, as before.
+- **The dense path is untouched.** `IterData::next` and `IterDataMut::next` try
+  the dense branch first, byte for byte what it was. A Shell-selected archetype
+  sets the dense bound `len` to 0, so that branch fails, and the selected rows are
+  reached through a fallback that is only evaluated when the dense branch is
+  exhausted (an archetype boundary or a Shell-selected archetype): a dense
+  archetype never pays for it per row. A filter with no `With`/`Without` in it
+  (`SHELL` false) has no fallback compiled in. The selection pass is the one
+  `Added`/`Changed` already used (survivor `Vec`, reused), so no new machinery;
+  the exclusive iterator's helper `next_selected_item` is the old tracked branch
+  moved into a method, shared by both.
+- **`TableAccess` carries the Shell** (`&SparseShell`), passed down from `World`
+  and `WorldCell` through the nine entry points that build iterators or look one
+  entity up (`iter_data_filtered`, `iter_data_mut_filtered`, `iter_data_cell`,
+  `par_batches_cell`, `get_data_cell`, `matches_entity`, `count_matching`,
+  `plan_matches`, `query_states`). `SparseShell` gained `column::<T>()`, `is_live`
+  and, on its column trait, `entity_count`; `contains_entity` now uses
+  `SparseSet::contains`.
+- **One new line of safety argument.** A `QueryBatch` is `Send` by an `unsafe impl`
+  whose comment lists what a batch holds; it now also holds a shared reference to
+  the Shell, read only through `SparseSet::contains` (the column's index array, no
+  component value touched) while the world cannot change. The comment says so.
+  No new `unsafe`.
+- **Access checking is unchanged.** `With<T>` beside `Without<T>` still proves two
+  queries disjoint (an entity either has `T` or does not, in whichever storage); a
+  test runs two `Mut<A>` queries that way and checks they write disjoint rows. No
+  `Query` parameter registers a Shell access: nothing reachable through a
+  `WorldCell` changes the Shell, and exclusive systems run alone.
+
+**Measured (sandbox, rustc 1.97, callgrind Ir, `bench` profile, 10,000 entities in
+two archetypes, `{A, B, Marker}` and `{A, B}`; five thousand `Tag`s in the Shell for
+the last block).** Same example source and mode set before and after the change
+(Ir per pass divided by rows the query yields; the unfiltered query yields all
+10,000):
+
+| query | before | after |
+|---|---|---|
+| `query_data::<(&A, &B)>` | 23.10 | 23.10 |
+| `With<Marker>` (Core) | 23.18 | 19.18 |
+| `Without<Marker>` (Core) | 23.18 | 19.18 |
+| `Mut<A>` + `With<Marker>` | 40.45 | 39.45 |
+| `Changed<A>`, `_since` | 36.06 | 36.06 |
+| `Changed<A>` + `With<Marker>` | 40.04 | 41.06 |
+| `Mut<A>` + `Changed<A>` | 64.24 | 64.24 |
+| `With<Tag>` (Shell, live) | n/a | 55.5 |
+| `Without<Tag>` (Shell, live) | n/a | 55.5 |
+| `Mut<A>` + `With<Tag>` (Shell, live) | n/a | 113.8 |
+
+Reading it: nothing changed for a query without a Shell term or for the
+tracked paths (identical to the instruction, including the exclusive tracked path
+after its refactor into `next_selected_item`). The Core-only `With`/`Without` rows
+are 4 Ir per row *lower*; I do not know why (a code-layout effect in the
+monomorphised `next`; note a 1 Ir/row difference showed up between two builds of
+identical iterator code before the change), so no speedup is claimed. The one
+cost I found for a Core filter is `Changed<A>` + `With<Marker>`, +1.0 Ir per row;
+most likely `With`'s row test now reading `core_has` where it used to be a constant
+(not isolated). A live
+Shell filter costs about 27 Ir per *scanned* row for the selection pass plus the
+row itself, i.e. 55 per yielded row when half the rows are kept; the exclusive
+iterator costs about twice that because it fetches and drops every skipped row, as
+it already did for `Added`/`Changed` (a `Mut` term hands out its slice one element
+per call). Wall time was not measured, and nothing here has run in CI.
+
+**Verified (sandbox).** 22 new tests (`data_filter/shell_tests.rs`), lib total
+1,281 (1,321 all-features), 42 doctests (43), no failures; the C API is untouched
+(`mid-ecs-ffi-test.yml` is unaffected). The tests: the basic meaning for
+`query_data_filtered` and the exclusive iterator; a Core component unchanged; a type
+nothing holds unchanged; the raw filters unchanged; tuples and `Or` over Shell and
+Core terms; a Shell filter beside `Changed`; the Shell changing under it (a
+component removed, the column emptied and refilled, a despawn, a reused slot, an
+entity moving archetypes while the table swap-removes); a writing query touching and
+stamping only the kept rows; the `Query` parameter (iteration, `count`,
+`contains`, `get`, `get_mut`, `single`); the disjointness promise; batches (windows
+cut mid-archetype, covering exactly the kept rows once) and the pool (`for_each`,
+`par_iter_mut`); and a random history (8 seeds, 400 steps) against a model for eight
+filters, the exclusive iterator, `count` and `contains` after every step. It counts
+what it reached and fails if it did not reach enough: 470 Shell inserts, 184
+removals, the column emptied 14 times, 57 entities holding both Shell types, 617
+archetype moves, 599 despawns, 3,080 checks with a live Shell and 120 with a dead one
+in the calibration run. **Mutation testing: 37 hand-made mutants, 36 caught, 1
+equivalent.** The equivalent one: `Without`'s row test also re-checked that the
+archetype did not hold `T`, which its archetype-level test already guarantees (and
+`Or` asks a member only after that test passed); I deleted the redundancy rather
+than test it. Mutants covered every branch added to `data_filter.rs`, both
+iterators, the lookups, `count`, the batches, the binding step and the Shell
+accessors. rustfmt reports no diff in any file this change touches.
+
+**Not built.**
+- Shell awareness for the `QueryFilter` methods (see above).
+- `Added`/`Changed` and `&T`/`Mut<T>` terms over Shell components: no ticks, no
+  typed column in a query term. A query that reads a Shell component's value is
+  still `World::get` per entity, or `query2`.
+- Driving a query from the Shell's column when the tag is rare: a `With<Tag>` over a
+  large world scans every row of every matched archetype once per query (the cost
+  above). Starting from the `Tag` column's entities and looking each up in the
+  entity location table would cost in proportion to the tags instead; not built, not
+  measured. This is the first thing to look at if a Shell filter shows up in a
+  profile.
+- A skip for archetypes whose rows all pass (an archetype that holds `T` in the Core
+  under a `With<T>` that another term made row-level): such an archetype still goes
+  through the selection pass.
+- A C API: the C surface has no typed filters at all (`archetypes_matching_static`
+  is id-based and Archetype Core only, unchanged).
+- Wall-clock benchmarks and a CI run.
 
 ### Access sets: `access.rs` (`Access`, `FilteredAccess`, `FilteredAccessSet`)
 

@@ -143,9 +143,10 @@ impl<'w> WorldCell<'w> {
         last_run: Tick,
     ) -> impl Iterator<Item = Q::Item<'w>> + 'w {
         // SAFETY: shared structure read; the data contract is the caller's.
-        unsafe { self.world() }
+        let world = unsafe { self.world() };
+        world
             .archetypes
-            .iter_data_filtered::<Q, F>(this_run, last_run)
+            .iter_data_filtered::<Q, F>(&world.components, this_run, last_run)
     }
 
     /// Any query `Q` (reads and writes) filtered by `F`, as
@@ -171,9 +172,10 @@ impl<'w> WorldCell<'w> {
         // SAFETY: the contract is the caller's; `iter_data_cell` spells
         // out what it relies on and this forwards it.
         unsafe {
-            self.world()
+            let world = self.world();
+            world
                 .archetypes
-                .iter_data_cell::<Q, F>(this_run, last_run)
+                .iter_data_cell::<Q, F>(&world.components, this_run, last_run)
         }
     }
 
@@ -210,9 +212,14 @@ impl<'w> WorldCell<'w> {
         // SAFETY: shared structure read; the data contract is the
         // caller's, and `par_batches_cell` spells out what it relies on.
         unsafe {
-            self.world()
-                .archetypes
-                .par_batches_cell::<Q, F>(this_run, last_run, strategy, threads)
+            let world = self.world();
+            world.archetypes.par_batches_cell::<Q, F>(
+                &world.components,
+                this_run,
+                last_run,
+                strategy,
+                threads,
+            )
         }
     }
 
@@ -274,7 +281,7 @@ impl<'w> WorldCell<'w> {
         match unsafe {
             world
                 .archetypes
-                .get_data_cell::<Q, F>(entity, this_run, last_run)
+                .get_data_cell::<Q, F>(&world.components, entity, this_run, last_run)
         } {
             Ok(item) => Ok(item),
             Err(LookupMiss::NoLocation) => Err(QueryEntityError::NoSuchEntity(entity)),
@@ -299,9 +306,12 @@ impl<'w> WorldCell<'w> {
         // SAFETY: shared structure read; the tick contract is the caller's.
         let world = unsafe { self.world() };
         world.is_alive(entity)
-            && world
-                .archetypes
-                .matches_entity::<Q, F>(entity, this_run, last_run)
+            && world.archetypes.matches_entity::<Q, F>(
+                &world.components,
+                entity,
+                this_run,
+                last_run,
+            )
     }
 
     /// How many rows query `Q` filtered by `F` matches, counted without
@@ -315,9 +325,10 @@ impl<'w> WorldCell<'w> {
         last_run: Tick,
     ) -> usize {
         // SAFETY: shared structure read; the tick contract is the caller's.
-        unsafe { self.world() }
+        let world = unsafe { self.world() };
+        world
             .archetypes
-            .count_matching::<Q, F>(this_run, last_run)
+            .count_matching::<Q, F>(&world.components, this_run, last_run)
     }
 
     /// The resource of type `T` and its ticks, shared.

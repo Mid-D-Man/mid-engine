@@ -298,7 +298,7 @@ impl World {
     ) -> impl Iterator<Item = Q::Item<'a>> + 'a {
         assert_untracked::<Q, F>("query_data_filtered");
         self.archetypes
-            .iter_data_filtered::<Q, F>(self.change_tick(), Tick::ZERO)
+            .iter_data_filtered::<Q, F>(&self.components, self.change_tick(), Tick::ZERO)
     }
 
     /// [`Self::query_data`] for queries that compare against `tracker`:
@@ -375,8 +375,11 @@ impl World {
         &'a self,
         tracker: &ChangeTracker,
     ) -> impl Iterator<Item = Q::Item<'a>> + 'a {
-        self.archetypes
-            .iter_data_filtered::<Q, F>(self.change_tick(), tracker.last_run())
+        self.archetypes.iter_data_filtered::<Q, F>(
+            &self.components,
+            self.change_tick(),
+            tracker.last_run(),
+        )
     }
 
     /// [`Self::query_data`] with write access: `Q` may contain [`Mut`] and
@@ -451,7 +454,7 @@ impl World {
         assert_untracked::<Q, F>("query_data_mut_filtered");
         let this_run = self.change_tick();
         self.archetypes
-            .iter_data_mut_filtered::<Q, F>(this_run, Tick::ZERO)
+            .iter_data_mut_filtered::<Q, F>(&self.components, this_run, Tick::ZERO)
     }
 
     /// [`Self::query_data_since`] with write access.
@@ -503,8 +506,11 @@ impl World {
         tracker: &ChangeTracker,
     ) -> impl Iterator<Item = Q::Item<'a>> + 'a {
         let this_run = self.change_tick();
-        self.archetypes
-            .iter_data_mut_filtered::<Q, F>(this_run, tracker.last_run())
+        self.archetypes.iter_data_mut_filtered::<Q, F>(
+            &self.components,
+            this_run,
+            tracker.last_run(),
+        )
     }
 
     // ── Bulk mutable queries ────────────────────────────────────────

@@ -17,12 +17,16 @@
 //! list is built. The iterators in `archetype/iter.rs` never see it, so
 //! a filtered query pays nothing per row.
 //!
-//! Filters name archetype-tracked components only (`insert_static`,
+//! Filters here name archetype-tracked components only (`insert_static`,
 //! `insert_bundle`, `spawn_bundle`). A type that only ever lived in the
 //! Sparse Shell has no `ComponentId` in the Archetype Core's numbering,
 //! so `With` of it matches nothing and `Without` of it matches
 //! everything. The same holds for any type nothing has inserted yet, and
-//! asking about a type never registers it.
+//! asking about a type never registers it. The `query_data_filtered`
+//! family (`data_filter.rs`) uses the same `With`/`Without` but also
+//! asks the Sparse Shell, so there they work on a Shell-only type; the
+//! methods this module serves cannot, because their iterators have no
+//! per-row test.
 
 use std::any::TypeId;
 use std::marker::PhantomData;
@@ -66,6 +70,9 @@ pub trait QueryFilter: sealed::Sealed {
 /// Keeps only archetypes that contain `T`. `T`'s *value* is not
 /// fetched — to read it, put it in the query's own type parameters
 /// instead. Never constructed; a type-level marker only.
+///
+/// In the `query_data_filtered` family (and `Query<D, F>`) it also sees
+/// the Sparse Shell: see `data_filter.rs`.
 pub struct With<T>(PhantomData<fn() -> T>);
 
 impl<T: 'static> sealed::Sealed for With<T> {}
@@ -90,7 +97,8 @@ impl<T: 'static> QueryFilter for With<T> {
 }
 
 /// Keeps only archetypes that do *not* contain `T`. Never constructed;
-/// a type-level marker only.
+/// a type-level marker only. Shell-aware in the `query_data_filtered`
+/// family like [`With`].
 pub struct Without<T>(PhantomData<fn() -> T>);
 
 impl<T: 'static> sealed::Sealed for Without<T> {}
