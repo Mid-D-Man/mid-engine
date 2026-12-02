@@ -206,7 +206,8 @@ The first CPU window after the switch at 12 cubes read 60.4 ms with a worst fram
 Three-finger switching worked on this phone (the log shows three switches). **Not seen in them:** the line of the
 backend's own scene at start-up (it is on none of the screenshots; the console shows newest first, so it is the oldest
 line and may sit below the navigation bar), and the backend's picture, since no screenshot was taken while the CPU path was showing. So whether
-the 32-bit ARM build draws the pinned bytes, and what the picture looks like, are still open.
+the 32-bit ARM build draws the pinned bytes, and what the picture looks like, were still open after the first run;
+the second run closed both (below).
 
 **Reading of the numbers.** The backend works on the phone and is slower than the GPU path by about 3 times at 12
 cubes and 3.5 times at 5,000 [phone]. Its frame at 12 cubes is 49 ms before the text and upload: a plain editor screen
@@ -259,10 +260,54 @@ run callback. Atomics cost about 20 cycles each, so every timing taken with them
 including a claim that blending cost 80 ns a run. The counts were valid and the timings were not; all the timings above
 were retaken on a build without them, and the counters were removed.
 
-**For the next phone run.** The host now prints one more line the first time a switch to the CPU path meets a busy frame
-(more than 100 items): `cpu split ms: clear 3.1 rect 8.2 rrect 4.1 line 330.0 (each with clear)`, the phone's own
-split of the frame into the clear, the plain rectangles, the rounded ones and the lines. The frame stalls for the four
-renders it takes. This is the number that says whether the lines are as dominant on the phone as they are here.
+### The second run (v0.1.4, 2026-12-02)
+
+Four screenshots of the build with the three speed-ups and the split line came back [phone].
+
+**Closed by it.** The Console shows `cpu selftest: hash ok (a4f2d86c3ef10871)`: the 32-bit ARM build of the backend
+drew the 11-item self-test scene (rectangles, a rounded rectangle, lines, a path under even-odd, clips, translucent
+colors) to the pinned bytes, the same as x86_64 and wasm32 [phone]. A screenshot taken while the CPU path was showing
+has the same scene as one from the raylib path, with anti-aliased lines where raylib's are hard [phone]: the picture is
+right.
+
+**The views were different.** The camera was zoomed in, so the lists are 2,873 items for 1,000 cubes and 9,773 for
+5,000 (and 3,377 at another moment) against 12,000 and 59,700 in the first run. The numbers do not compare with the
+first run's, and no window at the 12 cube default view was taken, which is the one comparison that would separate the
+speed-ups' effect on the phone (49.1 ms before). That effect is not known.
+
+| View | Items | raylib's drawing | The CPU backend | CPU over raylib |
+|---|---|---|---|---|
+| 12 cubes | 232 | 16.9 ms, 59.1 fps (the cap) | not in these screenshots | |
+| 1,000 cubes, zoomed in | 2,873 | 17.3 ms, 57.7 fps (the cap) | 100.9 ms (worst 104.9), 8.6 fps; upload 4.5, text 2.8 | at least 5.8 |
+| 5,000 cubes, zoomed in | 9,773 | 19.4 and 24.7 ms (51.6 and 40.4 fps) | 132.6 ms (worst 206.2), 6.9 fps; upload 4.5, text 3.1 | 5.4 to 6.8 |
+
+The backend also read 122.4 ms (worst 169.7) at 3,377 items, with no raylib window at that view.
+
+**The phone's own split** at the 1,000 cube view: `clear 3.4 rect 12.2 rrect 10.6 line 89.8` ms, each with the clear and
+the clips [phone]. Without the clear: plain rectangles 8.8, rounded rectangles 7.2, lines 86.4, which is 86 percent of
+the 101 ms frame. Everything that is not a line is about 19 ms with the clear, and the text and the upload add 7.3, so a
+screen with no 3D lines would take about 27 ms, 37 fps, redrawn in full every frame [reasoned from the parts].
+
+**Why the gap is wider than in the first run.** raylib's drawing costs per item, about 1.9 microseconds each, and the
+backend costs per pixel of line: the 1,000 cube view has 2,802 lines and 799,000 pixels of line in all, about 108 ns a
+pixel of line on the phone [run, phone]. The first run's views were 60,000 tiny lines, these are a few thousand long
+ones, which is what a person editing sees. So the backend is 3 times slower than raylib at 12 cubes, 3.5 times in the
+zoomed-out extreme and 5 to 7 times in the zoomed-in views.
+
+**The sandbox predicts the phone.** Both views were reproduced by item count in `time_phone` (2,845 against 2,873 and
+9,769 against 9,773 items). Minimum of five runs, the speed-ups in on both sides, phone over sandbox at 1,000 cubes
+zoomed in: whole frame 9.6 times, clear 8.3, plain rectangles 9.1, rounded rectangles 9.5, lines 10.1; the whole frame at
+5,000 cubes 8.9 [run, phone]. Every part is 8 to 10 times slower and none stands out. **A reading I made first and
+withdraw:** that lines are disproportionately slow on 32-bit ARM. It came from one sandbox sample that was off by almost
+2 times; this sandbox's timings move by about 25 percent between runs, so a ratio needs the minimum of several. The
+phone costs about 9 times this sandbox's time for the same list, single-threaded, and the sandbox can be used to
+predict it.
+
+**What that says** [reasoned]. A frame in 16.7 ms on the phone is about 1.9 ms here, and the 1,000 cube zoomed-in view
+takes 10.5 ms here, so it needs about 5.5 times less work single-threaded. Threads over the phone's eight cores (two
+fast, six slow) might give 3 to 4 times and a thin-line rasterizer perhaps 2 times on the line part, and the lines need
+both; neither is built or measured. The part that is not lines needs much less: 27 ms with text and upload is near the
+budget, and not redrawing what did not change would remove most of it for a screen that holds still.
 
 ## CI and Workflows
 

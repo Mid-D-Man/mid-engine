@@ -1,6 +1,6 @@
 # mid-ui: where it stands, and the road to an editor on its own UI
 
-Status: **kept current**. First written 2026-11-25, at the end of the research phase; last updated 2026-12-01 (the first phone run of the CPU backend). The plan is in
+Status: **kept current**. First written 2026-11-25, at the end of the research phase; last updated 2026-12-02 (the second phone run of the CPU backend). The plan is in
 `docs/mid-ui-roadmap.md`; this document says what exists, what does not, and what to do next. Evidence tags
 as in the roadmap: **[src]**, **[doc]**, **[gap]**, **[run]**, *reasoned*.
 
@@ -106,9 +106,11 @@ the roadmap, section "Decisions needed from the maintainer".
    screen (12 cubes) and 401 ms at 5,000 cubes, against 17 and 112 to 120 ms for raylib's drawing, 3 to 3.5 times
    slower (`docs/mid-paint-cpu.md`, section "On the phone"). The sparse accumulator and three more exact speed-ups are
    in (1.08 to 1.17 times on the sandbox, identical bytes). A structural change is needed to reach 60 fps, and which
-   one is the owner's call (`docs/mid-ui-roadmap.md`, the update of 2026-12-01). A4 text waits for that choice: text
-   drawn by a backend that takes 49 ms to draw nothing else is not yet useful on this phone. The next phone run adds
-   a split of the frame by kind of shape to the console.
+   one is the owner's call (`docs/mid-ui-roadmap.md`, the updates of 2026-12-01 and 2026-12-02). The second phone run
+   (2026-12-02) closed two open items: the 32-bit ARM build draws the backend's self-test scene to the pinned hash, and
+   the CPU path's picture is right. It also gave the phone's own split of a frame (lines are 86 percent) and showed
+   that this phone costs about 9 times the sandbox's time on every part, so the sandbox predicts it. In the editor's
+   zoomed-in views the backend is 5 to 7 times slower than raylib's drawing (`docs/mid-paint-cpu.md`, "On the phone").
 3. **B2: the node-model benchmark** crate. A1 now gives it the pure solver (`solve.rs`, a flat breadth-first
    list in, rectangles out) to run in the three node shapes.
 4. **B3 and B4:** the `.mxui` v1 vocabulary now that the size model exists (B3), then input (B4) before A5.

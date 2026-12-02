@@ -332,8 +332,11 @@ Sandbox only, rustc 1.97.1:
   sRGB (`0x2a105a8f37715748`) and in linear light (`0xcbc2246818347507`), and the 300 random curved paths under
   both fill rules (`0xf856c062fb265d6f`) [run]. That is integer exactness between x86_64 and wasm32, on this
   scene and this path set.
-- **Not run:** aarch64 or 32-bit ARM (so the phone), rustc 1.75, rustfmt, real CI, speed on any machine but the
-  sandbox. The hashes above were taken again after the sparse change and are the same [run].
+- **32-bit ARM, on the phone (2026-12-02):** the backend's own scene, drawn through this crate, gave the pinned hash
+  `0xa4f2d86c3ef10871` on the Samsung Galaxy A13 [phone]. That is the scene's 11 items only: the golden scenes, the
+  random paths and the tests have not run on ARM.
+- **Not run:** the tests on aarch64 or 32-bit ARM, rustc 1.75, rustfmt, real CI. The hashes above were taken again
+  after the sparse change and are the same [run]. Speed on the phone is in `docs/mid-paint-cpu.md`.
 
 ## CI and Workflows
 

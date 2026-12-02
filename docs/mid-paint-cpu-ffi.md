@@ -76,8 +76,11 @@ header compiled under `gnu99`, `c99` and `c11` with `-pedantic`, the host render
 `mid_cpu_abi_version`, `mid_cpu_selftest_items` and `mid_cpu_render` and got `0xa4f2d86c3ef10871`, and it drew
 the editor's paint list for 97 frames of a scripted session with no error, no unknown kind and no bad shape.
 
-Not run: the browser, 32-bit ARM (the phone's own run of the self-test scene is the first thing the new host
-does at startup and prints in the console), the panic path.
+32-bit ARM has run it: the Android host draws the self-test scene at start-up and the phone's console showed
+`cpu selftest: hash ok (a4f2d86c3ef10871)` on 2026-12-02 [phone], so the 32-bit ARM build gives the pinned bytes, as
+x86_64 and wasm32 do.
+
+Not run: the browser, the panic path.
 
 ## CI and Workflows
 

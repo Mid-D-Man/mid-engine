@@ -494,14 +494,17 @@ Sandbox, rustc 1.97.1, x86_64.
   is in the library, the editor's own paint list renders through it with the pointer cast a C host
   makes (every text item skipped and counted, nothing unknown, nothing bad), and two renders of one
   frame are the same bytes.
-- **The CPU path on the phone (2026-12-01):** the APK built, installed and ran, the CPU path drew frames and the
-  three-finger switch worked [phone]. Its speed is in `docs/mid-paint-cpu.md`, section "On the phone": 3 to 3.5 times
-  slower than raylib's drawing. Still open: the 32-bit ARM hash line (it scrolled out of the screenshots), the CPU
-  path's picture on the phone, and the new split line.
-- **Not verified:** any of the world-backed editor on the phone, including the Rust build and link
-  for 32-bit ARM with `mid-ecs` and `rayon` in the editor's static library; how the new panels look
-  on the screen; the 32-bit x86 job of `editor-android.yml` with the new dependencies; frame time on
-  the phone in play mode at 1000 and 5000 cubes.
+- **The CPU path on the phone (2026-12-01 and 2026-12-02):** the APK built, installed and ran twice, the CPU path drew
+  frames, its picture matches raylib's, the 32-bit ARM build drew the backend's own scene to the pinned hash, the
+  three-finger switch worked, and the split line was written [phone]. Its speed is in `docs/mid-paint-cpu.md`, section
+  "On the phone": 3 to 7 times slower than raylib's drawing, depending on the view, and about 9 times slower than the
+  sandbox on every part.
+- **The world-backed editor on the phone (2026-12-01 and 2026-12-02):** the editor core, which includes `mid-ecs`,
+  built and linked for 32-bit ARM in the APK workflow and ran on the phone in Edit mode, with the Console panel, the
+  tab bar, the 3D view and the cube buttons working, and raylib's drawing at 17 ms (the 60 fps cap) at 12 cubes and at
+  1,000 cubes and 19 to 25 ms at 9,773 items [phone].
+- **Not verified:** the other panels' looks on the screen; the 32-bit x86 job of `editor-android.yml`; frame time on
+  the phone in play mode at 1000 and 5000 cubes (the screenshots are Edit mode).
 
 ## CI and Workflows
 

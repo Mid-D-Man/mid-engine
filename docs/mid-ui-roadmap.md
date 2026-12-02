@@ -324,3 +324,21 @@ Kept so they are not lost, not scheduled: LCD subpixel rendering, color glyphs a
 with strokes and dashes for vector content, a GPU glyph atlas, sharing the rasterizer with msx, the Windows,
 Linux and macOS hosts beyond the Android one, a web host through the browser's canvas beyond the playground, and the
 interpreter and PostScript hinting engines.
+
+*Update 2026-12-02:* the second phone run (v0.1.4, with the speed-ups and the split line) changed the picture in four
+ways (`docs/mid-paint-cpu.md`, "The second run"). The 32-bit ARM build of the backend draws its self-test scene to the
+pinned hash, and its picture matches raylib's. This phone costs about 9 times the sandbox's time for the same list on
+every part, so the sandbox now predicts it. In the editor's real, zoomed-in views the backend is 5 to 7 times slower than
+raylib's drawing, not 3 to 3.5, because raylib pays per item and the backend pays per pixel of line. And a screen with
+no 3D lines is about 27 ms on the phone, redrawn in full, so the interface proper is near the budget and the 3D view is
+the part that is far from it.
+
+That changes the recommendation made after the first run. Threads alone (a gain of 3 to 4 times might be expected, not
+measured) no longer reach 60 fps for the 3D view, which needs threads and a thin-line rasterizer together, both unbuilt
+and the second one changing the pinned hashes. The recommendation now, awaiting the owner: keep raylib's drawing as the
+phone's fast path, treat the CPU backend as the exact and portable path (the web, CI, headless, anything with a fast
+core, where it is cheap: 0.7 ms for the 2D scene on this sandbox), and take A4 text next, since the portable path still
+has no text. The threads, the thin-line rasterizer and not redrawing what did not change stay on the list for a target
+where the CPU path must be the production path on a slow core. If the owner wants the CPU path fast on the phone, the
+order is threads with an origin in the canvas first, then the thin-line decision, and the sandbox can measure the second
+but not the first.
