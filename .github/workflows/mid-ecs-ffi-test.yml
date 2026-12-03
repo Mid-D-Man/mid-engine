@@ -113,9 +113,12 @@ jobs:
       # Builds the rlib, the cdylib (libmid_ecs.so) and the staticlib
       # (libmid_ecs.a) the C steps below link against. Not allowed to
       # fail: nothing after it can mean anything without the libraries.
+      # `--features reflect`: the C function mid_ecs_world_query_json (and
+      # its test fixture) exist only in a build with the feature, and the
+      # C smoke test checks them only when compiled with -DMID_ECS_REFLECT.
       - name: Build mid-ecs (rlib + cdylib + staticlib)
         run: |
-          cargo build -p mid-ecs
+          cargo build -p mid-ecs --features reflect
           find target/debug -maxdepth 1 \( -name "libmid_ecs.so" -o -name "libmid_ecs.a" \) -exec ls -lh {} \;
 
       - name: Rust ffi unit tests
@@ -125,7 +128,7 @@ jobs:
           # pipefail: `cargo test | tee` would otherwise report tee's
           # exit code, always 0 (the lesson Abench-vs-all-f64.yml paid for).
           set -o pipefail
-          cargo test -p mid-ecs --lib ffi:: \
+          cargo test -p mid-ecs --features reflect --lib ffi:: \
             --color=never \
             --no-fail-fast \
             -- --show-output 2>&1 | tee ffi-rust-raw.txt
@@ -140,12 +143,14 @@ jobs:
             crates/mid-ecs/ffi-smoke-test/test.c \
             -I crates/mid-ecs/ffi-smoke-test \
             -L target/debug \
+            -DMID_ECS_REFLECT \
             -lmid_ecs -Wall -Wextra
           echo "=== gcc against libmid_ecs.a ==="
           gcc -o ffi-smoke-build/test_a \
             crates/mid-ecs/ffi-smoke-test/test.c \
             -I crates/mid-ecs/ffi-smoke-test \
             target/debug/libmid_ecs.a \
+            -DMID_ECS_REFLECT \
             -lpthread -ldl -lm -Wall -Wextra
 
       - name: C smoke test against libmid_ecs.so
