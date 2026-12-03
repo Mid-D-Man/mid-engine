@@ -23,6 +23,13 @@ mid-collections = { path = "../mid-collections", features = ["ffi"] }
 # `mid-collections` dependency above: hand-rolled and already built, not
 # a new external dependency.
 mid-math = { path = "../mid-math" }
+# `schedule/timing.rs`: per-system run times (`Schedule::set_timing`) read the
+# clock through mid-time's `Instant`, which is `std::time::Instant` on every
+# target but `wasm32`, where std's panics and mid-time reads the host's
+# `env.mid_time_now_ms` import instead (see docs/mid-ecs-schedule.md,
+# "timing.rs"). Zero dependencies of its own, so nothing is pulled into the
+# graph, and no target gate is needed here: the platform split is mid-time's.
+mid-time = { path = "../mid-time" }
 # Version pinned to match mid-collections' own declaration exactly
 # (both 0.8.56) -- avoids relying on semver-range resolution picking
 # the same version by coincidence. `default-features = false` for the

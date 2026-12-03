@@ -1847,6 +1847,179 @@ pub unsafe extern "C" fn mid_ecs_world_archetypes_matching_static(
     })
 }
 
+/// How many archetypes (and so how many tables) the world has, the
+/// always-present empty archetype and zero-row ones included. `0` on a
+/// null `world`. Every id [`mid_ecs_world_archetypes_matching_static`]
+/// returns with empty filters is one of these. See `docs/mid-ecs.md`,
+/// "stats.rs: world statistics (gap 2)".
+///
+/// # Safety
+/// `world` must either be NULL or a valid handle from
+/// `mid_ecs_world_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_archetype_count(world: *const MidEcsWorld) -> usize {
+    if world.is_null() {
+        return 0;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let world = unsafe { &*world };
+        world.0.archetype_count()
+    }));
+    result.unwrap_or(0)
+}
+
+/// How many Sparse Shell component types have storage: a type is counted
+/// once something has been inserted, and stays counted after every holder
+/// has lost it. A type registered for FFI but never inserted is not
+/// counted. `0` on a null `world`. (The Archetype Core's component types
+/// are listed per archetype with [`mid_ecs_world_archetype_components`].)
+///
+/// # Safety
+/// `world` must either be NULL or a valid handle from
+/// `mid_ecs_world_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_component_type_count(world: *const MidEcsWorld) -> usize {
+    if world.is_null() {
+        return 0;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let world = unsafe { &*world };
+        world.0.shell_type_count()
+    }));
+    result.unwrap_or(0)
+}
+
+/// Writes how many entities are in `archetype_id`'s table to
+/// `*out_rows`. Zero is a normal answer: an archetype can exist with no
+/// rows. Takes an id from [`mid_ecs_world_archetypes_matching_static`].
+///
+/// Returns `MidEcsStatus::Ok`, or `NullPointer` (null `world` or
+/// `out_rows`), `NotFound` (no such archetype; `*out_rows` is not
+/// written).
+///
+/// # Safety
+/// `world` must be a valid, non-null handle from `mid_ecs_world_new`.
+/// `out_rows` must be valid for one `size_t` write.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_archetype_row_count(
+    world: *const MidEcsWorld,
+    archetype_id: u32,
+    out_rows: *mut usize,
+) -> i32 {
+    ffi_guard(|| {
+        if world.is_null() || out_rows.is_null() {
+            return MidEcsStatus::NullPointer as i32;
+        }
+        let world = unsafe { &*world };
+        match world
+            .0
+            .archetype_row_count(ArchetypeId::from_u32(archetype_id))
+        {
+            Some(rows) => {
+                unsafe { *out_rows = rows };
+                MidEcsStatus::Ok as i32
+            }
+            None => MidEcsStatus::NotFound as i32,
+        }
+    })
+}
+
+/// Enumerates the Archetype Core component ids in `archetype_id`'s
+/// signature, in id order, as plain `u32`s. Pass each to
+/// [`mid_ecs_world_static_component_name`] for its type name. The empty
+/// archetype has none (returns `0`). Same NULL-buffer-queries-count idiom
+/// as [`mid_ecs_world_archetypes_with_static_component`]; returns the
+/// count (`>= 0`) or a negative `MidEcsStatus`: `NullPointer` (null
+/// `world`), `NotFound` (no such archetype), `BufferTooSmall`.
+///
+/// # Safety
+/// `world` must be a valid, non-null handle from `mid_ecs_world_new`.
+/// If `out_buf` is non-null, it must be valid for `out_buf_capacity`
+/// `uint32_t` elements.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_archetype_components(
+    world: *const MidEcsWorld,
+    archetype_id: u32,
+    out_buf: *mut u32,
+    out_buf_capacity: usize,
+) -> i32 {
+    ffi_guard(|| {
+        if world.is_null() {
+            return MidEcsStatus::NullPointer as i32;
+        }
+        let world = unsafe { &*world };
+        let Some(ids) = world
+            .0
+            .archetype_component_ids(ArchetypeId::from_u32(archetype_id))
+        else {
+            return MidEcsStatus::NotFound as i32;
+        };
+        if out_buf.is_null() {
+            return ids.len() as i32;
+        }
+        if ids.len() > out_buf_capacity {
+            return MidEcsStatus::BufferTooSmall as i32;
+        }
+        let out = unsafe { slice::from_raw_parts_mut(out_buf, ids.len()) };
+        for (slot, id) in out.iter_mut().zip(ids) {
+            *slot = id.as_u32();
+        }
+        ids.len() as i32
+    })
+}
+
+/// Writes the type name of the Archetype Core component `component_id` to
+/// `out_buf` as a NUL-terminated string, and returns its length in bytes
+/// *not* counting the NUL (`>= 0`). Pass a NULL `out_buf` to query the
+/// length alone (a buffer needs that plus one byte). The text is
+/// `std::any::type_name` of the Rust type, recorded when it was first
+/// registered: it is for showing to a person, and the compiler defines
+/// its spelling, so do not parse it or use it as a key (register under a
+/// name and look it up with the registration functions for that). Not
+/// gated by FFI registration: any id that appears in an archetype's
+/// signature has a name.
+///
+/// Returns the length, or a negative `MidEcsStatus`: `NullPointer` (null
+/// `world`), `NotFound` (no component has this id),
+/// `BufferTooSmall` (`out_buf_capacity` is less than length + 1; nothing
+/// is written).
+///
+/// # Safety
+/// `world` must be a valid, non-null handle from `mid_ecs_world_new`.
+/// If `out_buf` is non-null, it must be valid for `out_buf_capacity`
+/// `char` elements.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_static_component_name(
+    world: *const MidEcsWorld,
+    component_id: u32,
+    out_buf: *mut c_char,
+    out_buf_capacity: usize,
+) -> i32 {
+    ffi_guard(|| {
+        if world.is_null() {
+            return MidEcsStatus::NullPointer as i32;
+        }
+        let world = unsafe { &*world };
+        let Some(name) = world
+            .0
+            .static_component_name(ComponentId::from_u32(component_id))
+        else {
+            return MidEcsStatus::NotFound as i32;
+        };
+        let bytes = name.as_bytes();
+        if out_buf.is_null() {
+            return bytes.len() as i32;
+        }
+        if bytes.len() + 1 > out_buf_capacity {
+            return MidEcsStatus::BufferTooSmall as i32;
+        }
+        let out = unsafe { slice::from_raw_parts_mut(out_buf.cast::<u8>(), bytes.len() + 1) };
+        out[..bytes.len()].copy_from_slice(bytes);
+        out[bytes.len()] = 0;
+        bytes.len() as i32
+    })
+}
+
 /// The world's current change tick, for use as a tracker: hold a plain
 /// `uint32_t last_run` starting at `0` (a fresh tracker sees everything
 /// present), pass it to the `*_rows` functions below, and once you've
@@ -8627,6 +8800,358 @@ mod tests {
             let c = mid_ecs_world_spawn(world);
             assert_eq!(mid_ecs_world_set_parent(world, c, p), MidEcsStatus::Ok as i32);
             assert_eq!(children_of(world, p), vec![c]);
+            mid_ecs_world_free(world);
+        }
+    }
+
+    // ----- statistics (gap 2): counts and per-archetype rows -----
+
+    /// `(rows, component ids)` of one archetype, read the way a C caller
+    /// does: row count by out-parameter, components by count-then-fill.
+    fn archetype_row_and_components(
+        world: *const MidEcsWorld,
+        archetype: u32,
+    ) -> (usize, Vec<u32>) {
+        let mut rows = usize::MAX;
+        // SAFETY: `world` is a live handle; `rows` is valid for one write.
+        let status = unsafe { mid_ecs_world_archetype_row_count(world, archetype, &mut rows) };
+        assert_eq!(status, MidEcsStatus::Ok as i32);
+        // SAFETY: `world` is live; a NULL buffer with capacity 0 asks for the count.
+        let count = unsafe {
+            mid_ecs_world_archetype_components(world, archetype, std::ptr::null_mut(), 0)
+        };
+        assert!(count >= 0, "component count failed with status {count}");
+        let mut ids = vec![0u32; count as usize];
+        // SAFETY: `ids` is valid for `ids.len()` elements.
+        let written = unsafe {
+            mid_ecs_world_archetype_components(world, archetype, ids.as_mut_ptr(), ids.len())
+        };
+        assert_eq!(written, count);
+        (rows, ids)
+    }
+
+    /// The name of one Archetype Core component, read the way a C caller
+    /// does: length by NULL query, then a buffer of length + 1.
+    fn static_name_of(world: *const MidEcsWorld, component: u32) -> String {
+        // SAFETY: `world` is live; a NULL buffer asks for the length.
+        let len = unsafe {
+            mid_ecs_world_static_component_name(world, component, std::ptr::null_mut(), 0)
+        };
+        assert!(len >= 0, "name length failed with status {len}");
+        let mut buf = vec![0x55 as c_char; len as usize + 1];
+        // SAFETY: `buf` is valid for `buf.len()` elements.
+        let written = unsafe {
+            mid_ecs_world_static_component_name(world, component, buf.as_mut_ptr(), buf.len())
+        };
+        assert_eq!(written, len);
+        // SAFETY: the call wrote a NUL-terminated string into `buf`.
+        unsafe { CStr::from_ptr(buf.as_ptr()) }
+            .to_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn stats_counts_on_the_filter_fixture() {
+        let world = mid_ecs_test_filter_fixture_world_new();
+        // SAFETY: `world` is a live handle.
+        unsafe {
+            // {}, {H}, {H,A}, {B}, {B,H}, {B,H,A}.
+            assert_eq!(mid_ecs_world_archetype_count(world), 6);
+            assert_eq!(
+                mid_ecs_world_archetype_count(world),
+                matching_ids(world, &[], &[]).len()
+            );
+            // The fixture inserts nothing into the Sparse Shell.
+            assert_eq!(mid_ecs_world_component_type_count(world), 0);
+            assert_eq!(mid_ecs_world_entity_count(world), 3);
+            mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn stats_counts_on_the_shell_fixture() {
+        let world = mid_ecs_test_fixture_world_new();
+        // SAFETY: `world` is a live handle.
+        unsafe {
+            assert_eq!(
+                mid_ecs_world_archetype_count(world),
+                2,
+                "empty + {{FfiHealthStatic}}"
+            );
+            assert_eq!(
+                mid_ecs_world_component_type_count(world),
+                1,
+                "FfiHealth has storage; FfiHealthStatic is Archetype Core"
+            );
+            mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn stats_counts_start_at_one_archetype_and_no_shell_types() {
+        // SAFETY: `world` is live until freed at the end of the block.
+        unsafe {
+            let world = mid_ecs_world_new();
+            assert_eq!(
+                mid_ecs_world_archetype_count(world),
+                1,
+                "the empty archetype"
+            );
+            assert_eq!(mid_ecs_world_component_type_count(world), 0);
+            let (rows, ids) = archetype_row_and_components(world, 0);
+            assert_eq!((rows, ids), (0, vec![]));
+            mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn stats_rows_per_archetype_on_the_filter_fixture() {
+        let world = mid_ecs_test_filter_fixture_world_new();
+        let h = static_id(world, "FfiHealthStatic");
+        let a = static_id(world, "FfiFlagA");
+        let b = static_id(world, "FfiFlagB");
+
+        let mut by_signature = std::collections::BTreeMap::new();
+        let mut total = 0;
+        for archetype in matching_ids(world, &[], &[]) {
+            let (rows, mut ids) = archetype_row_and_components(world, archetype);
+            ids.sort_unstable();
+            total += rows;
+            by_signature.insert(ids, rows);
+        }
+        let key = |mut ids: Vec<u32>| {
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(by_signature.len(), 6, "six distinct signatures");
+        assert_eq!(
+            by_signature[&key(vec![])],
+            0,
+            "empty: every entity has moved on"
+        );
+        assert_eq!(by_signature[&key(vec![h])], 1, "e1");
+        assert_eq!(by_signature[&key(vec![h, a])], 1, "e2");
+        assert_eq!(by_signature[&key(vec![b, h, a])], 1, "e3");
+        assert_eq!(
+            by_signature[&key(vec![b])],
+            0,
+            "intermediate left by insert_bundle"
+        );
+        assert_eq!(
+            by_signature[&key(vec![b, h])],
+            0,
+            "intermediate left by insert_bundle"
+        );
+        // SAFETY: `world` is live; freed exactly once.
+        unsafe {
+            assert_eq!(
+                total,
+                mid_ecs_world_entity_count(world),
+                "every entity is in one table"
+            );
+            mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn stats_row_count_follows_the_data() {
+        let world = mid_ecs_test_filter_fixture_world_new();
+        let h = static_id(world, "FfiHealthStatic");
+        // SAFETY: `world` is live; freed exactly once.
+        unsafe {
+            let only_h = matching_ids(
+                world,
+                &[h],
+                &[static_id(world, "FfiFlagA"), static_id(world, "FfiFlagB")],
+            );
+            assert_eq!(only_h.len(), 1);
+            assert_eq!(archetype_row_and_components(world, only_h[0]).0, 1);
+            let e = mid_ecs_world_spawn(world);
+            assert_ne!(e, 0);
+            assert_eq!(
+                archetype_row_and_components(world, 0).0,
+                1,
+                "spawn lands in the empty archetype"
+            );
+            assert_eq!(mid_ecs_world_despawn(world, e), MidEcsStatus::Ok as i32);
+            assert_eq!(
+                archetype_row_and_components(world, 0).0,
+                0,
+                "and leaves it again"
+            );
+            assert_eq!(
+                mid_ecs_world_archetype_count(world),
+                6,
+                "despawning removes no archetype"
+            );
+            mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn stats_row_count_not_found_and_null_cases() {
+        let world = mid_ecs_test_filter_fixture_world_new();
+        let bogus = [6u32, 1000, u32::MAX];
+        // SAFETY: `world` is live; out-pointers are valid where non-null.
+        unsafe {
+            for id in bogus {
+                let mut rows = 777usize;
+                assert_eq!(
+                    mid_ecs_world_archetype_row_count(world, id, &mut rows),
+                    MidEcsStatus::NotFound as i32,
+                    "archetype {id} does not exist"
+                );
+                assert_eq!(rows, 777, "and the out-parameter is left alone");
+                assert_eq!(
+                    mid_ecs_world_archetype_components(world, id, std::ptr::null_mut(), 0),
+                    MidEcsStatus::NotFound as i32
+                );
+            }
+            let mut rows = 777usize;
+            assert_eq!(
+                mid_ecs_world_archetype_row_count(std::ptr::null(), 0, &mut rows),
+                MidEcsStatus::NullPointer as i32
+            );
+            assert_eq!(
+                mid_ecs_world_archetype_row_count(world, 0, std::ptr::null_mut()),
+                MidEcsStatus::NullPointer as i32
+            );
+            assert_eq!(
+                mid_ecs_world_archetype_components(std::ptr::null(), 0, std::ptr::null_mut(), 0),
+                MidEcsStatus::NullPointer as i32
+            );
+            assert_eq!(
+                mid_ecs_world_static_component_name(std::ptr::null(), 0, std::ptr::null_mut(), 0),
+                MidEcsStatus::NullPointer as i32
+            );
+            assert_eq!(mid_ecs_world_archetype_count(std::ptr::null()), 0);
+            assert_eq!(mid_ecs_world_component_type_count(std::ptr::null()), 0);
+            assert_eq!(rows, 777);
+            mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn stats_components_buffer_idiom() {
+        let world = mid_ecs_test_filter_fixture_world_new();
+        let h = static_id(world, "FfiHealthStatic");
+        let a = static_id(world, "FfiFlagA");
+        let b = static_id(world, "FfiFlagB");
+        let all = matching_ids(world, &[h, a, b], &[]);
+        assert_eq!(all.len(), 1, "one archetype holds all three");
+        let archetype = all[0];
+        let call = |buf: *mut u32, cap: usize| unsafe {
+            // SAFETY: `world` is live; callers pass a buffer valid for `cap`
+            // elements (or NULL).
+            mid_ecs_world_archetype_components(world, archetype, buf, cap)
+        };
+
+        assert_eq!(
+            call(std::ptr::null_mut(), 0),
+            3,
+            "NULL buffer asks for the count"
+        );
+        let mut small = [0u32; 2];
+        assert_eq!(
+            call(small.as_mut_ptr(), small.len()),
+            MidEcsStatus::BufferTooSmall as i32,
+            "too small is an error, not a partial fill"
+        );
+        assert_eq!(small, [0, 0], "and nothing was written");
+        let mut exact = [0u32; 3];
+        assert_eq!(call(exact.as_mut_ptr(), exact.len()), 3);
+        let mut roomy = [u32::MAX; 6];
+        assert_eq!(call(roomy.as_mut_ptr(), roomy.len()), 3);
+        assert_eq!(&roomy[..3], &exact[..]);
+        assert!(
+            roomy[3..].iter().all(|&x| x == u32::MAX),
+            "spare capacity untouched"
+        );
+
+        let mut sorted = exact;
+        sorted.sort_unstable();
+        assert_eq!(exact, sorted, "in id order");
+        let mut expected = [h, a, b];
+        expected.sort_unstable();
+        assert_eq!(exact, expected);
+        // SAFETY: freed exactly once.
+        unsafe { mid_ecs_world_free(world) };
+    }
+
+    #[test]
+    fn stats_component_name_buffer_idiom() {
+        let world = mid_ecs_test_filter_fixture_world_new();
+        let h = static_id(world, "FfiHealthStatic");
+        let want = std::any::type_name::<MidEcsTestHealthStatic>();
+        let call = |buf: *mut c_char, cap: usize| unsafe {
+            // SAFETY: `world` is live; callers pass a buffer valid for `cap`
+            // elements (or NULL).
+            mid_ecs_world_static_component_name(world, h, buf, cap)
+        };
+
+        assert_eq!(
+            call(std::ptr::null_mut(), 0),
+            want.len() as i32,
+            "length, no NUL"
+        );
+
+        let mut small = vec![0x55 as c_char; want.len()];
+        assert_eq!(
+            call(small.as_mut_ptr(), small.len()),
+            MidEcsStatus::BufferTooSmall as i32,
+            "room for the text but not its NUL is still too small"
+        );
+        assert!(small.iter().all(|&c| c == 0x55), "and nothing was written");
+
+        let mut exact = vec![0x55 as c_char; want.len() + 1];
+        assert_eq!(call(exact.as_mut_ptr(), exact.len()), want.len() as i32);
+        assert_eq!(exact[want.len()], 0, "NUL-terminated");
+        let mut roomy = vec![0x55 as c_char; want.len() + 8];
+        assert_eq!(call(roomy.as_mut_ptr(), roomy.len()), want.len() as i32);
+        assert!(
+            roomy[want.len() + 1..].iter().all(|&c| c == 0x55),
+            "spare capacity untouched"
+        );
+
+        assert_eq!(static_name_of(world, h), want);
+        assert!(want.ends_with("MidEcsTestHealthStatic"));
+        // SAFETY: `world` is live; freed exactly once.
+        unsafe {
+            assert_eq!(
+                mid_ecs_world_static_component_name(world, 9999, std::ptr::null_mut(), 0),
+                MidEcsStatus::NotFound as i32,
+                "an id the Core never assigned"
+            );
+            mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn stats_c_view_agrees_with_the_rust_snapshot() {
+        let world = mid_ecs_test_filter_fixture_world_new();
+        // SAFETY: `world` is a live handle from the fixture.
+        let snapshot = unsafe { &*world }.0.stats();
+        assert_eq!(snapshot.archetype_count(), 6);
+        for row in &snapshot.archetypes {
+            let (rows, ids) = archetype_row_and_components(world, row.id.as_u32());
+            assert_eq!(rows, row.rows, "rows of archetype {}", row.id.as_u32());
+            let rust_ids: Vec<u32> = row.component_ids.iter().map(|c| c.as_u32()).collect();
+            assert_eq!(ids, rust_ids);
+            for (id, name) in ids.iter().zip(&row.component_names) {
+                assert_eq!(static_name_of(world, *id), *name);
+            }
+        }
+        // SAFETY: freed exactly once.
+        unsafe {
+            assert_eq!(
+                mid_ecs_world_archetype_count(world),
+                snapshot.archetype_count()
+            );
+            assert_eq!(
+                mid_ecs_world_component_type_count(world),
+                snapshot.shell_type_count()
+            );
             mid_ecs_world_free(world);
         }
     }

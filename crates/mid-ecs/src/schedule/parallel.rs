@@ -30,11 +30,20 @@
 //! each system run takes the next number, in the order they start, and the
 //! world's tick is set to the count whenever this code holds the whole world
 //! (before an exclusive system, before deferred work, at the end).
+//!
+//! With timing on (`Schedule::set_timing`) each system's run is timed where it
+//! happens (on the pool thread for a task, on the advancing thread for an
+//! exclusive system) and its deferred work is timed where it is applied; the
+//! two are added in `Run::durations` and moved into the systems' records once
+//! the run is over, so no task ever writes to a record another can read. See
+//! `timing.rs` for what is and is not counted.
 
 use std::any::Any;
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use mid_time::{Duration, Instant};
 
 use crate::access::FilteredAccessSet;
 use crate::schedule::graph::{Built, Reach};
@@ -158,6 +167,13 @@ struct Run<'a> {
     sync_wanted: bool,
     finished: usize,
     panic: Option<Box<dyn Any + Send>>,
+    /// Whether this run reads the clock (the schedule's `timing`, fixed for
+    /// the whole run).
+    timing: bool,
+    /// For each system, the time measured for it so far this run (its body,
+    /// plus its deferred work once that is applied); `None` if it has not
+    /// run. Empty when `timing` is off.
+    durations: Vec<Option<Duration>>,
 }
 
 fn lock<'m, T>(mutex: &'m Mutex<T>) -> MutexGuard<'m, T> {
@@ -170,7 +186,8 @@ impl Schedule {
     pub(super) fn execute_parallel(&mut self, world: &mut crate::world::World) {
         let n = self.systems.len();
         let first_tick = world.change_tick();
-        let (panic, next_tick);
+        let timing = self.timing;
+        let (panic, next_tick, durations);
         {
             let Schedule {
                 systems,
@@ -188,7 +205,9 @@ impl Schedule {
             let mut system_refs = Vec::with_capacity(n);
             let mut condition_refs = Vec::with_capacity(n);
             for node in systems.iter_mut() {
-                let SystemNode { system, conditions } = node;
+                let SystemNode {
+                    system, conditions, ..
+                } = node;
                 system_refs.push(Some(system));
                 condition_refs.push(conditions);
             }
@@ -209,6 +228,8 @@ impl Schedule {
                 sync_wanted: false,
                 finished: 0,
                 panic: None,
+                timing,
+                durations: if timing { vec![None; n] } else { Vec::new() },
             };
             for i in 0..n {
                 if run.waiting_for[i] == 0 {
@@ -227,6 +248,14 @@ impl Schedule {
             let run = shared.into_inner().unwrap_or_else(PoisonError::into_inner);
             panic = run.panic;
             next_tick = run.next_tick;
+            durations = run.durations;
+        }
+        // Every run that was measured goes into its system's record now, with
+        // nothing running: the systems were only borrowed by the run.
+        for (node, duration) in self.systems.iter_mut().zip(durations) {
+            if let Some(duration) = duration {
+                node.timing.record(duration);
+            }
         }
         // Everything borrowed from the world is gone. A panic comes after
         // the tick bookkeeping, so the schedule is usable again.
@@ -393,7 +422,8 @@ impl<'a> Run<'a> {
         self.phase[i] = Phase::Running;
         self.running.push(i);
         let cell = self.cell;
-        scope.spawn(move |scope| run_task(scope, shared, i, system, cell, this_run));
+        let timing = self.timing;
+        scope.spawn(move |scope| run_task(scope, shared, i, system, cell, this_run, timing));
     }
 
     fn run_exclusive(&mut self, i: usize) {
@@ -403,17 +433,32 @@ impl<'a> Run<'a> {
         // Nothing else runs, so this code holds the whole world.
         // SAFETY: the caller checked that nothing is running.
         unsafe { cell.world_mut() }.advance_change_tick_to(self.next_tick);
+        let started = self.timing.then(Instant::now);
         let result = catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: as above; an exclusive system takes the whole world.
             unsafe { system.run_unchecked(cell, this_run) }
         }));
+        let elapsed = started.map(|started| started.elapsed());
         self.systems[i] = Some(system);
         match result {
-            Ok(()) => self.finish(i, false),
+            Ok(()) => {
+                if let Some(elapsed) = elapsed {
+                    self.add_duration(i, elapsed);
+                }
+                self.finish(i, false)
+            }
             Err(payload) => {
                 self.phase[i] = Phase::Finished;
                 self.panic = Some(payload);
             }
+        }
+    }
+
+    /// Adds `duration` to what is measured for `system` this run. Does
+    /// nothing when timing is off (`durations` is empty then).
+    fn add_duration(&mut self, system: usize, duration: Duration) {
+        if let Some(slot) = self.durations.get_mut(system) {
+            *slot = Some(slot.unwrap_or(Duration::ZERO).saturating_add(duration));
         }
     }
 
@@ -449,12 +494,19 @@ impl<'a> Run<'a> {
         // holds the whole world.
         let world = unsafe { cell.world_mut() };
         world.advance_change_tick_to(self.next_tick);
+        let timing = self.timing;
         let result = catch_unwind(AssertUnwindSafe(|| {
             for &i in &pending {
+                // Each system's deferred work is timed on its own and added
+                // to what that system's run already measured.
+                let started = timing.then(Instant::now);
                 self.systems[i]
                     .as_mut()
                     .expect("a finished system is back")
                     .apply_deferred(world);
+                if let Some(started) = started {
+                    self.add_duration(i, started.elapsed());
+                }
             }
         }));
         if let Err(payload) = result {
@@ -471,19 +523,29 @@ fn run_task<'a, 's>(
     system: &'a mut Box<dyn System>,
     cell: SendCell<'a>,
     this_run: Tick,
+    timing: bool,
 ) where
     'a: 's,
 {
+    // Read here, on the pool thread and before the lock: waiting for the lock
+    // is not the system's time.
+    let started = timing.then(Instant::now);
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the scheduler started this system only after checking that
         // nothing running conflicts with its access, and nothing that does
         // starts before it is done.
         unsafe { system.run_unchecked(cell.0, this_run) }
     }));
+    let elapsed = started.map(|started| started.elapsed());
     let mut run = lock(shared);
     run.systems[i] = Some(system);
     match result {
-        Ok(()) => run.finish(i, true),
+        Ok(()) => {
+            if let Some(elapsed) = elapsed {
+                run.add_duration(i, elapsed);
+            }
+            run.finish(i, true)
+        }
         Err(payload) => {
             run.running.retain(|&r| r != i);
             run.phase[i] = Phase::Finished;

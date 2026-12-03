@@ -52,6 +52,7 @@ mod graph;
 mod label;
 #[cfg(not(target_arch = "wasm32"))]
 mod parallel;
+mod timing;
 
 #[cfg(test)]
 mod tests;
@@ -61,6 +62,8 @@ mod tests_messages;
 mod tests_parallel;
 #[cfg(test)]
 mod tests_removals;
+#[cfg(test)]
+mod tests_timing;
 
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
@@ -81,6 +84,7 @@ pub use graph::{Ambiguity, DependencyCycle, OverlappingOrder, ScheduleBuildError
 pub use label::{
     IntoSystemSet, IsSystemTypeSet, IsUserSet, LabelKey, ScheduleLabel, SetKey, SystemSet,
 };
+pub use timing::SystemTiming;
 
 use config::FlatLeaf;
 use graph::{systems_of, GraphInput, NodeId};
@@ -124,6 +128,9 @@ pub enum ExecutorKind {
 struct SystemNode {
     system: Box<dyn System>,
     conditions: Vec<BoxedCondition>,
+    /// What `Schedule::system_timings` reports for this system. Written by
+    /// whichever executor ran the system, only while timing is on.
+    timing: timing::TimingData,
 }
 
 struct SetNode {
@@ -168,6 +175,8 @@ pub struct Schedule {
     built: Option<BuiltSchedule>,
     /// Each set's condition result in the current run.
     set_results: Vec<Option<bool>>,
+    /// Whether runs time each system (`set_timing`). Off by default.
+    timing: bool,
 }
 
 impl fmt::Debug for Schedule {
@@ -199,6 +208,7 @@ impl Schedule {
             thread_pool: None,
             built: None,
             set_results: Vec::new(),
+            timing: false,
         }
     }
 
@@ -326,6 +336,7 @@ impl Schedule {
             self.systems.push(SystemNode {
                 system: leaf.item.system,
                 conditions: leaf.conditions,
+                timing: timing::TimingData::default(),
             });
         }
         self.add_chains(&flat.chains, &nodes);

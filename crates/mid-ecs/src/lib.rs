@@ -36,6 +36,7 @@ pub mod resource;
 pub mod schedule;
 mod scratch;
 pub mod state;
+pub mod stats;
 pub mod sync;
 pub mod system;
 pub mod system_param;
@@ -72,6 +73,7 @@ pub use reflect::{ComponentReflectError, EntityReflection, ReflectComponent};
 pub use relationship::{Internal, Relationship, RelationshipError, RelationshipTarget};
 pub use resource::{ResourceFfiError, ResourceId};
 pub use state::{NextState, State, States};
+pub use stats::{ArchetypeStats, ShellComponentStats, WorldStats};
 pub use system::{
     ExclusiveFunctionSystem, FunctionSystem, IntoSystem, System, SystemParamFunction,
 };
