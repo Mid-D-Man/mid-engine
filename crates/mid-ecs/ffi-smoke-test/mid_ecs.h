@@ -299,6 +299,51 @@ int32_t mid_ecs_world_archetypes_with_static_component(const MidEcsWorld *world,
 // constraint", matching every archetype on that axis, not "match nothing").
 int32_t mid_ecs_world_archetypes_matching_static(const MidEcsWorld *world, const uint32_t *with_ids, size_t with_len, const uint32_t *without_ids, size_t without_len, const uint32_t *any_of_ids, size_t any_of_len, uint32_t *out_buf, size_t out_buf_capacity);
 
+// --- Statistics: counts and per-archetype rows ---
+//
+// What a tool shows in a world inspector: how many archetypes there are,
+// how many entities each holds, which component types make each up, and
+// what those types are called. Counts the storage already keeps; none of
+// these walks entities.
+
+// How many archetypes (and so tables) exist, the always-present empty
+// archetype and archetypes with zero rows included. 0 on a NULL world.
+// Every id mid_ecs_world_archetypes_matching_static returns with three empty
+// lists is one of these.
+size_t mid_ecs_world_archetype_count(const MidEcsWorld *world);
+
+// How many Sparse Shell component types have storage: counted once
+// something has been inserted, and still counted after every holder has lost
+// it; a type registered for FFI but never inserted is not counted. 0 on a
+// NULL world. (Archetype Core types are listed per archetype, below.)
+size_t mid_ecs_world_component_type_count(const MidEcsWorld *world);
+
+// Writes how many entities are in archetype_id's table to *out_rows. Zero is
+// a normal answer. MID_ECS_NULL_POINTER on a NULL world or out_rows;
+// MID_ECS_NOT_FOUND if no such archetype exists (*out_rows is not written).
+int32_t mid_ecs_world_archetype_row_count(const MidEcsWorld *world, uint32_t archetype_id, size_t *out_rows);
+
+// Writes the Archetype Core component ids in archetype_id's signature, in id
+// order, as plain uint32_t -- pass each to
+// mid_ecs_world_static_component_name. The empty archetype has none. Returns
+// the count (>= 0) or a negative status. Same NULL-buffer-queries-count
+// idiom: with out_buf == NULL it returns the count and writes nothing;
+// MID_ECS_BUFFER_TOO_SMALL (nothing written) if out_buf_capacity is less than
+// the count. MID_ECS_NULL_POINTER on a NULL world; MID_ECS_NOT_FOUND if no
+// such archetype exists.
+int32_t mid_ecs_world_archetype_components(const MidEcsWorld *world, uint32_t archetype_id, uint32_t *out_buf, size_t out_buf_capacity);
+
+// Writes the type name of the Archetype Core component component_id to
+// out_buf as a NUL-terminated string and returns its length in bytes NOT
+// counting the NUL (>= 0). With out_buf == NULL it returns the length alone
+// (allocate length + 1). The text is Rust's std::any::type_name of the
+// component, recorded when the type was first registered: it is for showing
+// to a person, the compiler defines its spelling, so do not parse it or use
+// it as a key. MID_ECS_BUFFER_TOO_SMALL (nothing written) if out_buf_capacity
+// is less than length + 1. MID_ECS_NULL_POINTER on a NULL world;
+// MID_ECS_NOT_FOUND if no component has this id.
+int32_t mid_ecs_world_static_component_name(const MidEcsWorld *world, uint32_t component_id, char *out_buf, size_t out_buf_capacity);
+
 // --- Resources ---
 //
 // A resource is at most one value of a Rust type, owned by the world and

@@ -183,6 +183,10 @@ pub struct SparseShell {
     /// what a despawn needs to name the types it removed (removal
     /// tracking, `removal.rs`).
     type_ids: Vec<TypeId>,
+    /// `std::any::type_name` of each registered type, parallel to
+    /// `type_ids`: what the statistics read (`World::stats`) names a
+    /// component by. Recorded once, at registration, like the id itself.
+    type_names: Vec<&'static str>,
     /// Populated only for component types opted into FFI exposure via
     /// [`Self::register_ffi`] -- most types will never have an entry
     /// here, which is the point (see [`FfiSpanAccessor`]'s doc comment).
@@ -212,10 +216,41 @@ impl SparseShell {
             columns: SparseSet::new(),
             next_id: 0,
             type_ids: Vec::new(),
+            type_names: Vec::new(),
             ffi_accessors: HashMap::new(),
             ffi_entity_accessors: HashMap::new(),
             ffi_names: HashMap::new(),
         }
+    }
+
+    /// How many component types have storage: the length of
+    /// [`Self::stats_rows`], without building it.
+    pub(crate) fn type_count(&self) -> usize {
+        self.columns.len()
+    }
+
+    /// One [`ShellComponentStats`] per component type that has storage, in
+    /// id order: its name and how many entities hold it. A type whose every
+    /// holder has since lost it is still listed, with zero.
+    ///
+    /// A type that was registered for FFI (`register_ffi_component`) but never
+    /// inserted has an id and no column, so it is not listed.
+    pub(crate) fn stats_rows(&self) -> Vec<crate::stats::ShellComponentStats> {
+        let mut rows: Vec<crate::stats::ShellComponentStats> = self
+            .columns
+            .iter()
+            .map(|(id, column)| crate::stats::ShellComponentStats {
+                id,
+                name: self
+                    .type_names
+                    .get(id.as_u32() as usize)
+                    .copied()
+                    .unwrap_or("<unregistered>"),
+                entities: column.entity_count(),
+            })
+            .collect();
+        rows.sort_by_key(|row| row.id.as_u32());
+        rows
     }
 
     /// Returns `T`'s `ComponentId`, registering it (assigning the next
@@ -231,6 +266,7 @@ impl SparseShell {
             self.next_id += 1;
             self.component_ids.insert(type_id, id);
             self.type_ids.push(type_id);
+            self.type_names.push(std::any::type_name::<T>());
             id
         }
     }

@@ -302,6 +302,97 @@ int main(void) {
     uint32_t small_buf[1];
     CHECK(mid_ecs_world_archetypes_matching_static(fw, w_h, 1, NULL, 0, NULL, 0, small_buf, 1) == MID_ECS_BUFFER_TOO_SMALL,
           "a too-small buffer is MID_ECS_BUFFER_TOO_SMALL, not a partial fill");
+
+    // --- Statistics: counts and per-archetype rows ---
+    // The filter fixture holds {}, {H}, {H,A}, {B}, {B,H}, {B,H,A}: six
+    // archetypes, three entities (one each in {H}, {H,A}, {B,H,A}).
+    {
+        CHECK(mid_ecs_world_archetype_count(fw) == 6,
+              "archetype_count: six archetypes, the empty one and the zero-row intermediates included");
+        CHECK(mid_ecs_world_component_type_count(fw) == 0,
+              "component_type_count: the fixture inserts nothing into the Sparse Shell");
+        CHECK(mid_ecs_world_archetype_count(NULL) == 0 && mid_ecs_world_component_type_count(NULL) == 0,
+              "both counts are 0 on a NULL world, not a crash");
+
+        uint32_t every[16];
+        int32_t n_every = mid_ecs_world_archetypes_matching_static(fw, NULL, 0, NULL, 0, NULL, 0, every, 16);
+        bool stats_ok = (n_every == 6) && ((size_t)n_every == mid_ecs_world_archetype_count(fw));
+        size_t total = 0, empty_tables = 0, most_components = 0;
+        for (int32_t i = 0; stats_ok && i < n_every; i++) {
+            size_t r = (size_t)-1;
+            if (mid_ecs_world_archetype_row_count(fw, every[i], &r) != MID_ECS_OK || r == (size_t)-1) { stats_ok = false; break; }
+            total += r;
+            if (r == 0) empty_tables++;
+            int32_t nc = mid_ecs_world_archetype_components(fw, every[i], NULL, 0);
+            uint32_t comps[8];
+            if (nc < 0 || nc > 8 || mid_ecs_world_archetype_components(fw, every[i], comps, 8) != nc) { stats_ok = false; break; }
+            if ((size_t)nc > most_components) most_components = (size_t)nc;
+            for (int32_t j = 0; j < nc; j++) {
+                char name[256];
+                int32_t len = mid_ecs_world_static_component_name(fw, comps[j], NULL, 0);
+                if (len <= 0 || len >= (int32_t)sizeof name ||
+                    mid_ecs_world_static_component_name(fw, comps[j], name, sizeof name) != len ||
+                    strlen(name) != (size_t)len) { stats_ok = false; break; }
+            }
+        }
+        CHECK(stats_ok && total == 3 && empty_tables == 3 && most_components == 3,
+              "walking every archetype: rows add up to the 3 entities, 3 tables are empty, the widest has 3 components, every component has a name whose strlen is the returned length");
+
+        // The one archetype holding all three components, and what its
+        // components are called.
+        uint32_t w_all[] = { h, fa, fb };
+        uint32_t full[4];
+        int32_t n_full = mid_ecs_world_archetypes_matching_static(fw, w_all, 3, NULL, 0, NULL, 0, full, 4);
+        size_t full_rows = 0;
+        CHECK(n_full == 1 && mid_ecs_world_archetype_row_count(fw, full[0], &full_rows) == MID_ECS_OK && full_rows == 1,
+              "the archetype with all three components has exactly e3's one row");
+        uint32_t full_comps[3];
+        CHECK(mid_ecs_world_archetype_components(fw, full[0], full_comps, 3) == 3,
+              "its signature lists three component ids");
+        uint32_t sorted_ids[3] = { h, fa, fb };
+        for (int a = 0; a < 3; a++) for (int b = a + 1; b < 3; b++)
+            if (sorted_ids[b] < sorted_ids[a]) { uint32_t t = sorted_ids[a]; sorted_ids[a] = sorted_ids[b]; sorted_ids[b] = t; }
+        CHECK(memcmp(full_comps, sorted_ids, sizeof sorted_ids) == 0, "in id order, and they are the ids lookup returned");
+        char name_h[256], name_a[256], name_b[256];
+        CHECK(mid_ecs_world_static_component_name(fw, h, name_h, sizeof name_h) > 0 && strstr(name_h, "MidEcsTestHealthStatic") != NULL,
+              "the Health component's name is its Rust type name");
+        CHECK(mid_ecs_world_static_component_name(fw, fa, name_a, sizeof name_a) > 0 && strstr(name_a, "MidEcsTestFlagA") != NULL,
+              "FlagA's name is its Rust type name");
+        CHECK(mid_ecs_world_static_component_name(fw, fb, name_b, sizeof name_b) > 0 && strstr(name_b, "MidEcsTestFlagB") != NULL,
+              "FlagB's name is its Rust type name");
+
+        // Buffer idiom and error paths.
+        int32_t name_len = mid_ecs_world_static_component_name(fw, h, NULL, 0);
+        char tight[256];
+        memset(tight, 'x', sizeof tight);
+        CHECK(name_len == (int32_t)strlen(name_h) &&
+              mid_ecs_world_static_component_name(fw, h, tight, (size_t)name_len) == MID_ECS_BUFFER_TOO_SMALL &&
+              tight[0] == 'x',
+              "a buffer with room for the text but not its NUL is MID_ECS_BUFFER_TOO_SMALL and is left untouched");
+        CHECK(mid_ecs_world_static_component_name(fw, h, tight, (size_t)name_len + 1) == name_len && tight[name_len] == '\0',
+              "length + 1 is enough, and the string is NUL-terminated");
+        uint32_t two[2];
+        CHECK(mid_ecs_world_archetype_components(fw, full[0], two, 2) == MID_ECS_BUFFER_TOO_SMALL,
+              "a too-small components buffer is MID_ECS_BUFFER_TOO_SMALL, not a partial fill");
+        size_t rows_out = 777;
+        CHECK(mid_ecs_world_archetype_row_count(fw, 1000, &rows_out) == MID_ECS_NOT_FOUND && rows_out == 777,
+              "row_count of an archetype that does not exist is MID_ECS_NOT_FOUND and *out_rows is left alone");
+        CHECK(mid_ecs_world_archetype_components(fw, 1000, NULL, 0) == MID_ECS_NOT_FOUND,
+              "components of an archetype that does not exist is MID_ECS_NOT_FOUND");
+        CHECK(mid_ecs_world_static_component_name(fw, 9999, NULL, 0) == MID_ECS_NOT_FOUND,
+              "the name of a component id nobody was given is MID_ECS_NOT_FOUND");
+        CHECK(mid_ecs_world_archetype_row_count(NULL, 0, &rows_out) == MID_ECS_NULL_POINTER &&
+              mid_ecs_world_archetype_row_count(fw, 0, NULL) == MID_ECS_NULL_POINTER &&
+              mid_ecs_world_archetype_components(NULL, 0, NULL, 0) == MID_ECS_NULL_POINTER &&
+              mid_ecs_world_static_component_name(NULL, 0, NULL, 0) == MID_ECS_NULL_POINTER,
+              "a NULL world (or NULL out_rows) is MID_ECS_NULL_POINTER on every stats function");
+
+        // A world with a Shell type: the other fixture has FfiHealth in the Sparse Shell.
+        MidEcsWorld *sw = mid_ecs_test_fixture_world_new();
+        CHECK(mid_ecs_world_component_type_count(sw) == 1 && mid_ecs_world_archetype_count(sw) == 2,
+              "the shell fixture: one Sparse Shell type with storage, and two archetypes (empty + {FfiHealthStatic})");
+        mid_ecs_world_free(sw);
+    }
     mid_ecs_world_free(fw);
 
     // --- Resources: lookup / read / write / remove ---

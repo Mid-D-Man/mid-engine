@@ -485,6 +485,15 @@ move between archetypes. It lists entities with no components and entities with 
 components, because every spawned entity sits in a table. The editor uses it to snapshot and restore
 a world; two tests cover it (every live entity once, and the despawned ones forgotten).
 
+### `stats.rs`
+
+**What it does:** `World::stats()`, a plain-data snapshot of what a world holds: the entity count,
+every archetype with its row count and component types, and every Sparse Shell type with its holder
+count. Built for the editor's world panel and a remote `stats` call (gap 2 of
+`docs/research-ecs-comparison.md`). Five C functions read the same numbers. Per-system run times are
+the schedule's, not the world's (`docs/mid-ecs-schedule.md`, "timing.rs"). Full documentation:
+"`stats.rs`: world statistics (gap 2)", at the end of this file.
+
 ### `reflect.rs`
 
 **What it does:** the reflection bridge (feature `reflect`): reading, replacing, adding and removing
@@ -5733,3 +5742,119 @@ functions, the value struct, the status), and `ffi-smoke-test/`.
   (Both settled later: see "In-place mutable rows (`row_mut`)" below.)
 - **The Sparse Shell**, throughout.
 - **No benchmark.** Optimization is paused.
+
+
+### `stats.rs`: world statistics (gap 2)
+
+Gap 2 of `docs/research-ecs-comparison.md`, built 2026-12-02 with the maintainer's
+choices (asked, not assumed): the clock is `mid-time`, per-system timing is a
+runtime toggle on the schedule that is off by default, `World::stats()` is a
+plain-data snapshot with a row per archetype and component type names, and the C
+API is counts plus per-archetype rows with names as C strings. The per-system
+half lives in the schedule (`docs/mid-ecs-schedule.md`, "timing.rs"); this section
+is the world half and the C API for it.
+
+**What `World::stats()` returns.** A `WorldStats`, owned and detached from the
+world (a test mutates the world afterwards and checks the snapshot did not move):
+
+- `entities`: live entities, the same number as `World::entity_count()`.
+- `archetypes: Vec<ArchetypeStats>`: one per archetype, in id order, each with
+  `id`, `rows` (entities in its table), `component_ids` and `component_names`
+  (same length and order; `components()` zips them).
+- `shell: Vec<ShellComponentStats>`: one per Sparse Shell type that has storage,
+  in id order, each with `id`, `name` and `entities` (how many hold it now).
+- Helpers: `archetype_count()`, `occupied_archetype_count()`, `shell_type_count()`,
+  `total_rows()`.
+
+It reads counts the storage already keeps (`Table::len`, the column's
+`entity_count`), so the cost is the number of archetypes and Shell types, never the
+number of entities. It takes `&self`.
+
+**Decisions.**
+- **Tables and archetypes are one list.** Each archetype owns exactly one table,
+  so "table count" is the archetype count and no separate table type was added.
+  The empty archetype (id 0) is always listed, and so are the zero-row
+  intermediates a bundle insert leaves behind (`insert_bundle` of `{B, H, A}` walks
+  `{B}` and `{B, H}` on the way). A test pins both; a tool that wants only the
+  occupied ones uses `occupied_archetype_count()` or filters on `rows`.
+- **Names are `std::any::type_name::<T>()`, recorded once, at registration.** Each
+  registry (`Archetypes` in `archetype.rs`, `SparseShell` in `component.rs`) gained
+  a `type_names: Vec<&'static str>` next to its `type_ids`, pushed in the same
+  place an id is first assigned. Nothing on a query or a structural-change path
+  reads it. The compiler defines the spelling, so it is for showing to a person;
+  the docs on the fields say not to parse it or key on it.
+- **Ids are per storage.** The Core and the Shell number their components
+  separately, so the same `u32` can be a different type in each. The snapshot keeps
+  the two lists apart for that reason.
+- **Shell types with storage only.** A Shell column is created by the first
+  `insert`; `register_ffi_component` assigns an id but creates no column, so a
+  type that was registered and never inserted is not listed (a test pins it). A
+  type every holder has lost stays listed with zero, because columns are never
+  removed.
+- **Two small reads for the C API.** `World` gained crate-private
+  `archetype_count`, `shell_type_count`, `archetype_row_count`,
+  `archetype_component_ids` and `static_component_name`, so a C call for one
+  number does not build a whole snapshot.
+
+**The C API** (`ffi.rs`, declared in `ffi-smoke-test/mid_ecs.h`). The same
+conventions as the archetype enumerations before it: pointers checked, plain
+`u32` ids, NULL buffer asks for the count, a too-small buffer is
+`BUFFER_TOO_SMALL` with nothing written.
+
+| Function | Returns |
+|---|---|
+| `mid_ecs_world_archetype_count(world)` | archetypes, 0 on a NULL world |
+| `mid_ecs_world_component_type_count(world)` | Shell types with storage, 0 on NULL |
+| `mid_ecs_world_archetype_row_count(world, archetype_id, *out_rows)` | `OK`, or `NULL_POINTER` / `NOT_FOUND` (`*out_rows` untouched) |
+| `mid_ecs_world_archetype_components(world, archetype_id, buf, cap)` | count, or `NULL_POINTER` / `NOT_FOUND` / `BUFFER_TOO_SMALL` |
+| `mid_ecs_world_static_component_name(world, component_id, buf, cap)` | length without the NUL, or `NULL_POINTER` / `NOT_FOUND` / `BUFFER_TOO_SMALL` |
+
+The name function needs `length + 1` bytes and writes the NUL; room for the text
+but not the NUL is `BUFFER_TOO_SMALL`. The Shell's per-type breakdown is Rust
+only; C gets the count. **Not asked, so flagged:** `static_component_name`
+returns the `type_name` text, the same string Rust sees, not the name a type was
+registered under (`register_ffi_static_component("FfiHealthStatic")`). C already
+maps a registered name to an id; the reverse (id to registered name) would be one
+more function and a reverse map, since `ffi_names` goes name to id only. Left out
+until a tool needs it.
+
+**Tests.** `stats.rs` 12: a new world (only the empty archetype), spawn without
+components, rows following inserts, migrations and despawns, names lining up with
+ids in id order, zero-row intermediates, `spawn_bundle`, Shell holder counts
+(including zero after removal), Shell ids in order, FFI-registered-never-inserted,
+Core and Shell side by side, a detached snapshot, `entity_count` agreement.
+`ffi.rs` 9: the counts on both fixtures and on a new world, every archetype's rows
+and components on the six-archetype filter fixture (rows add up to the 3 entities,
+the three zero-row ones included), row counts following a spawn and a despawn,
+`NOT_FOUND` and `NULL_POINTER` cases (including that `*out_rows` is left alone),
+the buffer idiom for components and for names (NULL, too small, exact, roomy,
+spare capacity untouched, NUL written), and the C view agreeing with the Rust
+snapshot for every archetype. `test.c` gained 18 checks (327 in all, 0 failed),
+run against `libmid_ecs.so` and `libmid_ecs.a`, and the `.so` run is clean under
+valgrind.
+
+**Verified how.** Lib tests 1,281 to 1,322, all passing; with all features 1,362 and
+43 doctests. Every crate that depends on `mid-ecs` compiles, benches included.
+Forty-three hand-made mutants over the statistics, the timing and the C functions
+(an off-by-one in a row count or a count query, names never found, a missing push,
+the NUL not reserved or not written, an exact fit refused, a missing archetype
+answering `OK`, and so on): 42 killed, 1 equivalent. The equivalent one removes the
+`sort_by_key` in `stats_rows`, which is a no-op because the sparse set's dense order
+is already id order; the sort stays so the promise does not depend on that.
+Cost on the paths the field touches, callgrind Ir per operation with
+`diag_ir_ops`, base `cfe52ca` against this change (`bench` profile, sandbox, rustc
+1.97): `get` 108.00 / 108.00, `insert` 954.65 / 954.65, `remove` 773.64 / 773.64,
+`spawn` 1007.01 / 1007.05, `spawn1` 728.84 / 728.87, `insert1` 510.49 / 510.51,
+`remove1` 390.11 / 390.12, `churn1` 1142.75 / 1142.75. Registration pays one `Vec`
+push per new type, once; the query iterators are untouched, so no query figure was
+re-taken.
+
+**Not verified.** CI has not run. The wasm32 target is not installed in the
+sandbox and could not be (the download is blocked), so the statistics code is not
+compiled for wasm32 here; it uses nothing platform-specific. The timing half's
+wasm32 note is in the schedule doc.
+
+**Not done.** A remote `stats` call (gap 3, the protocol). A change feed for the
+counts. Per-table byte sizes and capacities (not in the snapshot; add them if the
+editor wants a memory view). The id-to-registered-name C
+function above.

@@ -121,6 +121,10 @@ mod iter_data;
 pub use iter_data::QueryBatch;
 pub(crate) use iter_data::{validate_access, LookupMiss, TableAccess};
 mod iter_mut;
+// The statistics read (`World::stats`) is a child module for the same reason as
+// the iterators above: it walks `Archetypes::archetypes` and `Archetype`'s
+// fields, which are private to this module.
+mod stats;
 
 /// Dense identifier for one archetype (one exact component-type set).
 /// `ArchetypeId(0)` is always the empty archetype — every entity starts
@@ -576,6 +580,12 @@ pub(crate) struct Archetypes {
     /// path that only has a `ComponentId` (the FFI byte paths, a
     /// despawned entity's signature) name the type for removal tracking.
     type_ids: Vec<TypeId>,
+    /// `std::any::type_name` of each registered type, parallel to
+    /// `type_ids` (same index, same length): what the statistics read
+    /// (`World::stats`) names a component by, since a `TypeId` carries no
+    /// name. Recorded once, when the type is first registered; nothing on
+    /// a per-row or per-access path touches it.
+    type_names: Vec<&'static str>,
     /// Populated only for component types opted into FFI exposure via
     /// [`Self::register_ffi`] — mirrors `SparseShell`'s own field of the
     /// same name exactly (`component.rs`), same reasoning: most types
@@ -622,6 +632,7 @@ impl Archetypes {
             component_ids: TypeIdMap::default(),
             next_component_id: 0,
             type_ids: Vec::new(),
+            type_names: Vec::new(),
             ffi_accessors: HashMap::new(),
             ffi_writers: HashMap::new(),
             ffi_names: HashMap::new(),
@@ -639,6 +650,7 @@ impl Archetypes {
             self.next_component_id += 1;
             self.component_ids.insert(type_id, id);
             self.type_ids.push(type_id);
+            self.type_names.push(std::any::type_name::<T>());
             id
         }
     }

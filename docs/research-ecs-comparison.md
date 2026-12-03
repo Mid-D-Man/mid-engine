@@ -329,7 +329,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 | # | Gap | Who has it | What it unlocks | Size |
 |---|---|---|---|---|
 | 1 | Run-time query by names, returning entities and values | Bevy `QueryBuilder`; flecs query language | The editor's query panel, the remote `world.query`, scripting | M |
-| 2 | Statistics: entity, archetype and table counts, per-system time | Flecs `stats` and `tables` endpoints | The explorer's right-hand panels, the Console tab, a remote `stats` call | S |
+| 2 | Statistics: entity, archetype and table counts, per-system time (**built 2026-12-02**) | Flecs `stats` and `tables` endpoints | The explorer's right-hand panels, the Console tab, a remote `stats` call | S |
 | 3 | A remote protocol over the reflect API (JSON-RPC 2.0, stdio first) | `bevy_remote`; flecs REST | The command line's world commands, a desktop editor attached to a game, `+watch` | M |
 | 4 | Names and paths | Flecs; Bevy has `Name` only | Addressing in the protocol, the inspector title, scenes (also `mid-nodes` N3) | M |
 | 5 | Reserved entity ids in `Commands` (**built 2026-11-30**) | Bevy; flecs | Handing a new id on within one system, spawning from other threads | M |
@@ -399,6 +399,11 @@ that stood here before.
    (question 5): `With` and `Without` in typed filters should see Sparse Shell components too (built
    2026-12-01 for the `DataFilter` family; the raw `QueryFilter` methods stay Archetype Core only,
    `docs/mid-ecs.md`, "Shell-aware `With` and `Without`").
+   Gap 2 (tooling, first of the tooling gaps; built 2026-12-02): the `mid-time` clock; per-system timing
+   as a runtime toggle on the schedule, off by default (`Schedule::set_timing`); `World::stats()` as a
+   plain-data snapshot with a row per archetype and component type names; the C API as counts plus
+   per-archetype rows with names as C strings (`docs/mid-ecs.md`, "`stats.rs`: world statistics
+   (gap 2)"; `docs/mid-ecs-schedule.md`, "timing.rs"). The order from here is 1, 3, 4, 7, 6.
 
 
 ## Addendum: blaze-ecs (2026-11-25)

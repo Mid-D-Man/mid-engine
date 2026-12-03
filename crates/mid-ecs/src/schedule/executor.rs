@@ -10,6 +10,12 @@
 //! [`crate::System::run`] (a fresh tick, then whatever it deferred applied),
 //! and move on. After the last, every stored tick is kept within range of
 //! the world's.
+//!
+//! With timing on (`Schedule::set_timing`) the clock is read around each
+//! `System::run`, which covers the system and what it deferred; see
+//! `timing.rs` for what is and is not counted.
+
+use mid_time::Instant;
 
 use crate::schedule::condition::BoxedCondition;
 use crate::schedule::Schedule;
@@ -38,8 +44,10 @@ impl Schedule {
             sets,
             built,
             set_results,
+            timing,
             ..
         } = self;
+        let timing = *timing;
         let built = built.as_ref().expect("built before it is run");
         set_results.clear();
         set_results.resize(sets.len(), None);
@@ -62,7 +70,12 @@ impl Schedule {
                 run = evaluate(&mut node.conditions, world);
             }
             if run {
+                // A run that panics unwinds past this, so it records nothing.
+                let started = timing.then(Instant::now);
                 node.system.run(world);
+                if let Some(started) = started {
+                    node.timing.record(started.elapsed());
+                }
             }
         }
 

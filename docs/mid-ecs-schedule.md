@@ -421,6 +421,10 @@ only the ambiguity query uses it.
 One function, `Schedule::execute`, as in "Execution, phase 1" above. The per-run
 set results are a vector reused between runs.
 
+With timing on (`Schedule::set_timing`) the clock is read around each
+`System::run`, which already covers the system and what it deferred; see
+"timing.rs" below.
+
 ### mod.rs
 
 `Schedule` holds the declared graph (systems with their conditions, sets with
@@ -439,6 +443,9 @@ label recorded as running, so running or replacing it from inside itself is a
 `init_schedule`) rather than a use of a schedule that is not there. `ScopeGuard`
 owns the world borrow and the schedule for the closure's duration and puts the
 schedule back in `Drop`, so it is back after a panic too.
+
+Gap 2 added a `timing: TimingData` to each `SystemNode` and a `timing: bool` to
+`Schedule` (false). Both are read only by `timing.rs` and the two executors.
 
 ### tests.rs
 
@@ -464,6 +471,113 @@ reads nothing and never runs again, called from inside a running schedule); sixt
 seeds of random removals, re-insertions, runs of two readers and trims, checking
 that both readers see every removal exactly once and the log ends empty; and
 two hundred frames of trimming that keep the log at length zero.
+
+### timing.rs
+
+Gap 2 of `docs/research-ecs-comparison.md` (built 2026-12-02): how long each system
+takes. The maintainer's choices, asked: the clock is `mid-time`, and collection is a
+runtime toggle on the schedule, off by default. The world half of gap 2 is
+`World::stats()` (`docs/mid-ecs.md`, "`stats.rs`: world statistics (gap 2)").
+
+**API**, all on `Schedule`: `set_timing(bool)` (returns `&mut Self`),
+`timing_enabled()`, `system_timings()` and `reset_timings()`. A `SystemTiming` has
+`index` (the order added), `rank` (the order run; `None` until the schedule is built
+and again after anything is added, until it runs), `name` (`System::name`), `runs`,
+`last`, `total` and `max`, and `mean()` (total over runs, zero with no runs; done in
+`u128` nanoseconds, so a huge run count cannot overflow). `system_timings` returns
+the systems in the order they were added; sort on `rank` for the run order. Under
+the multi-threaded executor `rank` is the order systems are *considered* in, not
+the order they finish.
+
+**What is measured, the same on both executors:** the system's own run plus the
+application of whatever it deferred through `Commands`. Not counted: the
+conditions that gated it, and waiting for a lock or a thread. A system that a
+condition turned away has no run recorded, and neither has one that panicked. The
+time of deferred work goes to the system that queued it. That is natural on the
+single-threaded executor (`System::run` applies it) and is put back on the
+multi-threaded one, which applies it later at a sync point, so the two report the
+same thing.
+
+**Where it lives.** Four numbers and a count in `TimingData` on each
+`SystemNode`, updated once per run by whichever executor ran the system.
+`reset_timings` clears them; turning timing off keeps them and turning it on adds
+to them; nothing else clears them.
+
+**Single-threaded** (`executor.rs`): `timing.then(Instant::now)` before the run,
+`record(started.elapsed())` after. A panic unwinds past the record.
+**Multi-threaded** (`parallel.rs`, "Timing" in `docs/mid-ecs-schedule-parallel.md`):
+the body is timed in the task (and in `run_exclusive`), each system's
+`apply_deferred` in `apply_pending`; both are added into `Run::durations` under the
+lock the run already holds and moved into the records after the run, with nothing
+running, so there are no atomics. With timing off `durations` is empty and nothing
+reads the clock.
+
+**The clock.** `mid_time::Instant`: `std::time::Instant` natively, and on `wasm32`
+a read of the host import `env.mid_time_now_ms`, because `std::time::Instant::now()`
+panics on `wasm32-unknown-unknown`. `mid-ecs` now depends on `mid-time` (a path
+dependency with no target gate: `mid-time` does the platform split). **Consequence:**
+the call is compiled in whether or not timing is on, so a wasm32 build that links
+the schedule needs the host to provide that import. `mid-app` (and through it
+`mid-editor`) already depend on `mid-time`, and the wasm editor module already
+imports `env.mid_time_now_ms` and has its host supply it (`docs/mid-paint-cpu.md`,
+"The wasm editor module needs a clock from its host"); the other crates that
+depend on `mid-ecs` (the headless server, the benches) have no wasm32 target that I
+found. A standalone wasm32 build of the `mid-ecs` cdylib would gain the import. The
+wasm32 dependency graph gains only `mid-time`, which has no dependencies of its own
+(`cargo tree --target wasm32-unknown-unknown -p mid-ecs`: no `rayon`, the existing
+gate is intact). **Not verified by compiling for wasm32:** the sandbox has no
+wasm32 target and cannot download one (the download is blocked), so the existing CI
+step (`cargo check -p mid-ecs --target wasm32-unknown-unknown`, with and without
+`reflect`) is the first real check; I read both platform implementations of `now`
+and `elapsed`, and `parallel.rs` is non-wasm only.
+
+**Measured** (sandbox, rustc 1.97, callgrind Ir, `bench` profile, a schedule of 32
+no-op systems run repeatedly; the cost is the difference between two run counts, so
+the build and the start-up cancel; base is `cfe52ca`):
+
+| executor | base | timing off | timing on |
+|---|---|---|---|
+| single-threaded, Ir per system run | 94.38 | 99.50 (+5.12) | 239.50 (+145.12) |
+| multi-threaded, Ir per system run, two repetitions | 8,394 / 8,384 | 8,474 / 8,424 | 8,614 / 8,637 |
+
+Reading it: with timing off the single-threaded executor pays about 5 Ir per system
+run, and the branch is not where it goes. By function the extra is in slice indexing
+and iteration over the systems (about 1 Ir per system run each), because `SystemNode`
+grew by the 56-byte record. Writing the loop branch-first gave identical Ir, so it
+was reverted. A system with any work of its own dwarfs 5 Ir. If it ever matters, the
+records can move to a `Vec<TimingData>` beside `systems`. With timing on, the cost
+is two clock reads and a record, about 145 Ir. The multi-threaded numbers are
+dominated by the pool; the timing-off difference (40 to 80 Ir per system run) is
+within the spread between the two repetitions, so it is not separable from noise,
+and the timing-on difference is about 220 to 250.
+
+### tests_timing.rs
+
+Twenty tests, each run for every executor (single-threaded and, off wasm, the
+multi-threaded one on a two-thread pool): off by default and records nothing;
+`set_timing` returns the schedule and reads back; each run adds one run; one record
+per system; records in the order systems were added; off keeps the record and stops
+adding; reset clears the records but not the setting; a system turned away by its
+own condition and by its set's condition has no run; deferred work is counted
+(a closure that sleeps); the body and the deferred work *add up* (both sleep, the
+record is at least both); an exclusive system is timed; a panicking system records
+nothing and the ones before it do; `rank` is the run order and `None` until built;
+timing changes nothing a schedule does (a counter resource); records survive being
+run through `World::add_schedule`/`run_schedule`/`schedule_scope`; and four for
+`mean`. Every duration check is a lower bound taken with `thread::sleep`, which
+never returns early, so nothing depends on the machine being fast; 25 repeated runs
+of the file passed 25 times.
+
+Forty-three hand-made mutants over the statistics, the timing and the C functions
+were run against these and the statistics tests (tally in `docs/mid-ecs.md`, the
+statistics section): the nineteen timing mutants (nothing recorded, `last` not
+updated, `max` keeping the smallest, `total` overwritten, `runs` doubled, rank off by
+one, `set_timing` inverted, `mean` over `runs + 1`, reset doing nothing, timing
+always on or on by default, skipped systems running, and in `parallel.rs` the body,
+the deferred application, the exclusive system, the merge, the allocation and the
+flag each dropped) were all killed once the test above was added. Not covered by any
+test: that the multi-threaded task reads the clock before taking the lock (a sleep
+cannot tell the two apart).
 
 ### Phase 3 additions in `mid-ecs`
 
@@ -516,6 +630,7 @@ while it waits.
   breaking change for any outside implementor; the two in the repo are updated).
 - `access.rs`: `Access::is_read_only`.
 - `lib.rs`: `pub mod schedule`.
+- Gap 2: `Cargo.toml` gains `mid-time` (the clock, see "timing.rs").
 - Phase 3: `system.rs` gains the provided method `System::reads_removals`;
   `system_param.rs` gains the `SystemMeta` flag, set by `RemovedComponents`.
 
@@ -554,5 +669,15 @@ while it waits.
   labels, the fixed timestep and the trim call are in `docs/mid-app.md`, and
   `mid-app`'s closures are exclusive systems (they are `Send`; none of them held
   anything that was not).
+- **Gap 2: "one extra branch" was wrong.** The first comment in `timing.rs` said
+  timing off costs each system one branch. Measured, it is about 5 Ir per system
+  run, almost all of it from `SystemNode` growing by the record (see "timing.rs").
+  The comment now says so. Found by measuring, not by a test.
+- **Gap 2: a lower bound cannot see an overwrite.** Mutation testing replaced the
+  parallel executor's `add_duration` (add) with an overwrite and the timing tests
+  still passed: the deferred-work test only checks `last >= NAP` for a system whose
+  body does not sleep, and the second write alone satisfies that. Fixed with a
+  system that sleeps in its body and in what it defers, asserting at least twice
+  the sleep.
 - **Open:** what `docs/mid-ecs-events.md` lists as not built (phase 4 and observer
   propagation are built); no workflow runs the schedule or `mid-app` tests yet.

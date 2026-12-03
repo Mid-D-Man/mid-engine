@@ -137,6 +137,8 @@ constant while systems run in parallel; code that reads it from inside a system
   new work from starting, lets the running systems finish, and then comes out of
   `run` with the original payload. The schedule is usable again (systems are
   returned to it before the panic is re-raised; ticks handed out are kept).
+- Timing (gap 2) reports the same things as the single-threaded executor, except
+  that `rank` is the order systems were considered in, not the order they finished.
 
 ## The unsafe code, and why it holds
 
@@ -198,6 +200,23 @@ system's own and for a set's); ticks (same as single-threaded, one per condition
 and system, swept after the run, exclusive writes counted as changed); panics in a
 system and in a condition; a pool of one thread and running inside the pool; the
 global pool; switching executors; a few hundred systems in phases.
+
+### Timing
+
+Per-system timing (gap 2; what it measures is in `docs/mid-ecs-schedule.md`,
+"timing.rs"). `Run` gained `timing: bool` (the schedule's flag, fixed for the run)
+and `durations: Vec<Option<Duration>>`, one slot per system, empty when timing is
+off. `Run::add_duration` adds into a slot and does nothing when `durations` is
+empty. It is called from three places: `run_task` (the body, on `Ok` only, with the
+clock read before the lock is taken, so waiting for the lock is not counted),
+`run_exclusive` (the same, around the `catch_unwind`), and `apply_pending` (each
+pending system's `apply_deferred` timed on its own and added to what its body
+already measured, so the record is the sum of the two). After the run, with nothing
+running, `execute_parallel` walks the systems and the durations together and calls
+`record` on each system that has one. `execute_parallel` destructures `SystemNode`
+with `..` now, since the record is not borrowed out to tasks. Nothing is atomic: the
+slots are written under the `Mutex<Run>` the executor already holds for everything
+else.
 
 ### Other files
 
