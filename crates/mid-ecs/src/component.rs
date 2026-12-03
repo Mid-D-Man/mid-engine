@@ -348,6 +348,20 @@ impl SparseShell {
         )
     }
 
+    /// The id the Shell gave the type `type_id`, if it ever did (a type
+    /// registered for FFI but never inserted has one; see `register_ffi`).
+    pub(crate) fn existing_id_of_type(&self, type_id: TypeId) -> Option<ComponentId> {
+        self.component_ids.get(&type_id).copied()
+    }
+
+    /// Whether `entity` holds the Shell component `id`. `false` for an id with
+    /// no storage yet (no column until the first insert).
+    pub(crate) fn contains_id(&self, id: ComponentId, entity: Entity) -> bool {
+        self.columns
+            .get(id)
+            .is_some_and(|column| column.contains_entity(entity))
+    }
+
     /// Whether any entity currently holds a component of the type
     /// `type_id` here. `false` for a type never inserted and for one
     /// whose last component was removed. Read once per query by the

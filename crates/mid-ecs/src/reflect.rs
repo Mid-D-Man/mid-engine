@@ -5,7 +5,7 @@
 //! The bridge between `mid-reflect` and the ECS (feature `reflect`).
 //!
 //! [`ReflectComponent`] is type data a [`TypeRegistry`] holds for a type that
-//! is an Archetype Core component: it reads, replaces, inserts and removes
+//! is a component, in either storage: it reads, replaces, inserts and removes
 //! that component on an entity through [`Value`]s, without the caller naming
 //! the type. The [`World`] methods at the bottom of the file use it by
 //! registered name, which is what an inspector, a scene loader or a remote
@@ -45,6 +45,7 @@ use mid_reflect::{
     RegistryError, Ty, TypeInfo, TypeRegistry, Value,
 };
 
+use crate::dyn_query::Storage;
 use crate::hierarchy::{ChildOf, Children, HierarchyError};
 use crate::transform::{GlobalTransform, GlobalTransformLWC, LocalTransform};
 use crate::world::{Entity, World};
@@ -209,16 +210,19 @@ pub type InsertFn = fn(&mut World, Entity, &Value) -> Result<(), ComponentReflec
 pub type RemoveFn = fn(&mut World, Entity) -> Result<bool, ComponentReflectError>;
 
 /// Type data for a component: reads and writes it on an entity as [`Value`]s.
-/// Attached to a type's registration by [`register_component`].
+/// Attached to a type's registration by [`register_component`] (Archetype
+/// Core, `World::insert_static` and friends) or [`register_shell_component`]
+/// (Sparse Shell, `World::insert`); [`Self::storage`] says which.
 ///
-/// Only Archetype Core components are covered (`World::insert_static` and
-/// friends). Replacing a present value in place goes through
+/// For a Core component, replacing a present value in place goes through
 /// `World::get_static_mut`, so it is stamped as changed, but fires no
 /// component hooks; adding and removing go through the usual structural
-/// path, so hooks fire.
+/// path, so hooks fire. A Shell component keeps no ticks, so nothing is
+/// stamped.
 #[derive(Clone)]
 pub struct ReflectComponent {
     name: String,
+    storage: Storage,
     contains: ContainsFn,
     get: GetFn,
     apply: ApplyFn,
@@ -284,11 +288,56 @@ fn insert_typed<T: Reflect>(
     Ok(())
 }
 
+fn apply_shell<T: Reflect>(
+    world: &mut World,
+    entity: Entity,
+    value: &Value,
+) -> Result<(), ComponentReflectError> {
+    if !world.is_alive(entity) {
+        return Err(ComponentReflectError::NotAlive(entity));
+    }
+    if !world.has::<T>(entity) {
+        return Err(missing::<T>(entity));
+    }
+    let new = T::from_value(value)?;
+    if let Some(slot) = world.get_mut::<T>(entity) {
+        *slot = new;
+    }
+    Ok(())
+}
+
+fn insert_shell<T: Reflect>(
+    world: &mut World,
+    entity: Entity,
+    value: &Value,
+) -> Result<(), ComponentReflectError> {
+    if !world.is_alive(entity) {
+        return Err(ComponentReflectError::NotAlive(entity));
+    }
+    let new = T::from_value(value)?;
+    world.insert(entity, new);
+    Ok(())
+}
+
 impl ReflectComponent {
+    /// The type data for `T`, a plain Sparse Shell component.
+    pub fn of_shell<T: Reflect>() -> Self {
+        Self {
+            name: component_name::<T>(),
+            storage: Storage::Shell,
+            contains: |world, entity| world.has::<T>(entity),
+            get: |world, entity| world.get::<T>(entity).map(T::to_value),
+            apply: apply_shell::<T>,
+            insert: insert_shell::<T>,
+            remove: |world, entity| Ok(world.remove::<T>(entity).is_some()),
+        }
+    }
+
     /// The type data for `T`, a plain Archetype Core component.
     pub fn of<T: Reflect>() -> Self {
         Self {
             name: component_name::<T>(),
+            storage: Storage::Core,
             contains: |world, entity| world.has_static::<T>(entity),
             get: |world, entity| world.get_static::<T>(entity).map(T::to_value),
             apply: apply_typed::<T>,
@@ -297,8 +346,8 @@ impl ReflectComponent {
         }
     }
 
-    /// Type data with hand-written operations, for a component whose changes
-    /// must go through something else (`ChildOf` goes through
+    /// Type data with hand-written operations, for a Core component whose
+    /// changes must go through something else (`ChildOf` goes through
     /// `World::set_parent`). `name` is the registered name, used in errors.
     pub fn new(
         name: impl Into<String>,
@@ -310,6 +359,7 @@ impl ReflectComponent {
     ) -> Self {
         Self {
             name: name.into(),
+            storage: Storage::Core,
             contains,
             get,
             apply,
@@ -321,6 +371,11 @@ impl ReflectComponent {
     /// The registered name of the component.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The storage the component lives in.
+    pub fn storage(&self) -> Storage {
+        self.storage
     }
 
     /// Whether `entity` is alive and holds the component.
@@ -401,6 +456,15 @@ impl ReflectComponent {
 /// Registering the same type again changes nothing.
 pub fn register_component<T: Reflect>(registry: &mut TypeRegistry) -> Result<(), RegistryError> {
     register_component_with::<T>(registry, ReflectComponent::of::<T>())
+}
+
+/// Registers `T` and its contents, and attaches [`ReflectComponent::of_shell`]:
+/// `T` is a Sparse Shell component (`World::insert`). Registering the same
+/// type again changes nothing.
+pub fn register_shell_component<T: Reflect>(
+    registry: &mut TypeRegistry,
+) -> Result<(), RegistryError> {
+    register_component_with::<T>(registry, ReflectComponent::of_shell::<T>())
 }
 
 /// [`register_component`] with hand-written type data.
@@ -506,7 +570,10 @@ fn lookup<'r>(
 
 impl World {
     /// Every registered component `entity` holds, with its value. `None` if
-    /// the entity is not alive. Sparse Shell components are not listed.
+    /// the entity is not alive. Components of both storages are listed;
+    /// [`EntityReflection::unreflected`] counts Archetype Core ones only (the
+    /// Sparse Shell cannot list the types an entity holds without being told
+    /// which to look for).
     pub fn reflect_entity(
         &self,
         registry: &TypeRegistry,
@@ -517,18 +584,22 @@ impl World {
         }
         let present: Vec<TypeId> = self.static_component_types(entity).collect();
         let mut components = Vec::new();
+        let mut core_reflected = 0;
         for registration in registry.iter() {
-            if !present.contains(&registration.type_id()) {
-                continue;
-            }
             let Some(data) = registration.data::<ReflectComponent>() else {
                 continue;
             };
+            if data.storage() == Storage::Core && !present.contains(&registration.type_id()) {
+                continue;
+            }
             if let Some(value) = data.get(self, entity) {
+                if data.storage() == Storage::Core {
+                    core_reflected += 1;
+                }
                 components.push((registration.name().to_string(), value));
             }
         }
-        let unreflected = present.len().saturating_sub(components.len());
+        let unreflected = present.len().saturating_sub(core_reflected);
         Some(EntityReflection {
             entity,
             components,
@@ -1232,5 +1303,143 @@ mod tests {
         ] {
             assert!(!error.to_string().is_empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Core1(u8);
+    impl_reflect_newtype!("shelltest::Core1" => Core1(u8));
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Shell1(u8);
+    impl_reflect_newtype!("shelltest::Shell1" => Shell1(u8));
+
+    /// Held, never registered.
+    struct Hidden(u8);
+
+    fn registry() -> TypeRegistry {
+        let mut registry = TypeRegistry::new();
+        register_component::<Core1>(&mut registry).unwrap();
+        register_shell_component::<Shell1>(&mut registry).unwrap();
+        registry
+    }
+
+    #[test]
+    fn each_storage_registers_with_its_own_tag() {
+        let registry = registry();
+        let storage = |name: &str| {
+            registry
+                .get(name)
+                .unwrap()
+                .data::<ReflectComponent>()
+                .unwrap()
+                .storage()
+        };
+        assert_eq!(storage("shelltest::Core1"), Storage::Core);
+        assert_eq!(storage("shelltest::Shell1"), Storage::Shell);
+        // Hand-written type data is Core.
+        assert_eq!(
+            ReflectComponent::new(
+                "x",
+                |_, _| false,
+                |_, _| None,
+                |_, _, _| Ok(()),
+                |_, _, _| Ok(()),
+                |_, _| Ok(false)
+            )
+            .storage(),
+            Storage::Core
+        );
+    }
+
+    #[test]
+    fn a_shell_component_is_read_written_and_removed_by_name() {
+        let registry = registry();
+        let mut world = World::new();
+        let e = world.spawn();
+        assert_eq!(
+            world.has_reflected(&registry, e, "shelltest::Shell1"),
+            Ok(false)
+        );
+
+        world
+            .insert_reflected(&registry, e, "shelltest::Shell1", &Value::Int(3))
+            .unwrap();
+        assert_eq!(world.get::<Shell1>(e), Some(&Shell1(3)));
+        assert_eq!(
+            world.reflect_component(&registry, e, "shelltest::Shell1"),
+            Ok(Value::Int(3))
+        );
+
+        world
+            .apply_reflected(&registry, e, "shelltest::Shell1", &Value::Int(4))
+            .unwrap();
+        assert_eq!(world.get::<Shell1>(e), Some(&Shell1(4)));
+
+        // Replacing through insert keeps one value.
+        world
+            .insert_reflected(&registry, e, "shelltest::Shell1", &Value::Int(5))
+            .unwrap();
+        assert_eq!(world.get::<Shell1>(e), Some(&Shell1(5)));
+
+        assert_eq!(
+            world.remove_reflected(&registry, e, "shelltest::Shell1"),
+            Ok(true)
+        );
+        assert_eq!(
+            world.remove_reflected(&registry, e, "shelltest::Shell1"),
+            Ok(false)
+        );
+        assert!(matches!(
+            world.apply_reflected(&registry, e, "shelltest::Shell1", &Value::Int(1)),
+            Err(ComponentReflectError::Missing { .. })
+        ));
+    }
+
+    #[test]
+    fn a_dead_entity_is_refused_for_a_shell_component() {
+        let registry = registry();
+        let mut world = World::new();
+        let e = world.spawn();
+        world.despawn(e);
+        assert_eq!(
+            world.insert_reflected(&registry, e, "shelltest::Shell1", &Value::Int(1)),
+            Err(ComponentReflectError::NotAlive(e))
+        );
+        assert_eq!(
+            world.apply_reflected(&registry, e, "shelltest::Shell1", &Value::Int(1)),
+            Err(ComponentReflectError::NotAlive(e))
+        );
+    }
+
+    #[test]
+    fn reflect_entity_lists_shell_components_and_counts_only_core_as_unreflected() {
+        let registry = registry();
+        let mut world = World::new();
+        let e = world.spawn();
+        world.insert_static(e, Core1(1));
+        world.insert_static(e, Hidden(9));
+        world.insert(e, Shell1(2));
+
+        let reflection = world.reflect_entity(&registry, e).unwrap();
+        assert_eq!(
+            reflection.components,
+            vec![
+                ("shelltest::Core1".to_string(), Value::Int(1)),
+                ("shelltest::Shell1".to_string(), Value::Int(2)),
+            ]
+        );
+        assert_eq!(reflection.unreflected, 1, "Hidden is a Core component");
+
+        // An entity without the Shell component does not list it.
+        let other = world.spawn();
+        world.insert_static(other, Core1(5));
+        let reflection = world.reflect_entity(&registry, other).unwrap();
+        assert_eq!(reflection.components.len(), 1);
+        assert_eq!(reflection.unreflected, 0);
     }
 }

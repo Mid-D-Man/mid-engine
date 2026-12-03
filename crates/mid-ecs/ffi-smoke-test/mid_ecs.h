@@ -344,6 +344,52 @@ int32_t mid_ecs_world_archetype_components(const MidEcsWorld *world, uint32_t ar
 // MID_ECS_NOT_FOUND if no component has this id.
 int32_t mid_ecs_world_static_component_name(const MidEcsWorld *world, uint32_t component_id, char *out_buf, size_t out_buf_capacity);
 
+// --- Run-time query as JSON (only in a library built with the `reflect` feature) ---
+//
+// Ask "which entities have these components, and what are their values" with
+// component NAMES chosen at run time. The names are the ones the types were
+// registered under in the world's type registry, which only Rust can fill
+// (registration is generic); a world with no registry answers NOT_FOUND.
+
+// Runs the query in `spec` (a NUL-terminated UTF-8 JSON object) and writes the
+// result to out_buf as NUL-terminated JSON. Returns the JSON's length in bytes
+// NOT counting the NUL (>= 0). With out_buf == NULL it returns the length alone
+// (allocate length + 1); the query then runs again on the real call, so a world
+// that changed in between can need a bigger buffer.
+//
+// Request: every key optional, an unknown key is an error, `{}` matches every
+// entity.
+//   with, without, any_of   lists of component names: must have all of `with`,
+//                           none of `without`, at least one of `any_of`
+//   added, changed          lists of names: must have each, inserted (added) or
+//                           inserted/changed (changed) after tick `since`.
+//                           Archetype Core components only.
+//   since                   a tick, default 0 (before everything)
+//   select                  names whose VALUES come back; does not filter
+//   has                     names whose presence comes back; does not filter
+//   offset, limit           skip this many matches, return at most this many
+//                           (limit may be null: no limit)
+// Response:
+//   {"total": N, "count": n, "rows": [
+//       {"entity": <uint64>, "components": {"<name>": <value>},
+//        "has": {"<name>": true|false}}]}
+// total is every match, count the rows returned after offset and limit. The
+// entity is the same uint64_t every other function takes. A component in
+// `select` that an entity lacks is left out of that row's `components`.
+//
+// err_buf is optional (NULL or capacity 0 to skip it). If given, it always
+// receives a NUL-terminated text: empty on success, a message for a person on
+// failure, cut to fit. The status is the contract; do not parse the text.
+//
+// Returns the length, or a negative status: MID_ECS_NULL_POINTER (NULL world or
+// spec); MID_ECS_INVALID_ARGUMENT (not UTF-8, not JSON, not a valid request, a
+// Sparse Shell component in added/changed, or a result over 2 GiB: narrow it
+// with limit/offset); MID_ECS_NOT_FOUND (a name that is not registered or not a
+// component, or no registry in the world); MID_ECS_BUFFER_TOO_SMALL
+// (out_buf_capacity is less than length + 1; nothing written to out_buf). The
+// world is never changed.
+int32_t mid_ecs_world_query_json(const MidEcsWorld *world, const char *spec, char *out_buf, size_t out_buf_capacity, char *err_buf, size_t err_buf_capacity);
+
 // --- Resources ---
 //
 // A resource is at most one value of a Rust type, owned by the world and
@@ -813,6 +859,14 @@ int32_t mid_ecs_test_change_fixture_mutate(MidEcsWorld *world);
 // {Health} (entities 1 and 3, two rows) and {Health, FlagA} (entity 2, one
 // row). The tick is advanced once after building. Never returns NULL.
 MidEcsWorld *mid_ecs_test_write_fixture_world_new(void);
+
+// NOT a real part of the public API (and only in a `reflect` build). A world
+// for exercising mid_ecs_world_query_json: a registry holding two components,
+// "FfiHealthStatic" in the Archetype Core and "FfiHealth" in the Sparse Shell
+// (each `{"hp": <uint32>}`), and five entities in this order: e1 {Static 100,
+// Health 10}, e2 {Static 200, Health 20}, e3 {Static 300}, e4 {Health 40},
+// e5 {}. Never returns NULL.
+MidEcsWorld *mid_ecs_test_reflect_fixture_world_new(void);
 
 #ifdef __cplusplus
 }

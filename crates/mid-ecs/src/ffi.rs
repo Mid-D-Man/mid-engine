@@ -3331,6 +3331,188 @@ pub unsafe extern "C" fn mid_ecs_world_resource_changed_since(
     })
 }
 
+// ── Run-time query as JSON (feature `reflect`) ──────────────────────────────
+//
+// `World::query_json` (see `reflect_query.rs`) behind one C function. It lives
+// here, in the C layer, rather than in a crate of its own, and only exists in
+// a build with the `reflect` feature: a C caller names components by the
+// strings their types were registered under in the world's `TypeRegistry`
+// resource, which C cannot fill (registration is generic Rust).
+
+/// Writes `text` into `buf` as a NUL-terminated string, cutting it at a
+/// character boundary if `capacity` is too small. Writes nothing if `buf` is
+/// NULL or `capacity` is 0.
+///
+/// # Safety
+/// If `buf` is non-null it must be valid for `capacity` bytes.
+#[cfg(feature = "reflect")]
+unsafe fn write_message(buf: *mut c_char, capacity: usize, text: &str) {
+    if buf.is_null() || capacity == 0 {
+        return;
+    }
+    let mut n = text.len().min(capacity - 1);
+    while !text.is_char_boundary(n) {
+        n -= 1;
+    }
+    let out = unsafe { slice::from_raw_parts_mut(buf.cast::<u8>(), n + 1) };
+    out[..n].copy_from_slice(&text.as_bytes()[..n]);
+    out[n] = 0;
+}
+
+/// The status a refused name-based query is reported as.
+#[cfg(feature = "reflect")]
+fn query_status(error: &crate::reflect_query::QueryError) -> MidEcsStatus {
+    use crate::reflect_query::QueryError;
+    match error {
+        QueryError::UnknownComponent(_) | QueryError::NotAComponent(_) | QueryError::NoRegistry => {
+            MidEcsStatus::NotFound
+        }
+        QueryError::ShellHasNoTicks(_) | QueryError::Spec(_) => MidEcsStatus::InvalidArgument,
+    }
+}
+
+/// Runs a query given as JSON and writes the entities and values it finds to
+/// `out_buf` as JSON, NUL-terminated. Returns the JSON's length in bytes *not*
+/// counting the NUL (`>= 0`). Pass a NULL `out_buf` to query the length alone
+/// (a buffer needs that plus one byte); the query runs again on the second
+/// call, so a world that changed in between can need a bigger buffer, which
+/// is reported as `BufferTooSmall` like any other.
+///
+/// The request is one JSON object, every key optional and strict (an unknown
+/// key is an error): `with`, `without`, `any_of`, `added`, `changed` (lists of
+/// component names), `since` (a tick), `select` and `has` (lists of names),
+/// `offset` and `limit` (counts; `limit` may be `null`). `{}` matches every
+/// entity. The response is
+/// `{"total": N, "count": n, "rows": [{"entity": <u64>, "components":
+/// {name: value}, "has": {name: bool}}]}`. The meaning of every key and the
+/// shape of every value are in `docs/mid-ecs-reflect.md`, "reflect_query.rs".
+///
+/// Names are the ones the types were registered under in the world's
+/// `TypeRegistry` (`World::set_type_registry`), which only Rust can fill. The
+/// `entity` is the same `uint64_t` every other function takes.
+///
+/// `err_buf` is optional: if it is non-null and `err_buf_capacity` is not 0,
+/// it always receives a NUL-terminated text, empty on success and a message
+/// for a person on failure (cut to fit). Do not parse it; the status is the
+/// contract.
+///
+/// Returns the length, or a negative `MidEcsStatus`: `NullPointer` (null
+/// `world` or `spec`), `InvalidArgument` (`spec` is not UTF-8, not valid JSON,
+/// not a valid request, names a Sparse Shell component in `added` or
+/// `changed`, or the result is over 2 GiB: narrow it with `limit`/`offset`),
+/// `NotFound` (a name that is not registered, registered but not as a
+/// component, or no registry installed in the world), `BufferTooSmall`
+/// (`out_buf_capacity` is less than length + 1; nothing is written to
+/// `out_buf`). The world is not changed in any case.
+///
+/// # Safety
+/// `world` must be a valid, non-null handle from `mid_ecs_world_new`. `spec`
+/// must be a valid NUL-terminated string. If `out_buf` is non-null it must be
+/// valid for `out_buf_capacity` `char` elements, and likewise `err_buf` for
+/// `err_buf_capacity`.
+#[cfg(feature = "reflect")]
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_query_json(
+    world: *const MidEcsWorld,
+    spec: *const c_char,
+    out_buf: *mut c_char,
+    out_buf_capacity: usize,
+    err_buf: *mut c_char,
+    err_buf_capacity: usize,
+) -> i32 {
+    ffi_guard(|| {
+        let fail = |status: MidEcsStatus, text: &str| -> i32 {
+            unsafe { write_message(err_buf, err_buf_capacity, text) };
+            status as i32
+        };
+        // An old message must never be mistaken for this call's.
+        unsafe { write_message(err_buf, err_buf_capacity, "") };
+
+        if world.is_null() || spec.is_null() {
+            return fail(MidEcsStatus::NullPointer, "world and spec must not be NULL");
+        }
+        let world = unsafe { &*world };
+        let Ok(spec) = unsafe { CStr::from_ptr(spec) }.to_str() else {
+            return fail(
+                MidEcsStatus::InvalidArgument,
+                "the query text is not valid UTF-8",
+            );
+        };
+        let json = match world.0.query_json(spec) {
+            Ok(json) => json,
+            Err(error) => return fail(query_status(&error), &error.to_string()),
+        };
+        let bytes = json.as_bytes();
+        if bytes.len() > i32::MAX as usize {
+            return fail(
+                MidEcsStatus::InvalidArgument,
+                "the result is larger than 2 GiB; narrow it with limit and offset",
+            );
+        }
+        if out_buf.is_null() {
+            return bytes.len() as i32;
+        }
+        if bytes.len() + 1 > out_buf_capacity {
+            return fail(
+                MidEcsStatus::BufferTooSmall,
+                &format!(
+                    "the result is {} bytes and needs {} with its NUL, the buffer holds {}",
+                    bytes.len(),
+                    bytes.len() + 1,
+                    out_buf_capacity
+                ),
+            );
+        }
+        let out = unsafe { slice::from_raw_parts_mut(out_buf.cast::<u8>(), bytes.len() + 1) };
+        out[..bytes.len()].copy_from_slice(bytes);
+        out[bytes.len()] = 0;
+        bytes.len() as i32
+    })
+}
+
+#[cfg(feature = "reflect")]
+mid_reflect::impl_reflect_struct!("FfiHealth" => MidEcsTestHealth { hp: u32 });
+#[cfg(feature = "reflect")]
+mid_reflect::impl_reflect_struct!("FfiHealthStatic" => MidEcsTestHealthStatic { hp: u32 });
+
+/// **Test-fixture only, like [`mid_ecs_test_fixture_world_new`].** A world for
+/// exercising [`mid_ecs_world_query_json`] from a pure C program. Its
+/// `TypeRegistry` resource has two components registered, by these names:
+/// `"FfiHealthStatic"` in the Archetype Core and `"FfiHealth"` in the Sparse
+/// Shell (each `{ "hp": <u32> }`), and five entities, in this order:
+///
+/// - e1: `FfiHealthStatic` 100, `FfiHealth` 10
+/// - e2: `FfiHealthStatic` 200, `FfiHealth` 20
+/// - e3: `FfiHealthStatic` 300
+/// - e4: `FfiHealth` 40
+/// - e5: nothing
+///
+/// Never returns NULL.
+#[cfg(feature = "reflect")]
+#[no_mangle]
+pub extern "C" fn mid_ecs_test_reflect_fixture_world_new() -> *mut MidEcsWorld {
+    let mut registry = mid_reflect::TypeRegistry::new();
+    crate::reflect::register_component::<MidEcsTestHealthStatic>(&mut registry)
+        .expect("fixture type registers");
+    crate::reflect::register_shell_component::<MidEcsTestHealth>(&mut registry)
+        .expect("fixture type registers");
+
+    let mut world = World::new();
+    let e1 = world.spawn();
+    let e2 = world.spawn();
+    let e3 = world.spawn();
+    let e4 = world.spawn();
+    let _e5 = world.spawn();
+    world.insert_static(e1, MidEcsTestHealthStatic { hp: 100 });
+    world.insert(e1, MidEcsTestHealth { hp: 10 });
+    world.insert_static(e2, MidEcsTestHealthStatic { hp: 200 });
+    world.insert(e2, MidEcsTestHealth { hp: 20 });
+    world.insert_static(e3, MidEcsTestHealthStatic { hp: 300 });
+    world.insert(e4, MidEcsTestHealth { hp: 40 });
+    world.set_type_registry(registry);
+    Box::into_raw(Box::new(MidEcsWorld(world)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9153,6 +9335,378 @@ mod tests {
                 snapshot.shell_type_count()
             );
             mid_ecs_world_free(world);
+        }
+    }
+
+    // ── mid_ecs_world_query_json (feature `reflect`) ───────────────────
+
+    #[cfg(feature = "reflect")]
+    mod query_json {
+        use super::*;
+        use mid_reflect::Value;
+        use std::ffi::CString;
+
+        const ROOM: usize = 4096;
+
+        struct Reply {
+            status: i32,
+            json: String,
+            message: String,
+        }
+
+        fn text(buf: &[c_char]) -> String {
+            // SAFETY: every buffer here is NUL-terminated by the call or zeroed.
+            unsafe { CStr::from_ptr(buf.as_ptr()) }
+                .to_str()
+                .unwrap()
+                .to_owned()
+        }
+
+        fn ask(world: *const MidEcsWorld, spec: &str) -> Reply {
+            let spec = CString::new(spec).unwrap();
+            let mut out = vec![0 as c_char; ROOM];
+            let mut err = vec![0 as c_char; ROOM];
+            // SAFETY: `world` is a live handle; the buffers are valid for ROOM.
+            let status = unsafe {
+                mid_ecs_world_query_json(
+                    world,
+                    spec.as_ptr(),
+                    out.as_mut_ptr(),
+                    ROOM,
+                    err.as_mut_ptr(),
+                    ROOM,
+                )
+            };
+            Reply {
+                status,
+                json: text(&out),
+                message: text(&err),
+            }
+        }
+
+        fn parsed(reply: &Reply) -> Value {
+            assert!(
+                reply.status >= 0,
+                "status {} ({})",
+                reply.status,
+                reply.message
+            );
+            assert_eq!(reply.status as usize, reply.json.len());
+            Value::from_json(&reply.json).expect("the reply is JSON")
+        }
+
+        fn rows(value: &Value) -> Vec<&Value> {
+            value
+                .get("rows")
+                .unwrap()
+                .as_list()
+                .unwrap()
+                .iter()
+                .collect()
+        }
+
+        fn free(world: *mut MidEcsWorld) {
+            // SAFETY: freed exactly once, by the test that made it.
+            unsafe { mid_ecs_world_free(world) };
+        }
+
+        #[test]
+        fn an_empty_request_returns_every_entity() {
+            let world = mid_ecs_test_reflect_fixture_world_new();
+            let reply = ask(world, "{}");
+            let value = parsed(&reply);
+            assert_eq!(value.get("total"), Some(&Value::Int(5)));
+            assert_eq!(value.get("count"), Some(&Value::Int(5)));
+            assert_eq!(reply.message, "", "a success clears the message");
+            free(world);
+        }
+
+        #[test]
+        fn names_filter_and_values_come_back_for_both_storages() {
+            let world = mid_ecs_test_reflect_fixture_world_new();
+            let reply = ask(
+                world,
+                r#"{"with":["FfiHealthStatic"],"select":["FfiHealthStatic","FfiHealth"],"has":["FfiHealth"]}"#,
+            );
+            let value = parsed(&reply);
+            assert_eq!(value.get("total"), Some(&Value::Int(3)));
+            let hp = |row: &Value, name: &str| {
+                row.get("components")
+                    .and_then(|c| c.get(name))
+                    .and_then(|v| v.get("hp"))
+                    .and_then(Value::as_i64)
+            };
+            let got: Vec<(Option<i64>, Option<i64>, Option<bool>)> = rows(&value)
+                .iter()
+                .map(|r| {
+                    (
+                        hp(r, "FfiHealthStatic"),
+                        hp(r, "FfiHealth"),
+                        r.get("has")
+                            .and_then(|h| h.get("FfiHealth"))
+                            .and_then(Value::as_bool),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                got,
+                vec![
+                    (Some(100), Some(10), Some(true)),
+                    (Some(200), Some(20), Some(true)),
+                    (Some(300), None, Some(false)),
+                ],
+                "entities come back in archetype order, e3 without the Shell value"
+            );
+            free(world);
+        }
+
+        #[test]
+        fn a_shell_name_filters_and_without_works() {
+            let world = mid_ecs_test_reflect_fixture_world_new();
+            let total = |spec: &str| parsed(&ask(world, spec)).get("total").cloned();
+            assert_eq!(total(r#"{"with":["FfiHealth"]}"#), Some(Value::Int(3)));
+            assert_eq!(total(r#"{"without":["FfiHealth"]}"#), Some(Value::Int(2)));
+            assert_eq!(
+                total(r#"{"with":["FfiHealth"],"without":["FfiHealthStatic"]}"#),
+                Some(Value::Int(1))
+            );
+            assert_eq!(
+                total(r#"{"any_of":["FfiHealth","FfiHealthStatic"]}"#),
+                Some(Value::Int(4))
+            );
+            free(world);
+        }
+
+        #[test]
+        fn offset_and_limit_cut_the_rows_and_not_the_total() {
+            let world = mid_ecs_test_reflect_fixture_world_new();
+            let value = parsed(&ask(world, r#"{"offset":1,"limit":2}"#));
+            assert_eq!(value.get("total"), Some(&Value::Int(5)));
+            assert_eq!(value.get("count"), Some(&Value::Int(2)));
+            assert_eq!(rows(&value).len(), 2);
+            free(world);
+        }
+
+        #[test]
+        fn the_buffer_idiom_reports_the_length_then_fills_exactly() {
+            let world = mid_ecs_test_reflect_fixture_world_new();
+            let spec = CString::new(r#"{"with":["FfiHealth"],"select":["FfiHealth"]}"#).unwrap();
+            let call = |out: *mut c_char, cap: usize, err: *mut c_char, errcap: usize| unsafe {
+                // SAFETY: `world` is live; buffers are valid for their capacities (or NULL).
+                mid_ecs_world_query_json(world, spec.as_ptr(), out, cap, err, errcap)
+            };
+            let len = call(std::ptr::null_mut(), 0, std::ptr::null_mut(), 0);
+            assert!(len > 0);
+            let len = len as usize;
+
+            let mut exact = vec![0x55 as c_char; len + 1];
+            assert_eq!(
+                call(exact.as_mut_ptr(), exact.len(), std::ptr::null_mut(), 0),
+                len as i32
+            );
+            assert_eq!(exact[len], 0, "NUL-terminated");
+            assert_eq!(text(&exact).len(), len);
+
+            let mut roomy = vec![0x55 as c_char; len + 9];
+            assert_eq!(
+                call(roomy.as_mut_ptr(), roomy.len(), std::ptr::null_mut(), 0),
+                len as i32
+            );
+            assert!(
+                roomy[len + 1..].iter().all(|&c| c == 0x55),
+                "spare capacity untouched"
+            );
+
+            let mut small = vec![0x55 as c_char; len];
+            let mut err = vec![0x55 as c_char; 128];
+            assert_eq!(
+                call(small.as_mut_ptr(), small.len(), err.as_mut_ptr(), err.len()),
+                MidEcsStatus::BufferTooSmall as i32,
+                "room for the text but not its NUL is too small"
+            );
+            assert!(small.iter().all(|&c| c == 0x55), "nothing written");
+            assert!(
+                text(&err).contains(&format!("{}", len + 1)),
+                "{}",
+                text(&err)
+            );
+            free(world);
+        }
+
+        #[test]
+        fn refused_requests_have_distinct_statuses_and_messages() {
+            let world = mid_ecs_test_reflect_fixture_world_new();
+            let status_of = |spec: &str| {
+                let reply = ask(world, spec);
+                assert!(!reply.message.is_empty(), "{spec}: a failure has a message");
+                reply
+            };
+
+            let r = status_of("not json");
+            assert_eq!(r.status, MidEcsStatus::InvalidArgument as i32);
+            let r = status_of(r#"{"wiht":[]}"#);
+            assert_eq!(r.status, MidEcsStatus::InvalidArgument as i32);
+            assert!(r.message.contains("wiht"), "{}", r.message);
+            let r = status_of(r#"{"added":["FfiHealth"]}"#);
+            assert_eq!(
+                r.status,
+                MidEcsStatus::InvalidArgument as i32,
+                "Shell in added"
+            );
+            assert!(r.message.contains("FfiHealth"), "{}", r.message);
+
+            let r = status_of(r#"{"with":["Nope"]}"#);
+            assert_eq!(r.status, MidEcsStatus::NotFound as i32);
+            assert!(r.message.contains("Nope"), "{}", r.message);
+
+            // A world with no registry.
+            let bare = mid_ecs_world_new();
+            let r = ask(bare, "{}");
+            assert_eq!(r.status, MidEcsStatus::NotFound as i32);
+            assert!(r.message.contains("registry"), "{}", r.message);
+            free(bare);
+            free(world);
+        }
+
+        #[test]
+        fn null_pointers_and_bad_utf8_are_refused() {
+            let world = mid_ecs_test_reflect_fixture_world_new();
+            let spec = CString::new("{}").unwrap();
+            let mut err = vec![0x55 as c_char; 64];
+            // SAFETY: `world` is live; NULLs are the point of the test.
+            unsafe {
+                assert_eq!(
+                    mid_ecs_world_query_json(
+                        std::ptr::null(),
+                        spec.as_ptr(),
+                        std::ptr::null_mut(),
+                        0,
+                        err.as_mut_ptr(),
+                        err.len()
+                    ),
+                    MidEcsStatus::NullPointer as i32
+                );
+                assert!(!text(&err).is_empty());
+                assert_eq!(
+                    mid_ecs_world_query_json(
+                        world,
+                        std::ptr::null(),
+                        std::ptr::null_mut(),
+                        0,
+                        std::ptr::null_mut(),
+                        0
+                    ),
+                    MidEcsStatus::NullPointer as i32
+                );
+            }
+            let bad = CString::new(vec![b'{', 0xFF, b'}']).unwrap();
+            // SAFETY: as above.
+            unsafe {
+                assert_eq!(
+                    mid_ecs_world_query_json(
+                        world,
+                        bad.as_ptr(),
+                        std::ptr::null_mut(),
+                        0,
+                        err.as_mut_ptr(),
+                        err.len()
+                    ),
+                    MidEcsStatus::InvalidArgument as i32
+                );
+            }
+            assert!(text(&err).contains("UTF-8"), "{}", text(&err));
+            free(world);
+        }
+
+        #[test]
+        fn the_message_buffer_is_cleared_cut_to_fit_and_optional() {
+            let world = mid_ecs_test_reflect_fixture_world_new();
+            let spec = CString::new(r#"{"with":["Nopé"]}"#).unwrap();
+            let call = |err: *mut c_char, cap: usize| unsafe {
+                // SAFETY: `world` is live; `err` is valid for `cap`, or NULL.
+                mid_ecs_world_query_json(world, spec.as_ptr(), std::ptr::null_mut(), 0, err, cap)
+            };
+
+            let mut full = vec![0x55 as c_char; 256];
+            assert_eq!(
+                call(full.as_mut_ptr(), full.len()),
+                MidEcsStatus::NotFound as i32
+            );
+            assert!(text(&full).contains("Nopé"));
+
+            // Cut to fit: every size gives valid UTF-8 and a NUL.
+            for cap in 1..text(&full).len() + 1 {
+                let mut small = vec![0x55 as c_char; cap + 4];
+                call(small.as_mut_ptr(), cap);
+                let cut = text(&small); // from_utf8 inside `text` checks the cut
+                assert!(cut.len() < cap, "cap {cap}: {cut:?}");
+                assert!(text(&full).starts_with(&cut));
+                assert!(
+                    small[cap..].iter().all(|&c| c == 0x55),
+                    "cap {cap}: nothing past the capacity"
+                );
+            }
+
+            // Capacity 0 and NULL: untouched, and still the right status.
+            let mut untouched = vec![0x55 as c_char; 4];
+            assert_eq!(
+                call(untouched.as_mut_ptr(), 0),
+                MidEcsStatus::NotFound as i32
+            );
+            assert!(untouched.iter().all(|&c| c == 0x55));
+            assert_eq!(
+                call(std::ptr::null_mut(), 16),
+                MidEcsStatus::NotFound as i32
+            );
+
+            // A success writes an empty message over an old one.
+            let ok = CString::new("{}").unwrap();
+            let mut old = vec![0x55 as c_char; 16];
+            // SAFETY: as above.
+            let n = unsafe {
+                mid_ecs_world_query_json(
+                    world,
+                    ok.as_ptr(),
+                    std::ptr::null_mut(),
+                    0,
+                    old.as_mut_ptr(),
+                    old.len(),
+                )
+            };
+            assert!(n > 0);
+            assert_eq!(text(&old), "");
+            free(world);
+        }
+
+        #[test]
+        fn the_c_reply_is_the_rust_reply_and_the_world_is_untouched() {
+            let world = mid_ecs_test_reflect_fixture_world_new();
+            let spec = r#"{"with":["FfiHealthStatic"],"select":["FfiHealth"],"limit":2}"#;
+            // SAFETY: `world` is a live handle from the fixture.
+            let (tick, entities, stats) = {
+                let w = unsafe { &*world };
+                (w.0.change_tick(), w.0.entity_count(), w.0.stats())
+            };
+            let reply = ask(world, spec);
+            // SAFETY: as above.
+            let w = unsafe { &*world };
+            assert_eq!(reply.json, w.0.query_json(spec).unwrap());
+            assert_eq!(w.0.change_tick(), tick);
+            assert_eq!(w.0.entity_count(), entities);
+            assert_eq!(w.0.stats(), stats);
+            free(world);
+        }
+
+        #[test]
+        fn an_entity_id_in_the_reply_is_the_id_every_other_function_takes() {
+            let world = mid_ecs_test_reflect_fixture_world_new();
+            let value = parsed(&ask(world, r#"{"with":["FfiHealth"]}"#));
+            for row in rows(&value) {
+                let id = row.get("entity").and_then(Value::as_u64).unwrap();
+                // SAFETY: `world` is live.
+                assert!(unsafe { mid_ecs_world_is_alive(world, id) });
+            }
+            free(world);
         }
     }
 }

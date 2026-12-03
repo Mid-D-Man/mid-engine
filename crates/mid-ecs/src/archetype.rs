@@ -688,6 +688,22 @@ impl Archetypes {
         self.component_ids.get(&TypeId::of::<T>()).copied()
     }
 
+    /// [`Self::existing_component_id`] for a `TypeId` held at run time (the
+    /// run-time query resolves a registered name to one). `None` if the type
+    /// was never inserted as an Archetype Core component.
+    pub(crate) fn existing_id_of_type(&self, type_id: TypeId) -> Option<ComponentId> {
+        self.component_ids.get(&type_id).copied()
+    }
+
+    /// The entities in `id`'s table, row by row: element `i` is the entity of
+    /// row `i`, the same row numbering the `*_rows` functions use. `None` if
+    /// no such archetype. The empty archetype's entities are listed too.
+    pub(crate) fn entities_in(&self, id: ArchetypeId) -> Option<&[Entity]> {
+        self.archetypes
+            .get(id)
+            .map(|archetype| archetype.table.entities.as_slice())
+    }
+
     /// Iterates every `(Entity, &T)` currently alive with an
     /// archetype-tracked `T` attached — the Archetype Core's own
     /// counterpart to `query.rs`'s `World::query::<T>()` (Sparse
@@ -944,6 +960,29 @@ impl Archetypes {
         component_id: ComponentId,
     ) -> Option<&[ComponentTicks]> {
         self.ffi_accessors.get(&component_id)?;
+        let archetype = self.archetypes.get(archetype_id)?;
+        if !archetype.component_ids.contains(&component_id) {
+            return None;
+        }
+        Some(match archetype.table.ticks.get(component_id) {
+            Some(ticks) => ticks.as_slice(),
+            None => &[],
+        })
+    }
+
+    /// [`Self::ticks_span`] without the FFI registration gate: the change
+    /// ticks of `component_id` in `archetype_id`'s table, row by row, `None`
+    /// if the archetype is missing or its signature lacks the component.
+    ///
+    /// The gate exists because a registered type is what lets a C caller read
+    /// a type's *data*. The run-time query (`dyn_query.rs`) hands out entity
+    /// ids only, never bytes, and has to answer for types nobody registered
+    /// for FFI (a reflected type, say), so it reads the ticks through this.
+    pub(crate) fn ticks_in(
+        &self,
+        archetype_id: ArchetypeId,
+        component_id: ComponentId,
+    ) -> Option<&[ComponentTicks]> {
         let archetype = self.archetypes.get(archetype_id)?;
         if !archetype.component_ids.contains(&component_id) {
             return None;
