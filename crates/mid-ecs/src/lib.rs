@@ -17,6 +17,7 @@ pub mod batching;
 pub mod commands;
 pub mod component;
 pub mod data_filter;
+pub mod dyn_query;
 mod entity_alloc;
 pub mod ffi;
 pub mod filter;
@@ -30,6 +31,8 @@ pub mod query;
 pub mod query_data;
 #[cfg(feature = "reflect")]
 pub mod reflect;
+#[cfg(feature = "reflect")]
+pub mod reflect_query;
 pub mod relationship;
 mod removal;
 pub mod resource;
@@ -59,6 +62,7 @@ pub use batching::BatchingStrategy;
 pub use commands::{ChildSpawner, CommandQueue, Commands, EntityCommands};
 pub use component::{ComponentId, SparseShell};
 pub use data_filter::DataFilter;
+pub use dyn_query::{DynQuery, DynQueryError, DynResult, DynRow, DynTerm, Storage};
 pub use entity_alloc::{RemoteAllocator, ReservedEntity};
 pub use filter::{Or, QueryFilter, With, Without};
 pub use hierarchy::{Ancestors, ChildOf, Children, Descendants, HierarchyError};
@@ -70,6 +74,8 @@ pub use query_data::{
 };
 #[cfg(feature = "reflect")]
 pub use reflect::{ComponentReflectError, EntityReflection, ReflectComponent};
+#[cfg(feature = "reflect")]
+pub use reflect_query::{QueryError, QueryResponse, QueryRow, ReflectQuery};
 pub use relationship::{Internal, Relationship, RelationshipError, RelationshipTarget};
 pub use resource::{ResourceFfiError, ResourceId};
 pub use state::{NextState, State, States};

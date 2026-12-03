@@ -49,6 +49,21 @@ static int u32_of(const MidEcsWorld *world, uint32_t component, uint64_t entity,
     return 0;
 }
 
+#ifdef MID_ECS_REFLECT
+// The n-th (from 0) `"entity":<digits>` in a query reply, as a number.
+static uint64_t nth_entity(const char *json, int n) {
+    const char *p = json;
+    for (int i = 0; i <= n; i++) {
+        p = strstr(p, "\"entity\":");
+        if (p == NULL) {
+            return 0;
+        }
+        p += strlen("\"entity\":");
+    }
+    return strtoull(p, NULL, 10);
+}
+#endif
+
 int main(void) {
     printf("=== mid-ecs FFI: real C program, real gcc, real link against libmid_ecs.so ===\n\n");
 
@@ -1625,6 +1640,70 @@ int main(void) {
               "hierarchy functions reject a NULL world and a dead entity");
         mid_ecs_world_free(hw);
     }
+
+#ifdef MID_ECS_REFLECT
+    // --- Run-time query as JSON (a build with the `reflect` feature) ---
+    {
+        MidEcsWorld *qw = mid_ecs_test_reflect_fixture_world_new();
+        char out[2048];
+        char err[256];
+
+        int32_t all_len = mid_ecs_world_query_json(qw, "{}", NULL, 0, NULL, 0);
+        CHECK(all_len > 0 && (size_t)all_len < sizeof out, "query_json: a NULL buffer reports the length");
+        int32_t n = mid_ecs_world_query_json(qw, "{}", out, sizeof out, err, sizeof err);
+        CHECK(n == all_len && strlen(out) == (size_t)n && err[0] == '\0',
+              "query_json: the reply is NUL-terminated at that length and the message is empty");
+        CHECK(strstr(out, "\"total\":5,\"count\":5") != NULL, "query_json: {} matches all five entities");
+
+        n = mid_ecs_world_query_json(
+            qw,
+            "{\"with\":[\"FfiHealthStatic\"],\"select\":[\"FfiHealthStatic\",\"FfiHealth\"],\"has\":[\"FfiHealth\"]}",
+            out, sizeof out, err, sizeof err);
+        CHECK(n > 0 && strstr(out, "\"total\":3,\"count\":3") != NULL,
+              "query_json: with an Archetype Core name matches its three holders");
+        CHECK(strstr(out, "\"components\":{\"FfiHealthStatic\":{\"hp\":100},\"FfiHealth\":{\"hp\":10}},\"has\":{\"FfiHealth\":true}") != NULL
+                  && strstr(out, "\"components\":{\"FfiHealthStatic\":{\"hp\":200},\"FfiHealth\":{\"hp\":20}}") != NULL,
+              "query_json: select returns the values of both storages, in the order asked");
+        CHECK(strstr(out, "\"components\":{\"FfiHealthStatic\":{\"hp\":300}},\"has\":{\"FfiHealth\":false}") != NULL,
+              "query_json: a selected component the entity lacks is left out");
+        uint64_t first = nth_entity(out, 0);
+        CHECK(first != 0 && mid_ecs_world_is_alive(qw, first),
+              "query_json: an entity in the reply is a live entity id for the other functions");
+
+        n = mid_ecs_world_query_json(qw, "{\"with\":[\"FfiHealth\"],\"without\":[\"FfiHealthStatic\"]}", out, sizeof out, NULL, 0);
+        CHECK(n > 0 && strstr(out, "\"total\":1,") != NULL,
+              "query_json: a Sparse Shell name filters, and without excludes");
+        n = mid_ecs_world_query_json(qw, "{\"offset\":1,\"limit\":2}", out, sizeof out, NULL, 0);
+        CHECK(n > 0 && strstr(out, "\"total\":5,\"count\":2") != NULL,
+              "query_json: offset and limit cut the rows and not the total");
+
+        // A buffer one byte short is refused whole, and says why.
+        char sentinel[sizeof out];
+        memset(sentinel, 0x55, sizeof sentinel);
+        CHECK(mid_ecs_world_query_json(qw, "{}", sentinel, (size_t)all_len, err, sizeof err) == MID_ECS_BUFFER_TOO_SMALL
+                  && sentinel[0] == 0x55 && sentinel[all_len - 1] == 0x55 && err[0] != '\0',
+              "query_json: room for the text but not its NUL is BUFFER_TOO_SMALL, nothing written, a message given");
+
+        CHECK(mid_ecs_world_query_json(qw, "{\"with\":[\"Nope\"]}", NULL, 0, err, sizeof err) == MID_ECS_NOT_FOUND
+                  && strstr(err, "Nope") != NULL,
+              "query_json: an unregistered name is NOT_FOUND and the message names it");
+        CHECK(mid_ecs_world_query_json(qw, "{\"wiht\":[]}", NULL, 0, err, sizeof err) == MID_ECS_INVALID_ARGUMENT
+                  && strstr(err, "wiht") != NULL,
+              "query_json: an unknown key is INVALID_ARGUMENT");
+        CHECK(mid_ecs_world_query_json(qw, "not json", NULL, 0, NULL, 0) == MID_ECS_INVALID_ARGUMENT
+                  && mid_ecs_world_query_json(qw, "{\"added\":[\"FfiHealth\"]}", NULL, 0, NULL, 0) == MID_ECS_INVALID_ARGUMENT,
+              "query_json: bad JSON and a Sparse Shell name in added are INVALID_ARGUMENT");
+        CHECK(mid_ecs_world_query_json(NULL, "{}", NULL, 0, NULL, 0) == MID_ECS_NULL_POINTER
+                  && mid_ecs_world_query_json(qw, NULL, NULL, 0, NULL, 0) == MID_ECS_NULL_POINTER,
+              "query_json: a NULL world or spec is NULL_POINTER");
+
+        MidEcsWorld *bare = mid_ecs_world_new();
+        CHECK(mid_ecs_world_query_json(bare, "{}", NULL, 0, err, sizeof err) == MID_ECS_NOT_FOUND && err[0] != '\0',
+              "query_json: a world with no type registry is NOT_FOUND");
+        mid_ecs_world_free(bare);
+        mid_ecs_world_free(qw);
+    }
+#endif
 
     printf("\n=== %d check(s) failed ===\n", failures);
     return failures == 0 ? 0 : 1;

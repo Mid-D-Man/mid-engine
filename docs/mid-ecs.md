@@ -494,6 +494,16 @@ count. Built for the editor's world panel and a remote `stats` call (gap 2 of
 the schedule's, not the world's (`docs/mid-ecs-schedule.md`, "timing.rs"). Full documentation:
 "`stats.rs`: world statistics (gap 2)", at the end of this file.
 
+### `dyn_query.rs`
+
+**What it does:** `World::dyn_query(&DynQuery)`, a query whose terms are chosen at run time, over
+component ids: `with`, `without`, `any_of`, `added`, `changed` and presence reports (`has`), across
+both storages, with `offset` and `limit`. It returns the matching entities (and the presences asked
+for), never values. Built for the editor's query panel, the remote `world.query` and scripting (gap
+1 of `docs/research-ecs-comparison.md`). The name-and-value layer on top of it, the JSON form and
+the one C function are in `docs/mid-ecs-reflect.md`, "`reflect_query.rs`". Full documentation:
+"`dyn_query.rs`: run-time queries (gap 1)", at the end of this file.
+
 ### `reflect.rs`
 
 **What it does:** the reflection bridge (feature `reflect`): reading, replacing, adding and removing
@@ -5858,3 +5868,145 @@ wasm32 note is in the schedule doc.
 counts. Per-table byte sizes and capacities (not in the snapshot; add them if the
 editor wants a memory view). The id-to-registered-name C
 function above.
+
+
+### `dyn_query.rs`: run-time queries (gap 1)
+
+Gap 1 of `docs/research-ecs-comparison.md`, built 2026-12-03 with the maintainer's
+choices (asked, not assumed): **two layers** (this one over component ids, with no
+reflection dependency; a `reflect` layer that resolves names and reads values), terms
+beyond `With`/`Without`/`Any-of` (**`Has`**, **Sparse Shell types**, **`Added`/`Changed`**),
+a result of **the entity plus the components named in a `select` list**, a C API that returns
+**entity ids plus values as JSON**, living in **the C layer with the registry held in the
+World**, in a **Mid-specific flat JSON shape**. This section is the id layer. The name layer,
+the JSON and the C function are in `docs/mid-ecs-reflect.md`, "`reflect_query.rs`".
+
+**What it answers.** A `DynQuery` is plain data; every list is optional and an empty query
+matches every entity. An entity matches if it:
+
+- has every `with` component and none of the `without` components;
+- has at least one `any_of` component, when that list is not empty;
+- for each `added` component, has it and it was inserted after `since`; for each `changed`,
+  has it and it was inserted or changed after `since`.
+
+`has` filters nothing; it reports, for each match, whether the entity holds each listed
+component (`DynRow::has`, same order). `offset` skips that many matches and `limit` returns at
+most that many (`None` is all). `DynResult { total, rows }`: `total` is every match, before
+offset and limit (a pager needs it), and the rows are the cut list.
+
+**Terms.** A `DynTerm` is `Core(ComponentId)`, `Shell(ComponentId)` or `Unseen`. Core and Shell
+number their ids separately, so the storage is part of the term. `World::dyn_term_of::<T>(storage)`
+and `World::dyn_term(type_id, storage)` build one; `World::dyn_term_for_type(type_id)` finds
+whichever storage the world holds the type in, which is well defined because **a world keeps a
+type in one storage for its whole life** (using both panics at the second use; I had assumed
+the opposite while designing this, and the first test caught it). Looking a term up never gives
+the type an id (a test compares `stats()` before and after).
+
+**`Unseen`: a type this world never gave an id.** It is a valid term with a fixed meaning in
+each list, not an error, because "nothing has a Frobnicator" is a true answer about a world
+no Frobnicator was inserted into. `with`, `added`, `changed`: nothing can match, so the result
+is empty. `without`: ignored (everything lacks it). `any_of`: that member can never be the
+match, and a list of only `Unseen` members matches nothing. `has`: `false`.
+
+**Decisions.**
+- **Archetype Core terms narrow tables; Shell terms are checked per entity.** `with`/`without`
+  over Core ids go to the existing `archetypes_matching_static`, so a Core-only query touches
+  no row except the ones it returns. Any Shell term in `with`/`without`/`any_of` makes every
+  entity of the tables that pass a candidate, checked one by one with a new
+  `SparseShell::contains_id`, because the erased Shell column can list no holders without its
+  type. A Shell-only query therefore visits every entity in the world. The cost is measured
+  below. A holders list on the erased column would remove it; not built.
+- **`any_of` is evaluated by hand, not by `archetypes_matching_static`,** because its members
+  can mix storages. A Core member present in a table's signature settles the whole table; only a
+  table with no Core hit falls back to per-entity Shell checks.
+- **`Added`/`Changed` are Core only.** The Shell has no change ticks (`component.rs`), so
+  `added`/`changed` with a Shell term is `DynQueryError::ShellHasNoTicks(id)`. It is refused
+  before any "nothing can match" shortcut, so the answer does not depend on what the world
+  holds (a test pins it against an `Unseen` `with`). Giving the Shell ticks is a bigger
+  change than this gap.
+- **`since` is strict, and the default is before everything.** A value counts only if stamped
+  *after* `since`; one stamped at exactly `since` does not. A world's tick starts at 1, so the
+  default `Tick::ZERO` means "since the world began". Measured against `World::change_tick()`
+  when the query runs. `added`/`changed` imply `with`; the implied `with` only narrows which
+  tables are visited and changes no result (a mutant that drops it survives, as expected).
+- **The ticks are read without the FFI registration gate.** The existing
+  `static_component_added_rows` / `static_component_changed_rows` answer `None` for a type that
+  was never registered for FFI (`Archetypes::ticks_span` is gated on `ffi_accessors`, because
+  what the gate protects is a C caller reading a type's *data*). Reusing them would have made
+  `added`/`changed` silently match nothing for every reflected type. The run-time query hands
+  out entity ids and never bytes, so it reads the ticks through a new, ungated
+  `Archetypes::ticks_in`, and its tests use types that are not FFI-registered. The test of the
+  logic itself is the same as the existing functions' (`is_added`/`is_changed`).
+- **Order is archetype by archetype (archetype id order), then row order.** Stable while the
+  world does not change structurally; an insert or remove moves an entity to another table. It
+  is not insertion order and not entity-id order, and the docs on `DynResult::rows` say so.
+- **Offset and limit build only the rows they return.** Each table contributes its matches as
+  the global range `base..base + n`; only the part inside `offset..offset + limit` is
+  materialised. A Core-only query with a `limit` counts a table's matches from its length without
+  visiting its rows (measured: 750 matches, `limit` 10, about 2.5 thousand instructions).
+  `offset + limit` saturates, so `usize::MAX` is safe.
+- **`&self`, nothing stamped, nothing moved.** A query does not touch a tick or a table.
+- **Five crate-private reads were added,** none a change to anything hot:
+  `Archetypes::entities_in` (a table's entities by row), `Archetypes::ticks_in` (above),
+  `Archetypes::existing_id_of_type` and `SparseShell::existing_id_of_type` (TypeId-keyed siblings
+  of the generic `existing_component_id`, which is untouched), and `SparseShell::contains_id`.
+
+**Cost** (callgrind Ir per query, `bench` profile, sandbox, rustc 1.97). A world of 1,000
+entities: 750 hold `A` (Core), 500 of those also `B`, 250 of those also `C`, and every even one
+holds `M` (Shell). Per query:
+
+| Query | Matches | Ir | Per entity |
+|---|---|---|---|
+| typed `query_static::<A>()` collected to `Vec<Entity>` | 750 | 19,045 | 25 |
+| `with A` | 750 | 31,776 | 42 per row |
+| `with A, without C` | 500 | 22,956 | 46 per row |
+| `with A, B` | 500 | 22,382 | 45 per row |
+| `with M` (Shell only) | 500 | 90,134 | 90 per entity visited (1,000) |
+| `with A, M` | 375 | 76,809 | 102 per candidate (750) |
+| `with A`, `has B, C` | 750 | 210,256 | 280 per row |
+| `with A`, `limit 10` | 10 of 750 | 2,515 | |
+
+So the id query costs about 1.7 times a typed collection of the same entities (it builds a
+`DynRow` per match); a Shell term about doubles the per-entity cost; and `has` is dearer than the
+rest because each row owns a `Vec<bool>`, one allocation per row, which is about 240 Ir of the 280.
+A flat `has` array in the result would remove that; left alone because a tool that asks for
+`has` over a large unlimited result is not the common case and the nicer type is worth it until it
+is. Cost on existing paths, the same harness against `origin/main` (`d8f668c`): a typed
+`query_static` 19,045 / 19,045, `query2_static` 7,657 / 7,657, and 50 spawns with a Core and a
+Shell insert each 78,403 / 78,403. The change adds functions only, so they are identical.
+
+**Tests.** `dyn_query.rs` 23: an empty query, `with`/`without`/`any_of` over Core, Shell
+terms inside a table shared by two entities that differ only in the Shell, Shell `any_of`,
+`any_of` mixing storages (one entity through a Core member, one through a Shell member), Core and
+Shell combined, `has`, every meaning of `Unseen`, a type unseen in the other storage, the
+type-only lookup, a lookup that does not register, Shell refused in `added`/`changed` (and
+before an `Unseen` shortcut), the error's text, `added`/`changed` against the world ticks for
+types that are not FFI-registered, `added` implying `with`, several tick terms intersected on one
+entity, ticks combined with Shell terms, result order, `offset`/`limit` over every combination
+(including a saturating overflow), despawned and migrated entities, and a randomized comparison:
+four seeds of 150 entities with churn, 300 random queries each, every answer compared with
+asking each entity directly (`has_static`/`has`) and every `offset`/`limit` slice compared with
+the same slice of the full answer.
+
+**Verified how.** Lib tests 1,322 to 1,345 (default features) and 1,362 to 1,424 with all
+features; 44 doctests (43 before); the crates that depend on `mid-ecs` compile, benches
+included. Fifty-five hand-made mutants over the id layer, the name layer, the Shell reflection
+and the C function (inverted or dropped terms, an offset applied per table, a limit that ignores
+the offset, a total that is the last table's count, `has` inverted, `added` and `changed`
+swapped, the Shell lookup reading the Core map, a missing NUL, a message cut mid-character, a
+missing NULL check): 50 killed, 5 equivalent. The five are shortcuts that change no result: the
+early return for an `any_of` of only `Unseen` members, the implied `with` of `added`/`changed`,
+the table skip for an `any_of` no member of which can hold, the early exit on empty rows and the
+skip of empty tables. One mutant (tick rule ignoring what the world holds) was predicted to
+survive and got a test first.
+
+**Not verified.** CI has not run. The wasm32 target is not installed in the sandbox, so this is
+not compiled for wasm32 here; it uses `std::any::TypeId`, `std::fmt` and plain data, nothing
+platform-specific. The 32-bit job (i686) has not run either; the code converts counts with
+`usize::try_from` where a JSON number meets a `usize`.
+
+**Not done.** `Added`/`Changed` on Sparse Shell components (needs Shell ticks). A holders list on
+the erased Shell column so a Shell-only query need not visit every entity. A prepared query that
+is built once and run many times (the terms are cheap to resolve, so none was added). Value
+filters (`hp < 10`), sorting, and aggregation. A cursor for paging (`offset` costs a pass over the
+tables that come before it). The remote `world.query` method (gap 3).
