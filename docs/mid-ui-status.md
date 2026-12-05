@@ -1,6 +1,6 @@
 # mid-ui: where it stands, and the road to an editor on its own UI
 
-Status: **kept current**. First written 2026-11-25, at the end of the research phase; last updated 2026-12-02 (the second phone run of the CPU backend). The plan is in
+Status: **kept current**. First written 2026-11-25, at the end of the research phase; last updated 2026-12-03 (A4 text, first slice). The plan is in
 `docs/mid-ui-roadmap.md`; this document says what exists, what does not, and what to do next. Evidence tags
 as in the roadmap: **[src]**, **[doc]**, **[gap]**, **[run]**, *reasoned*.
 
@@ -39,7 +39,7 @@ phone, has not been collected.
 | Intrinsic, minimum and maximum sizes, wrap, lazy rows in the solver | built 2026-11-26 in `mid-ui`: `Fit`, limits, shrinking, aspect, text-driven sizes through a `Measure`, `LazyRows` as a pure function; 111 tests, 21 mutants caught [run]; not run on CI or the phone | A1 |
 | A coverage rasterizer and blending | first slice built 2026-11-27 as the crate `mid-raster` (`docs/mid-raster.md`): path rasterizer with both fill rules, closed-form rectangles, rounded rectangles and lines as paths, a clip stack, sRGB and linear blending; 69 tests, 24 of 25 mutants caught (1 equivalent), `tiny-skia` oracle, same golden hashes on x86_64 and wasm32 [run]; not run on CI, ARM or the phone, speed not measured | A2 |
 | A CPU backend with a C API and a wasm export | first slice built 2026-11-28 as `mid-paint-cpu` and `mid-paint-cpu-ffi` (`docs/mid-paint-cpu.md`): draws the editor's paint list with `mid-raster`, a one-call C ABI with a header, the same ABI as a wasm export driven from node; 106 tests across it and `mid-raster`, 18 mutants caught [run]; draws no text yet (A4); 5.7 ms for the default editor scene and 10 ms for 5,000 cubes on one sandbox core, phone not run | A3 |
-| Text: font reader, outlines, glyph masks, cache, measure | not started | A4 |
+| Text: font reader, outlines, glyph masks, cache, measure | first slice built 2026-12-03 as `mid-text` (`docs/mid-text.md`): TrueType reader (cmap 4 and 12, hmtx, glyf with composites, kern), outlines, T1 shaping with kerning, line breaking and the four-method measure, no dependencies; matches Skrifa exactly on cmap, advances and outlines and is within 16 of 255 of fontdue and zeno on coverage; 37 tests, 18 mutants caught [run]; no masks drawn or cached, no glyph-run kind or lowering pass yet, nothing on the phone | A4 |
 | Events, focus, scroll physics, touch inertia | tap, drag and pinch exist in the editor; the rest not started | A5 |
 | Widget kit (eight pieces) | not started | A6 |
 | `.mxui` v1: prefabs with inheritance, expressions, bindings | the loader exists without them | A7 |
@@ -71,7 +71,7 @@ collecting the phone baseline (P3).
 | Area | Built | Partly | Not started |
 |---|---|---|---|
 | Layout core | anchors, flow, fill weights, hit test, the size model (`Fit`, limits, shrinking, aspect, measure) | lazy rows (a function, not yet attached to a scroller) | percent sizes, layout priority, grids, baselines |
-| Draw and paint | a draw list; a paint list; a host; an own rasterizer (`mid-raster`) with a sparse accumulator since 2026-11-30; an own backend that reads the paint list (`mid-paint-cpu`) | the backend is not wired into a host and draws no text | glyph runs (A4), SIMD blending, a GPU backend (A11) |
+| Draw and paint | a draw list; a paint list; a host; an own rasterizer (`mid-raster`) with a sparse accumulator since 2026-11-30; an own backend that reads the paint list (`mid-paint-cpu`) | the backend is not wired into a host and draws no text | glyph runs and the lowering pass (the rest of A4), SIMD blending, a GPU backend (A11) |
 | Text | a measure callback, a bundled font | | everything in tiers T1 to T4 |
 | Input | tap, drag, pinch | | focus, scroll, keyboard |
 | Widgets | | editor rows and buttons drawn by the editor core | a kit |
@@ -96,21 +96,16 @@ the roadmap, section "Decisions needed from the maintainer".
 
 ## 7. Next five actions
 
-1. **P3: run the Editor Android APK workflow** with the world-backed editor on the phone and send the Console
-   numbers. It tests the 32-bit ARM link with `mid-ecs` and `rayon` for the first time and gives the baseline
-   that A3 and A9 are compared with.
-2. **A3, the rest: make the CPU backend fast enough for the phone, or decide that it need not be.** The backend is
-   wired into the Android host (bundled into `mid-editor-ffi`'s static library behind a feature; three fingers down
-   switch between it and raylib's drawing; the console prints the cost of each) and the desktop self-test runs both
-   paths with the real host. P3 ran on 2026-12-01 and the backend is slow on the phone: 49 ms for the plain editor
-   screen (12 cubes) and 401 ms at 5,000 cubes, against 17 and 112 to 120 ms for raylib's drawing, 3 to 3.5 times
-   slower (`docs/mid-paint-cpu.md`, section "On the phone"). The sparse accumulator and three more exact speed-ups are
-   in (1.08 to 1.17 times on the sandbox, identical bytes). A structural change is needed to reach 60 fps, and which
-   one is the owner's call (`docs/mid-ui-roadmap.md`, the updates of 2026-12-01 and 2026-12-02). The second phone run
-   (2026-12-02) closed two open items: the 32-bit ARM build draws the backend's self-test scene to the pinned hash, and
-   the CPU path's picture is right. It also gave the phone's own split of a frame (lines are 86 percent) and showed
-   that this phone costs about 9 times the sandbox's time on every part, so the sandbox predicts it. In the editor's
-   zoomed-in views the backend is 5 to 7 times slower than raylib's drawing (`docs/mid-paint-cpu.md`, "On the phone").
+1. **A4, the rest of text.** The first slice is built as `mid-text` (`docs/mid-text.md`). What is left, in order: glyph
+   masks drawn through `mid-raster` with a cache; the glyph-run paint kind (kind 5) with its pool, and the lowering pass
+   from text items; the backend and the C interface reading them, so the CPU path draws its own text and the host stops
+   drawing it over the texture; the editor and `mid-ui` using this measure in place of the host's callback; the Latin
+   glyph probe on the phone.
+2. **A3, the speed of the CPU backend: parked by the owner on 2026-12-03.** The backend is wired into the Android host
+   and runs on the phone (the 32-bit ARM build draws its self-test scene to the pinned hash, and its picture is right).
+   It is 3 to 7 times slower than raylib's drawing there, about 9 times slower than the sandbox on every part, and the
+   options (threads, a thin-line rasterizer, fewer shapes, or keeping raylib as the phone's fast path) are in
+   `docs/mid-ui-roadmap.md` and `docs/mid-paint-cpu.md`, section "On the phone". It comes back after the interface works.
 3. **B2: the node-model benchmark** crate. A1 now gives it the pure solver (`solve.rs`, a flat breadth-first
    list in, rectangles out) to run in the three node shapes.
 4. **B3 and B4:** the `.mxui` v1 vocabulary now that the size model exists (B3), then input (B4) before A5.

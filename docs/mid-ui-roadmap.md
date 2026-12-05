@@ -200,6 +200,14 @@ Oracles in tests: Skrifa for outlines and advances, fontdue and zeno for coverag
 the bundled DejaVu renders printable ASCII within tolerance of the oracles, the measure and the drawing agree to
 the pixel, and the Latin glyph probe of `docs/research-ui-text.md` has run on x86_64 CI and the phone.
 
+*Status 2026-12-03:* the first slice is built as the crate `mid-text` (`docs/mid-text.md`; the name is provisional, D7
+leaves names open): the font reader, outlines, T1 shaping with kerning, line breaking and the four-method measure, with
+no dependencies. It matches Skrifa exactly on the character map for every code point, on all 6,253 advances and on all
+6,190 outlines of the bundled DejaVu, matches fontdue on kerning, and is within 13 and 16 of 255 of fontdue and zeno on
+glyph coverage at any pixel (ASCII, 10 to 48 px); 37 tests, 18 mutants caught [run]. Not yet built: glyph masks drawn
+and cached by the backend, the glyph-run paint kind and the lowering pass, the editor using this measure, and the probe
+on the phone. Sandbox probe numbers are in `docs/mid-text.md`.
+
 ### A5. Events, focus, scrolling, touch (roadmap U2)
 
 Needs B4 and A1. Hit order, focus, capture, scroll physics with touch inertia, the keypad as an in-UI widget.

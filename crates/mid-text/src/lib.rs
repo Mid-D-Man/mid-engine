@@ -1,0 +1,29 @@
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/mid-text.md, section "lib.rs"
+// ============================================================================
+//! Own text stack for Mid Engine, tier T1: Latin text from a TrueType font to glyphs, advances and outlines, and the measure the layout asks.
+//!
+//! - [`Font`] reads a TrueType file: character map, advances, kerning, vertical metrics and glyph outlines.
+//! - [`shape_line`] turns a string into positioned-by-advance glyphs; [`layout`] breaks them into lines.
+//! - [`TextMeasure`], implemented by [`Fonts`], answers the four questions of the layout contract over the same advances the renderer uses.
+//!
+//! The crate has no dependencies. The tests compare it with Skrifa and fontdue, which are test-only.
+
+#![deny(missing_docs)]
+
+mod font;
+mod glyf;
+mod layout;
+mod measure;
+mod outline;
+mod reader;
+mod shape;
+mod types;
+
+pub use font::{Font, FontError};
+pub use layout::{layout, Layout, Line};
+pub use measure::{Fonts, TextMeasure};
+pub use outline::{OutlineSink, PathCmd, Scaled};
+pub use shape::{advance_px, is_ignored, scale_for, shape_line, sum_advances};
+pub use types::{Direction, FontId, GlyphId, Hinting, Run, Script, ShapedGlyph, ShapedRun, TextStyle};

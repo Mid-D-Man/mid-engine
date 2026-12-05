@@ -1,0 +1,22 @@
+[package]
+name        = "mid-text"
+version     = "0.1.0"
+edition     = "2021"
+description = "Own text stack for Mid Engine, tier T1: a TrueType reader (cmap, hmtx, glyf with composites, kern), outlines, Latin shaping with kerning, and the four-method text measure. No dependencies."
+
+[lib]
+name = "mid_text"
+crate-type = ["lib"]
+
+# The oracles of docs/mid-text.md: Skrifa reads the same font and the tests compare its character map, advances and outlines
+# with this crate's; fontdue's kerning and glyph coverage are the reference for the kerning and the rasterized glyphs.
+# Test-only (Decision 15); no oracle crate is in [dependencies].
+[dev-dependencies]
+skrifa  = "0.40"
+fontdue = "0.9"
+zeno    = "0.3"
+mid-math   = { path = "../mid-math" }
+mid-raster = { path = "../mid-raster" }
+
+[lints]
+workspace = true

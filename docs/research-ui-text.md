@@ -192,6 +192,9 @@ Proposals, not decisions. Reading is the rule from Decision 14; nothing here is 
 
 ## A probe, designed and not built
 
+*Status 2026-12-03:* the parse, outline, shaping and mask-miss parts run on x86_64 as `cargo run --release -p mid-text
+--example probe` (numbers in `docs/mid-text.md`); the cache, the hit cost and the phone are not run.
+
 The Latin glyph probe answers whether T1 is as small as fontdue suggests and how it runs on the phone.
 
 - **Scope.** Parse the bundled DejaVu: `cmap` (formats 4 and 12), `head`, `hhea`, `hmtx`, `maxp`, `loca`,
