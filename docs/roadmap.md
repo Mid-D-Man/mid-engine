@@ -26,16 +26,17 @@ deliveries). Anything below marked "sandbox only" has not run on real CI; that i
 | `mid-collections` | `SparseSet`, `GenerationalIndexAllocator`, `fx_hash` and `ffi_span` built; the rest is design only |
 | `mid-geom` | Substantial: shapes, intersection tests, raycasting, frustum culling. Known gaps (OBB, capsule-vs-AABB, broadphase) wait for `mid-physics` to need them |
 | `mid-net` | A facade plus subcrates (wire, reliable, transport, quinn and wasm backends, an FFI crate); `docs/mid-net.md` says what has run on real CI for each |
-| `mid-ecs` | Archetype Core and Sparse Shell; queries with `Mut`, `Ref`, `Added`/`Changed`, `With`/`Without`/`Or`; `Commands`; change detection and tick wraparound; resources; system params with access checking and `WorldCell`; the schedule (graph, executor, parallel executor); messages, states, observers (including events bubbling up `ChildOf`); component hooks; removal tracking; `par_iter`; the entity hierarchy; `LocalTransform` composition into `GlobalTransform` and `GlobalTransformLWC`; reserved entity ids (`Commands::spawn` returns a real `Entity`, ids can be reserved from other threads: `docs/mid-ecs.md`, "`entity_alloc.rs`"); general one-to-many relationships (`Relationship`, `RelationshipTarget`; `ChildOf` is one: `docs/mid-ecs-relationships.md`); `With`/`Without` in typed filters see the Sparse Shell (`docs/mid-ecs.md`, "Shell-aware `With` and `Without`"); world statistics (`World::stats()`: entity, archetype and Shell-type counts with rows and component names, five C functions) and per-system run times (`Schedule::set_timing`, off by default, on the `mid-time` clock): `docs/mid-ecs.md`, "`stats.rs`: world statistics (gap 2)", and `docs/mid-ecs-schedule.md`, "timing.rs"; run-time queries (`World::dyn_query` over component ids, and with the `reflect` feature `World::reflect_query` by registered name with values, a JSON form, the registry held in the World, and the C function `mid_ecs_world_query_json`): `docs/mid-ecs.md`, "`dyn_query.rs`: run-time queries (gap 1)", and `docs/mid-ecs-reflect.md`, "`reflect_query.rs`". A C API covers most of it. 1,345 lib tests (1,424 with all features; 134 of them for the C API with `reflect`) and 44 doctests (sandbox) |
-| `mid-app` | `App`, `Plugin`, `Main`; stages `PreUpdate`, `StateTransition`, `Update`, `Net`, `Physics` (fixed step), `PostUpdate`; `HierarchyPlugin`, `TransformPlugin`; 48 tests plus a doctest |
-| `mid-time` | `Clock` and `FixedTimestep`, zero dependencies, wasm32-safe |
+| `mid-ecs` | Archetype Core and Sparse Shell; queries with `Mut`, `Ref`, `Added`/`Changed`, `With`/`Without`/`Or`; `Commands`; change detection and tick wraparound; resources; system params with access checking and `WorldCell`; the schedule (graph, executor, parallel executor); messages, states, observers (including events bubbling up `ChildOf`); component hooks; removal tracking; `par_iter`; the entity hierarchy; `LocalTransform` composition into `GlobalTransform` and `GlobalTransformLWC`; reserved entity ids (`Commands::spawn` returns a real `Entity`, ids can be reserved from other threads: `docs/mid-ecs.md`, "`entity_alloc.rs`"); general one-to-many relationships (`Relationship`, `RelationshipTarget`; `ChildOf` is one: `docs/mid-ecs-relationships.md`); `With`/`Without` in typed filters see the Sparse Shell (`docs/mid-ecs.md`, "Shell-aware `With` and `Without`"); world statistics (`World::stats()`: entity, archetype and Shell-type counts with rows and component names, five C functions) and per-system run times (`Schedule::set_timing`, off by default, on the `mid-time` clock): `docs/mid-ecs.md`, "`stats.rs`: world statistics (gap 2)", and `docs/mid-ecs-schedule.md`, "timing.rs"; run-time queries (`World::dyn_query` over component ids, and with the `reflect` feature `World::reflect_query` by registered name with values, a JSON form, the registry held in the World, and the C function `mid_ecs_world_query_json`): `docs/mid-ecs.md`, "`dyn_query.rs`: run-time queries (gap 1)", and `docs/mid-ecs-reflect.md`, "`reflect_query.rs`". A C API covers most of it. resources by name (`docs/mid-ecs-reflect.md`, "`reflect_resource.rs`"). 1,346 lib tests (1,433 with all features; 134 of them for the C API with `reflect`) and 45 doctests with `reflect` (sandbox) |
+| `mid-app` | `App`, `Plugin`, `Main`; stages `PreUpdate`, `StateTransition`, `Update`, `Net`, `Physics` (fixed step), `PostUpdate`; `HierarchyPlugin`, `TransformPlugin`; `PauseControl` (pause, resume, single frames); 62 tests plus 2 doctests (sandbox) |
+| `mid-time` | `Clock` and `FixedTimestep`, zero dependencies; the wasm32 clock has never been built or run (`docs/mid-time.md`) |
+| `mid-remote` | JSON-RPC 2.0 over the reflection layer: components, resources, queries, schema, statistics, watches, pause and step; stdio and in-process transports, a `mid-app` plugin, a C entry point and a headless demo (`docs/mid-remote.md`); sandbox only |
 | `mid-physics` | Exists but small (about 160 lines): `RigidBody` and a semi-implicit Euler linear integrator. No angular motion, no collision, not wired into `mid-ecs` |
 | `mid-anim` | Exists but small (about 140 lines): `Track<T>` keyframe sampling (Catmull-Rom). Not wired to anything |
 | `mid-log`, `mid-trace` | `mid-log` good (lock-free SPSC, tiered levels, an Android logcat sink behind a feature); `mid-trace` a feature-gated no-op by default |
 | `mid-ui` | Standalone UI core: widget tree (its own arena, not ECS), anchor/margin layout with row and column flow, hit testing, a draw list of `FillRect`, `PushClip`, `PopClip`. f32 and f64. No text, images, event dispatch, focus or animation. Sandbox only (62 tests) per its doc |
 | `mid-ui-mxui` | The `.mxui` loader (DixScript v1.0.0 documents describing a widget tree). With `web/mid-ui-wasm` and `web/ui` it forms a browser playground with a Canvas 2D backend |
 | `mid-reflect` | Built (`docs/mid-reflect.md`): a `Value` tree with JSON in and out, the `Reflect` trait, three declarative registration macros, `TypeRegistry` with type data, and an optional `math` feature. No dependencies; builds on 1.75. 70 integration tests with `math` and 4 doctests; sandbox only. The bridge to `mid-ecs` is built (`docs/mid-ecs-reflect.md`, feature `reflect` of `mid-ecs`; sandbox only) |
-| `tools/mid-cli` | Built (`docs/mid-cli.md`): the `mid` binary with `doctor`, `check`, `test`, `docs lint`, `apply` and `deliver`; its own workspace; 92 tests; sandbox only. The world commands wait for the ECS bridge and the remote protocol |
+| `tools/mid-cli` | Built (`docs/mid-cli.md`): the `mid` binary with `doctor`, `check`, `test`, `docs lint`, `apply` and `deliver`; its own workspace; 92 tests; sandbox only. The world commands are not built; the ECS bridge and the remote protocol they need are |
 | `mid-editor`, `mid-editor-ffi`, `apps/editor-android` | Built (`docs/mid-editor.md`, `docs/mid-editor-ffi.md`): the editor core (panels on `mid-ui`, a CPU-projected 3D and 2D viewport, touch gestures, edit and play modes, a demo scene held as a real `mid-ecs` world), its C API, and a raylib 6.0 host with the Android build script and workflow. 127 core tests plus the C API's, 30 script checks and an eight-screenshot desktop session; the first version ran on the phone, the world-backed one is sandbox only. Not built: scene files, editing and undo, gizmos |
 | `examples/`, `tools/` | `headless-server`, `custom-transport-demo`; `tools/mdix-compiler` |
 | `mid-nodes`, `mid-camera` | Not started. No crates, no design docs until this one (`docs/mid-nodes.md`); `mid-camera` has a goal doc, `docs/goal-mid-camera.md` (Decision 20) |
@@ -105,7 +106,7 @@ before what" from Bevy's own structure.
 | 9 | `picking`, `input_focus`, `ui`, `sprite`, `gizmos`, `world_serialization` | `mid-ui` core (its own design) with hit testing; **focus missing**; serialization missing |
 | 10 | `render`, `winit`, `gltf` | **Missing** |
 | 11 to 12 | `ui_widgets`, `dev_tools`, `pbr`, `core_pipeline` and others | Missing |
-| 13 | `remote` (the Bevy Remote Protocol) | Missing. See below |
+| 13 | `remote` (the Bevy Remote Protocol) | `mid-remote`, JSON-RPC 2.0 over lines; no HTTP (`docs/mid-remote.md`) |
 | 14 | `feathers` (widgets for editors and utilities) | Missing |
 
 Four things this table settles:
@@ -413,7 +414,12 @@ ruled out by the same mandate.
 
 ---
 
-### Decision 8 (proposed): A JSON-RPC remote protocol modeled on the Bevy Remote Protocol, over stdio first
+### Decision 8 (proposed, built over stdio): A JSON-RPC remote protocol modeled on the Bevy Remote Protocol, over stdio first
+
+**Status:** built 2026-12-04 and 2026-12-05 as `crates/mid-remote` (`docs/mid-remote.md`), stdio
+and in-process transports only. TCP and WebSocket are not built. The maintainer's choices on scope,
+hosting, entity ids, watches and stepping are recorded there. A REST path model over the same
+methods was asked to be designed as well and is not built. `world.trigger_event` is left out.
 
 **Revised 2026-11-18:** the editor embeds its world (Decision 10), so the protocol is not on the
 editor's critical path. It serves the command line's world commands and, later, an editor
@@ -435,7 +441,7 @@ then WebSocket (a remote editor would use it). No async runtime.
 browser path needs certificates. A binary protocol: faster, but neither a person nor an AI can
 read it at a prompt.
 
-**Needs:** Decision 7 and the ECS bridge (both built).
+**Needed:** Decision 7 and the ECS bridge (both built).
 
 ---
 
@@ -709,14 +715,14 @@ viewport is drawn from lists of lines and polygons projected on the CPU, with a 
 
 | | Milestone | Done when | Needs |
 |---|---|---|---|
-| M1 | **Terminal engine** | `mid` runs the development workflow with JSON output (built, sandbox only), starts a headless world, and lists, reads, edits and queries entities and components in it | T1b (built), then T3 and T4 |
+| M1 | **Terminal engine** | `mid` runs the development workflow with JSON output (built, sandbox only), starts a headless world, and lists, reads, edits and queries entities and components in it | T1b and T3 (built), then T4 |
 | M2 | **Editor panels on the phone** | A native app on the phone shows the hierarchy, inspector and console over an embedded world, and edits go through undoable commands. **Built over a real `mid-ecs` world (sandbox only; the phone ran the earlier flat-scene version): hierarchy, inspector through reflection, selection by entity, play with restore. Not built: edits and undo** | T1b (built), U3, E1, and the app running on the phone |
 | M3 | **Viewport v0** | The scene shows in the viewport (grid, wireframe and flat shapes), an orbit camera works by touch, a tap selects, a gizmo moves the selection, and hierarchy and inspector follow. **Built except the gizmo** | M2, V4, C1 |
 | M4 | **Content** | Scenes load and save, the project panel lists files, play mode enters and leaves | C2, C3, C5, E2 |
 | M5 | **Android app** | A CI-built APK installs on the phone and runs the editor natively, with files in app storage and a working soft keyboard. **The build exists and has not been run** | The first workflow run, then text entry |
 | M6 | **Rich rendering** | Textured and lit 3D, sprites, animation on transforms | The GPU backend step of Decision 12, typed loaders, C4 |
 
-M1 is nearly in hand and has no unknown outside the ECS. M2 comes next because it puts the editor
+M1 needs only the `mid` world commands now. M2 comes next because it puts the editor
 core in front of a real screen and a real touch loop without waiting for the Android build chain.
 
 ### What is needed before what
@@ -729,7 +735,7 @@ relative: S is about one delivery, M a few, L many.
 | Tools | T1 `mid-reflect` (Decision 7) | `mid-ecs` (done) | built, sandbox only |
 | | T1b ECS bridge: enumerate an entity's components, then a component table on the registry | T1 | built, sandbox only (`docs/mid-ecs-reflect.md`) |
 | | T2 `mid` command line, phase 1 | nothing | built, sandbox only |
-| | T3 `mid-remote` core: methods on `Value`, stdio transport | T1b | M |
+| | T3 `mid-remote` core: methods on `Value`, stdio transport | T1b | built, sandbox only (`docs/mid-remote.md`) |
 | | T4 `mid` world commands | T3 | S |
 | | T5 TCP, then WebSocket transport | T3 | M, for a remote editor only |
 | UI | U1 text seam (Decision 11) | `mid-ui` (done) | built as a measure callback and a bundled font, sandbox only |
@@ -771,7 +777,7 @@ not on this path.
    `mid-ecs` world (`docs/mid-editor.md`), which puts the ECS and `rayon` into the 32-bit ARM build
    for the first time. Check that the APK builds, that the hierarchy and inspector draw properly, and
    send the Console numbers in play mode at 1000 and 5000 cubes. The command line's world commands
-   can start once the remote protocol exists.
+   can start now that the remote protocol exists.
 3. **E1 and V4:** edit commands with undo, and gizmos, so the editor can change something.
 4. **U2 and U3:** focus, scrolling and text entry, then the widget kit, so the panels stop drawing their
    own buttons.
@@ -823,7 +829,7 @@ were checked are listed in `docs/mid-engine-app.md`, "Facts checked".
 
 ```
 math ✅ → common (thin) → geom ✅ → net ✅(core) → ecs ✅ → app ✅ → time ✅
-    → TOOLS:     reflect ✅(core) → ECS bridge → remote → world commands; mid CLI ✅(phase 1)
+    → TOOLS:     reflect ✅(core) → ECS bridge ✅ → remote ✅(stdio) → world commands; mid CLI ✅(phase 1)
     → UI:        text → events and touch → widgets → editor screens              (M2)
     → VIEWPORT:  draw list + software backend → projection → picking → gizmos     (M3)
     → HOSTS:     web host → Android APK spike → native host                       (M2, M5)

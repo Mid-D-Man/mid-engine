@@ -1,0 +1,34 @@
+# methods
+
+The operations a client can ask for.
+
+## What it does
+
+| Method | Does |
+|---|---|
+| `rpc.discover` | Lists the methods and their parameter names |
+| `registry.schema` | Describes every registered type |
+| `world.stats` | Entity, table, Sparse Shell and resource counts, and the pause state |
+| `world.query` | Entities by component names, with values |
+| `world.get_components`, `world.list_components` | Read an entity |
+| `world.insert_components`, `world.remove_components`, `world.mutate_components` | Change an entity |
+| `world.spawn_entity`, `world.despawn_entity`, `world.reparent_entities` | Create, destroy and move entities |
+| `world.list_resources`, `world.get_resources`, `world.insert_resources`, `world.remove_resources`, `world.mutate_resources` | Resources |
+| `world.get_components+watch`, `world.query+watch`, `world.unwatch` | Change notifications |
+| `world.pause`, `world.resume`, `world.step` | Pause and single frames (an app only) |
+
+Parameters are named and checked strictly. An entity is its number
+(`Entity::as_ffi`). A type is its registered name. A write checks every name and
+value before changing anything.
+
+## Example usage
+
+```text
+{"jsonrpc":"2.0","id":1,"method":"world.spawn_entity","params":{"components":{"demo::Health":{"current":5,"max":10}}}}
+{"jsonrpc":"2.0","id":2,"method":"world.query","params":{"with":["demo::Health"],"select":["demo::Health"]}}
+{"jsonrpc":"2.0","id":3,"method":"world.mutate_components","params":{"entity":4294967296,"component":"demo::Health","path":"current","value":3}}
+```
+
+## Status
+
+Done. Parameters, results and error codes: `docs/mid-remote.md`, "Protocol".

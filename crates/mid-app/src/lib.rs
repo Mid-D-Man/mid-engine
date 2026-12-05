@@ -17,6 +17,9 @@
 //! default, `mid_time::FixedTimestep`): each frame it runs as many times as
 //! the frame's time has made ready, which may be none.
 //!
+//! The simulation can be paused and stepped a frame at a time
+//! ([`PauseControl`]); `PreUpdate` and `PostUpdate` keep running while it is.
+//!
 //! ```
 //! use mid_app::{App, Plugin, Update};
 //! use mid_ecs::ResMut;
@@ -50,6 +53,7 @@
 
 mod app;
 mod labels;
+mod pause;
 #[cfg(test)]
 mod tests;
 
@@ -62,6 +66,7 @@ pub use mid_ecs::state::{
     in_state, state_changed, state_exists, NextState, OnEnter, OnExit, OnTransition, State,
     StateTransition, StateTransitionMessage, States,
 };
+pub use pause::PauseControl;
 
 // The crates a plugin is written against, so one `mid-app` dependency
 // brings matching versions of them.

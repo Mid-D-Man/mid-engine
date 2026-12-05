@@ -1,43 +1,13 @@
-// crates/mid-time/src/lib.rs
-//! mid-time — portable clock + fixed-timestep accumulator for Mid Engine.
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/mid-time.md, section "lib.rs"
+// ============================================================================
+//! A portable per-frame [`Clock`] and a [`FixedTimestep`] accumulator, with
+//! no Cargo dependencies.
 //!
-//! New this pass (`docs/roadmap.md`, Decision 2): standalone, not folded
-//! into `mid-common`, because — like Bevy's own `bevy_time` — this isn't
-//! a passive data type. `FixedTimestep` in particular has real per-tick
-//! logic other crates (`mid-physics` at the 60 Hz target in
-//! `docs/architecture.md`) are meant to drive their step rate from.
-//!
-//! Zero Cargo dependencies, on every target this project currently
-//! supports:
-//!
-//! - **Native** (anything not `wasm32`): `std::time::Instant` and
-//!   `std::time::Duration` — part of the standard library, not a crate
-//!   you add to `Cargo.toml`. Nothing to hand-roll here at all.
-//! - **`wasm32-unknown-unknown`**: `std::time::Instant::now()` panics on
-//!   this target (no monotonic clock syscall without JS help) — the one
-//!   real platform split this crate has to make. Solved with a single
-//!   hand-rolled `extern "C"` import (see the `wasm` module below), not
-//!   `wasm-bindgen`/`web-sys`/`js-sys`/`web-time`. That's the actual
-//!   point: `bevy_platform` reaches for exactly that dependency tree to
-//!   solve this same problem (`docs/bevy-comparison.md` §5) — this
-//!   project's zero-to-minimal-external-deps mandate says no to it by
-//!   default, and the problem is small enough (one `f64` in, one `f64`
-//!   out) that hand-rolling it costs one imported function and one line
-//!   of host-side JS glue instead.
-//!
-//! **Not in this crate, by design** (`docs/roadmap.md`'s "What can be
-//! built in parallel" section scopes this crate to exactly this): the
-//! thing that calls [`Clock::tick`] once a frame and
-//! [`FixedTimestep::accumulate`] with its delta. That is `mid-app`'s
-//! `App::update`, which keeps a `Clock` and a `FixedTimestep` as
-//! resources and runs its `Physics` stage once per step (`docs/mid-app.md`).
-//!
-//! **Unverified on wasm32**, same honest caveat this workspace already
-//! uses for `mid-net-transport-wasm` (`docs/mid-net.md`): no wasm32
-//! target or JS runtime exists anywhere in this project's tooling yet.
-//! The `wasm` module below compiles by inspection against the
-//! `wasm32-unknown-unknown` import-linking rules, not against a real
-//! build.
+//! Native targets use `std::time::Instant`. On `wasm32` the loader has to
+//! supply one import, `env.mid_time_now_ms` (see the `platform` module).
+//! The crate does not call [`Clock::tick`] itself; `mid-app` does.
 
 pub use core::time::Duration;
 
@@ -74,8 +44,6 @@ mod platform {
 mod platform {
     use super::Duration;
 
-    // Hand-rolled, not wasm-bindgen/web-sys — see module doc above.
-    //
     // Whoever instantiates the `.wasm` module (the JS-side loader) must
     // supply this import, e.g.:
     //
@@ -158,6 +126,16 @@ impl Clock {
     pub fn tick_with(&mut self, delta: Duration) {
         self.delta = delta;
         self.elapsed += delta;
+    }
+
+    /// Replaces the delta of the tick already made, moving `elapsed` by the
+    /// same amount, as if that frame had been `delta` long. For a driver that
+    /// decides a frame's length after ticking (`mid-app` does, for a single
+    /// stepped frame while paused). Does not touch the platform clock, so the
+    /// next [`tick`](Clock::tick) measures from the same instant as before.
+    pub fn set_delta(&mut self, delta: Duration) {
+        self.elapsed = self.elapsed.saturating_sub(self.delta) + delta;
+        self.delta = delta;
     }
 
     #[inline]

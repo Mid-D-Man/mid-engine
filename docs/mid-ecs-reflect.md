@@ -61,8 +61,8 @@ with a constructor for hand-written tables. The differences are listed under "De
 - **An entity is its packed `u64`** (`Entity::as_ffi`), registered as `mid_ecs::Entity`. A handle
   read back from a value is checked against the world's generations like any other. Handles with a
   high generation exceed 2^53, so a JavaScript client reading the JSON would lose precision. Rust
-  readers and `mid-cli` are not affected; the remote protocol will have to decide (a string, or a
-  pair).
+  readers and `mid-cli` are not affected. The remote protocol sends the plain number
+  (`docs/mid-remote.md`, "Decisions").
 - **`reflect_entity` lists components in registration order,** not archetype order, so the list is
   stable from run to run. The cost is one pass over the registry per entity. It also reports how
   many components the entity holds that are not registered as components (`unreflected`), so an
@@ -98,6 +98,9 @@ with a constructor for hand-written tables. The differences are listed under "De
 | `ReflectQuery::{from_json, from_value}`, `QueryResponse::{to_json, to_value}` | The request and response as `Value` and JSON |
 | `QueryError` | `UnknownComponent`, `NotAComponent`, `NoRegistry`, `ShellHasNoTicks`, `Spec` |
 | `mid_ecs_world_query_json(...)` | The C function (feature `reflect`) |
+| `ReflectResource::{of, new}`, `register_resource`, `register_resource_with` | Type data that reaches a resource by name (see below) |
+| `World::{reflect_resource, insert_reflected_resource, apply_reflected_resource, remove_reflected_resource, set_reflected_resource_path}` | Resource operations by registered name |
+| `ResourceReflectError` | `UnknownType`, `NotAResource`, `Missing`, `Refused`, `Value` |
 
 ## Modules
 
@@ -161,7 +164,7 @@ JSON text against it. The text is parsed first: it is wrong whatever the world h
 request is `Spec` even in a world with no registry, which is `NoRegistry`.
 
 **The JSON shape is Mid's own,** chosen by the maintainer over copying Bevy's `world.query`; the
-remote protocol (gap 3) will wrap it. Request: one object, every key optional, **strict** (an
+remote protocol (gap 3, `docs/mid-remote.md`) wraps it as `world.query`. Request: one object, every key optional, **strict** (an
 unknown key is an error, not ignored; `{}` matches every entity):
 
 ```json
@@ -192,7 +195,7 @@ never tests for a missing key. `entity` is `Entity::as_ffi`, the same `u64` the 
 holds. Values are `mid-reflect` `Value`s as JSON (`Value::to_json`). **An entity above 2^53 is not exact
 in a JavaScript number.** The generation is the high 32 bits and goes up by 2 each time an index is
 reused (it is always odd for a live entity), so an id passes 2^53 after about a million reuses of one
-index; the remote protocol decides whether to send a string.
+index. The remote protocol sends the plain number.
 
 **The C function** (`ffi.rs`, declared in `ffi-smoke-test/mid_ecs.h`, only in a build with the
 `reflect` feature, because the names are registered through Rust):
@@ -265,10 +268,39 @@ library with the feature and to compile `test.c` with `-DMID_ECS_REFLECT` (four 
 the reflect checks are compiled out and the job passes as before with the 327 older checks).
 `deploy-site.yml` also builds and runs the C smoke test, with default features, and is unchanged.
 
-**Not done.** A remote `world.query` over this (gap 3). Value filters. Reading a field instead of a
+**Not done.** Value filters. Reading a field instead of a
 whole component in `select` (`set_reflected_path` has the path syntax; reading by path would reuse
 it). Reflecting a Shell component's *type list* per entity. Shell ticks, so `added`/`changed` could
 cover the Shell. Not compiled for wasm32 here (the target is not installed in the sandbox).
+
+### `reflect_resource.rs`
+
+Built 2026-12-04 for the remote protocol (gap 3, `docs/mid-remote.md`): Bevy's `ReflectResource`.
+Feature `reflect`.
+
+**What it does:** `register_resource::<T>(&mut registry)` registers `T` and attaches a
+`ReflectResource`, which reads, replaces, inserts and removes the resource by its registered name
+with `Value`s. `set_path` changes one field. The `World` methods look a name up first.
+
+**Decisions:**
+
+- **A separate type data from `ReflectComponent`.** A type can be registered as a component, as a
+  resource or as both; the two live separately in a `World`, and so do their registrations.
+- **`insert` adds or replaces; `apply` needs the resource to be there** (`Missing` otherwise),
+  the same split as for components.
+- **The new value is built before the resource is borrowed mutably,** so a refused value changes
+  nothing and does not stamp the resource changed.
+- **Plain `fn` pointers,** like `ReflectComponent`. `ReflectResource::new` lets a game refuse an
+  operation (a resource that must not be removed), with `ResourceReflectError::Refused`.
+- **No C function.** C has no way to register a reflected type; the C side reaches resources
+  through `mid-remote`.
+
+**Tests:** eight in `reflect_resource::tests` (insert, read and remove by name; insert replacing;
+`apply` on an absent resource; `set_path`; a refused value changing and stamping nothing; unknown
+and non-resource names; one type as component and resource; a custom bridge that refuses) and the
+module's doctest. With them `mid-ecs` has 1,428 lib tests with `--features reflect` and 1,433 with
+all features (1,346 by default), and 45 doctests with `reflect` (42 without). The
+module's mutants ran with the `mid-remote` ones (`docs/mid-remote.md`, "Verification").
 
 ## Not built yet
 
@@ -276,7 +308,6 @@ cover the Shell. Not compiled for wasm32 here (the target is not installed in th
   component when a scene is loaded into another world. `ChildOf` holds one. Needed before scenes.
 - **`take` and `copy`.** Removing a component and returning its value, and copying one between
   entities or worlds. Bevy has both.
-- **Resources by name** (Bevy's `ReflectResource`).
 - **Events when a reflected edit happens.** The editor's undo (E1) will want a before and after
   value; `apply` does not return the old one yet.
 - **Reflection for the rest of the engine's components,** as they appear (`mid-nodes` names, the

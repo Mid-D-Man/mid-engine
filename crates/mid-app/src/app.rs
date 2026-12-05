@@ -13,6 +13,7 @@ use mid_ecs::World;
 use mid_time::{Clock, FixedTimestep};
 
 use crate::labels::{Main, Net, Physics, PostUpdate, PreUpdate, Update};
+use crate::pause::{Frame, PauseControl};
 
 /// The fixed timestep's rate until [`App::set_fixed_timestep`] says
 /// otherwise: the physics budget in `docs/architecture.md`.
@@ -102,6 +103,7 @@ impl App {
             DEFAULT_FIXED_HZ,
             DEFAULT_MAX_FIXED_STEPS,
         ));
+        world.insert_resource(PauseControl::default());
         world.init_schedule(PreUpdate);
         world.init_schedule(StateTransition);
         world.init_schedule(Update);
@@ -238,6 +240,42 @@ impl App {
         self
     }
 
+    /// Pauses the simulation stages ([`PauseControl`]). Frames keep coming:
+    /// `PreUpdate` and `PostUpdate` still run on each [`Self::update`].
+    pub fn pause(&mut self) -> &mut Self {
+        self.pause_control_mut().pause();
+        self
+    }
+
+    /// Ends a pause, dropping any steps still owed.
+    pub fn resume(&mut self) -> &mut Self {
+        self.pause_control_mut().resume();
+        self
+    }
+
+    /// Owes `frames` single stepped frames, one per [`Self::update`], pausing
+    /// first if the app is running. See [`PauseControl::step`].
+    pub fn step(&mut self, frames: u32) -> &mut Self {
+        self.pause_control_mut().step(frames);
+        self
+    }
+
+    /// Whether the simulation is paused.
+    pub fn is_paused(&self) -> bool {
+        self.world
+            .get_resource::<PauseControl>()
+            .is_some_and(PauseControl::is_paused)
+    }
+
+    fn pause_control_mut(&mut self) -> &mut PauseControl {
+        if !self.world.contains_resource::<PauseControl>() {
+            self.world.insert_resource(PauseControl::default());
+        }
+        self.world
+            .get_resource_mut::<PauseControl>()
+            .expect("inserted just above if it was missing")
+    }
+
     /// Runs one frame, with the time the platform clock says has passed
     /// since the last one (the first frame's is nearly zero).
     pub fn update(&mut self) {
@@ -291,9 +329,50 @@ impl Default for App {
 
 /// The one system of [`Main`]: runs the stages in order (with
 /// [`StateTransition`] between [`PreUpdate`] and [`Update`]), [`Physics`] as
-/// many times as the frame's time has made steps ready.
+/// many times as the frame's time has made steps ready. While the app is
+/// paused ([`PauseControl`]) only `PreUpdate` and `PostUpdate` run.
 fn run_stages(world: &mut World) {
     world.run_schedule(PreUpdate);
+    // Read after `PreUpdate`, so a pause or a step asked for in it already
+    // applies to this frame.
+    match next_frame(world) {
+        Frame::Skip => {}
+        Frame::Run => run_simulation(world),
+        Frame::Step => {
+            let step = fixed_timestep(world).step_duration();
+            world
+                .get_resource_mut::<Clock>()
+                .expect("the `Clock` resource was removed from the app's world")
+                .set_delta(step);
+            run_simulation(world);
+        }
+    }
+    world.run_schedule(PostUpdate);
+}
+
+/// What this frame is, using up a step if it is one. The resource is only
+/// borrowed mutably when a step is used, so an app that is never paused
+/// never marks it changed. A world without it runs normally.
+fn next_frame(world: &mut World) -> Frame {
+    let frame = world
+        .get_resource::<PauseControl>()
+        .map_or(Frame::Run, PauseControl::next_frame);
+    if frame == Frame::Step {
+        if let Some(control) = world.get_resource_mut::<PauseControl>() {
+            control.take_step();
+        }
+    }
+    frame
+}
+
+fn fixed_timestep(world: &mut World) -> &mut FixedTimestep {
+    world
+        .get_resource_mut::<FixedTimestep>()
+        .expect("the `FixedTimestep` resource was removed from the app's world")
+}
+
+/// The stages a pause holds back.
+fn run_simulation(world: &mut World) {
     world.run_schedule(StateTransition);
     world.run_schedule(Update);
     world.run_schedule(Net);
@@ -301,12 +380,8 @@ fn run_stages(world: &mut World) {
         .get_resource::<Clock>()
         .expect("the `Clock` resource was removed from the app's world")
         .delta();
-    let steps = world
-        .get_resource_mut::<FixedTimestep>()
-        .expect("the `FixedTimestep` resource was removed from the app's world")
-        .accumulate(delta);
+    let steps = fixed_timestep(world).accumulate(delta);
     for _ in 0..steps {
         world.run_schedule(Physics);
     }
-    world.run_schedule(PostUpdate);
 }
