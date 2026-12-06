@@ -22,8 +22,9 @@ What this slice is, against the A3 text of the roadmap:
   contract's rules for kinds 5 and 6, unknown kinds and bad lists. Since 2026-12-05 (the second slice of A4): glyph
   masks made from `mid-text` outlines through `mid-raster`, a byte-bounded cache of them, glyph runs (kind 5) drawn
   from the cache, and a lowering pass from text items to glyph items, all in the new module `text.rs`.
-- **Not built yet:** the C ABI for text (the C call is stateless and has no fonts, so a host still gets glyph and
-  text items skipped and counted, and still draws its own text over the texture); the editor emitting glyph items and
+  Since 2026-12-06 the C ABI carries it (`docs/mid-paint-cpu-ffi.md`, interface version 2): a text handle with fonts and
+  the cache, and `mid_cpu_render_text`.
+- **Not built yet:** the Android host using that call (it still draws its own text over the CPU texture); the editor emitting glyph items and
   measuring with `mid-text`; text in any image of this document (the golden scenes of the editor still have none); the
   browser step of putting the pixels into an `ImageData` (the node check stops at the typed array); a run of the
   glyph path on the phone, and its speed, which is parked by the owner (2026-12-03).
@@ -166,9 +167,8 @@ The C ABI, its header, its tests and the node check are in `docs/mid-paint-cpu-f
 
 ## Not built yet
 
-See the list in the overview. For text: the C ABI (a handle with fonts and a cache, ABI version 2, and a render call that
-takes the text pool), the host leaving its own text draw on the CPU path, the editor on `mid-text`'s measure, the probe on
-the phone. A cache that keeps the most used masks instead of clearing, one lowering per frame cached by text, and a
+See the list in the overview. For text: the host leaving its own text draw on the CPU path (the C ABI is built, since 2026-12-06),
+the editor on `mid-text`'s measure, the probe on the phone. A cache that keeps the most used masks instead of clearing, one lowering per frame cached by text, and a
 rasterizer for masks that skips the path (all speed, parked). The phone was measured on 2026-12-01 and the backend is 3 to 3.5 times slower there than
 raylib's own drawing; what to do about that is open (section "On the phone"). The speed-ups that give the same bytes
 are in; the ones that do not are not built.
@@ -187,7 +187,8 @@ Sandbox only, rustc 1.97.1:
   lowering with a font other than the first, which got tests and are now caught. clippy with `--all-targets --no-deps`
   reports nothing in either crate; `cargo check` for `wasm32-unknown-unknown` passes. Not run: the new tests on
   wasm32, 32-bit ARM or the phone (the pinned hash of the text scene is therefore an x86_64 hash, to be compared on
-  the others); rustc 1.75; real CI; the speed of any of it.
+  the others; the wasm32 build has since drawn it to the same hash, 2026-12-06, see `docs/mid-paint-cpu-ffi.md`); rustc 1.75;
+  real CI; the speed of any of it.
 - **Tests before that:** `mid-paint-cpu` 22 (5 golden, 4 layout, 12 render, 1 doctest), `mid-paint-cpu-ffi` 15, and `mid-raster`'s 69 still pass: 106 together. clippy with
   `--all-targets --no-deps` reports nothing in the three crates. `cargo check` for `wasm32-unknown-unknown`
   passes for both new crates.

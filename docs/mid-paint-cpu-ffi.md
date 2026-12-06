@@ -16,9 +16,23 @@ been included. How the host draws with it, and what it logs, is in `docs/mid-edi
 
 ## Decisions
 
-- **A stateless call.** There is no handle and no lifetime to manage: the host passes the list, a glyph pool and a
-  pixel buffer with its length and stride, a clear color and flags, and optionally room for slots and a report.
-  The buffer length is a parameter so the call can check it; a C API that could not would have to trust the host.
+- **A stateless call for shapes.** `mid_cpu_render` has no handle and no lifetime to manage: the host passes the list, a
+  glyph pool and a pixel buffer with its length and stride, a clear color and flags, and optionally room for slots and a
+  report. The buffer length is a parameter so the call can check it; a C API that could not would have to trust the host.
+- **A handle for text (version 2, 2026-12-06).** Drawing text needs fonts and a cache of glyph masks that live between
+  frames, so text has a handle: `mid_cpu_text_new`, `mid_cpu_text_add_font` (the bytes are copied; ids 0, 1, 2 in
+  order), `mid_cpu_text_free`, `mid_cpu_text_clear_cache`, `mid_cpu_text_stats`, and `mid_cpu_render_text`, which is
+  `mid_cpu_render` plus the handle, a text pool and a default font. The handle is not safe to share between threads; it
+  is one owner at a time, as the render call writes to its cache. A panic caught inside a call leaves the handle in an
+  unknown state, and the host should free it.
+- **Version 2 only adds.** The version 1 functions and the 32-byte `MidCpuReport` are unchanged, so a host built for
+  version 1 keeps working against a version 2 library, and the new call has its own larger `MidCpuTextReport` (the same
+  eight fields first, then `glyphs`, `left_out_glyphs`, `dropped_text`). A new return code, `MID_CPU_BAD_FONT` (4), says
+  the bytes of a font could not be read.
+- **Text items are lowered inside the call.** The host hands over its list as it is, text items included, with the UTF-8
+  pool they point into. The call lowers them with the default font (`mid_text` shapes, `lower_text` makes glyph items),
+  appends the new glyph entries after the host's own glyph pool, and draws. A host that already makes glyph items keeps
+  doing so; both kinds can be in one list.
 - **Return codes say what was wrong:** `MID_CPU_OK`, `MID_CPU_BAD_ARGUMENT`, `MID_CPU_BAD_SURFACE`,
   `MID_CPU_PANIC`. Every call runs inside `catch_unwind`, so a panic never unwinds into C.
 - **Flags, not modes:** `MID_CPU_FLAG_LINEAR` selects the linear-light blend of the contract and
@@ -28,15 +42,22 @@ been included. How the host draws with it, and what it logs, is in `docs/mid-edi
 - **A self-test scene in the C API.** `mid_cpu_selftest_items` fills a list of 11 items that covers every kind, an
   unknown kind, a clip, a translucent rounded rectangle, a line and a custom slot. Its 64 by 48 render has a
   pinned hash, so a host can check the whole path, header to pixels, with one call.
-- **The interface version** is `MID_CPU_ABI_VERSION`, 1; it changes when a function or a struct does.
+- **A text self-test scene.** `mid_cpu_selftest_text_items` and `mid_cpu_selftest_text_pool` give a panel and two text
+  items (200 by 80), which with the bundled DejaVu Sans as font 0 draw to the hash `0x799f30c468f5e2b1`. It depends on the
+  font bytes, so a host that loads another font must not compare against it.
+- **The interface version** is `MID_CPU_ABI_VERSION`, 2; it changes when a function or a struct does.
 
 ## Modules
 
 ### `lib.rs`
 
 **What it does:** `mid_cpu_render`, `mid_cpu_abi_version`, `mid_cpu_alloc`, `mid_cpu_free`,
-`mid_cpu_selftest_items`, the report and slot structs, the return codes and flags, and `selftest_items`. The C
-declarations are in `include/mid_paint_cpu.h`.
+`mid_cpu_selftest_items`, the report and slot structs, the return codes and flags, and `selftest_items`; since
+version 2 the text handle (`MidCpuText`, `mid_cpu_text_new`, `_free`, `_add_font`, `_clear_cache`, `_stats`),
+`mid_cpu_render_text` with `MidCpuTextReport` and `MidCpuTextStats`, and the text self-test (`selftest_text_items`,
+`mid_cpu_selftest_text_items`, `mid_cpu_selftest_text_pool`). The two render calls share one function,
+`render_common`, so the checks, the surface, the clip and the slots behave the same in both. The C declarations are in
+`include/mid_paint_cpu.h`.
 
 **Decisions:**
 - Arguments are checked before any slice is made: a null pointer with a nonzero count, a count whose byte size
@@ -46,12 +67,22 @@ declarations are in `include/mid_paint_cpu.h`.
   host can see it was given too little room.
 - Every `unsafe` block has a `SAFETY` comment naming what the caller promised.
 
-**Tests:** `tests/ffi.rs` (15 tests: version, clear and draw, no-clear, linear, a stride with padding, slots and
+**Tests:** `tests/text.rs` (12 tests, since 2026-12-06): a handle made and freed with NULL allowed; font ids in order
+and four kinds of bad font (not a font, empty, OpenType with CFF outlines, a truncated file) refused with
+`MID_CPU_BAD_FONT` and no id written, and the bad-argument codes; the text self-test scene drawn through the C calls to
+the pinned hash, with its report (3 drawn, 38 glyphs); a second render with the same handle giving the same pixels; the
+version 1 call still skipping and counting text, and its report staying 32 bytes; text that cannot be drawn dropped and
+counted while the rest of the list draws, and a missing default font dropping every text item; bad arguments (NULL
+handle, NULL pool with a length, an absurd length, NULL pixels, a buffer too short); the cache's misses, hits and
+clearing, with the counters kept; a 1,500-byte cache giving the same picture with clears; the host's own glyph items and
+text items drawn together; custom slots written by the text call; entries left out and counted.
+`tests/ffi.rs` (15 tests: version, clear and draw, no-clear, linear, a stride with padding, slots and
 truncation, skipped counts, null report and slots, an empty list with null pointers, a zero-sized surface, bad
 arguments, buffers that do not fit, alloc and free, the self-test list, the self-test render and its hash).
 `tools/check.mjs` drives the wasm build the way a browser host would: it makes room with `mid_cpu_alloc`, fills
 the self-test list, renders, wraps the pixels as a `Uint8ClampedArray` over the module's memory (what
-`new ImageData(pixels, w, h)` takes) and compares the hash with the native one.
+`new ImageData(pixels, w, h)` takes) and compares the hash with the native one; since 2026-12-06 it then reads the bundled
+font, makes a text handle, adds the font, draws the text self-test scene and compares that hash too.
 
 The panic path (`MID_CPU_PANIC`) has no test: nothing in the render can be made to panic from the outside, so
 the `catch_unwind` is a guard that has not been exercised.
@@ -59,12 +90,13 @@ the `catch_unwind` is a guard that has not been exercised.
 
 ## Not built yet
 
-A handle-based interface for a host that wants to keep state between frames; nothing needs it yet. The panic path
-has no test (below).
+The host using the text calls (the Android host still draws its own text over the CPU texture), a way to add a font
+that is not TrueType, a font count and per-font information in the stats, and an interface for a font file read from a
+path. The panic path has no test (below).
 
 ## Verification status
 
-Sandbox only, rustc 1.97.1: 15 tests pass in this crate; `cargo check -p mid-paint-cpu-ffi --target
+Sandbox only, rustc 1.97.1: 27 tests pass in this crate (15 of version 1, 12 of text) [run]; `cargo check -p mid-paint-cpu-ffi --target
 wasm32-unknown-unknown` and clippy with `--all-targets --no-deps` report nothing. Seven of the 18 mutants of
 `docs/mid-paint-cpu.md` target this crate (the no-clear flag inverted, the linear flag ignored, one slot too few
 written, the slot count capped by the room, a huge buffer length accepted, memory not zeroed, a wrong error code)
@@ -80,7 +112,14 @@ the editor's paint list for 97 frames of a scripted session with no error, no un
 `cpu selftest: hash ok (a4f2d86c3ef10871)` on 2026-12-02 [phone], so the 32-bit ARM build gives the pinned bytes, as
 x86_64 and wasm32 do.
 
-Not run: the browser, the panic path.
+Text, 2026-12-06 [run]: 15 hand-made mutants of the new code (the glyph base of the lowering, the host's glyph pool kept,
+each of the three new report fields, the font id written, the default cache budget, the stats fields, the bad-font
+code, the NULL-handle and NULL-pool checks, the self-test pool length and hash, the cache clear, the slots) gave 14
+caught on the first run and one survivor, the `left_out_glyphs` field, which had no test and now has one and is caught.
+The wasm build under node 22 (V8, 32-bit) draws the text self-test scene to `0x799f30c468f5e2b1`, the hash x86_64 gives
+through the C calls and through the Rust API, so the text path matches across a 32-bit target. clippy reports nothing.
+
+Not run: the browser, the panic path, the text calls from the C host, 32-bit ARM or the phone for text.
 
 ## CI and Workflows
 

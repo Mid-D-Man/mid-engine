@@ -1,6 +1,6 @@
 # mid-ui: where it stands, and the road to an editor on its own UI
 
-Status: **kept current**. First written 2026-11-25, at the end of the research phase; last updated 2026-12-05 (A4 text, second slice). The plan is in
+Status: **kept current**. First written 2026-11-25, at the end of the research phase; last updated 2026-12-06 (A4 text, C interface; text assets research). The plan is in
 `docs/mid-ui-roadmap.md`; this document says what exists, what does not, and what to do next. Evidence tags
 as in the roadmap: **[src]**, **[doc]**, **[gap]**, **[run]**, *reasoned*.
 
@@ -39,7 +39,7 @@ phone, has not been collected.
 | Intrinsic, minimum and maximum sizes, wrap, lazy rows in the solver | built 2026-11-26 in `mid-ui`: `Fit`, limits, shrinking, aspect, text-driven sizes through a `Measure`, `LazyRows` as a pure function; 111 tests, 21 mutants caught [run]; not run on CI or the phone | A1 |
 | A coverage rasterizer and blending | first slice built 2026-11-27 as the crate `mid-raster` (`docs/mid-raster.md`): path rasterizer with both fill rules, closed-form rectangles, rounded rectangles and lines as paths, a clip stack, sRGB and linear blending; 69 tests, 24 of 25 mutants caught (1 equivalent), `tiny-skia` oracle, same golden hashes on x86_64 and wasm32 [run]; not run on CI, ARM or the phone, speed not measured | A2 |
 | A CPU backend with a C API and a wasm export | first slice built 2026-11-28 as `mid-paint-cpu` and `mid-paint-cpu-ffi` (`docs/mid-paint-cpu.md`): draws the editor's paint list with `mid-raster`, a one-call C ABI with a header, the same ABI as a wasm export driven from node; 106 tests across it and `mid-raster`, 18 mutants caught [run]; draws glyph runs since 2026-12-05 through the Rust API only (A4); 5.7 ms for the default editor scene and 10 ms for 5,000 cubes on one sandbox core, phone not run | A3 |
-| Text: font reader, outlines, glyph masks, cache, measure | first slice built 2026-12-03 as `mid-text` (`docs/mid-text.md`): TrueType reader (cmap 4 and 12, hmtx, glyf with composites, kern), outlines, T1 shaping with kerning, line breaking and the four-method measure, no dependencies; matches Skrifa exactly on cmap, advances and outlines and is within 16 of 255 of fontdue and zeno on coverage; 37 tests, 18 mutants caught [run]; second slice built 2026-12-05 in `mid-paint-cpu` and `mid-raster` (`docs/mid-paint-cpu.md`, section `text.rs`): glyph masks through `mid-raster` (`Canvas::draw_mask`), a 4 MiB cache keyed by font, glyph, size and quarter pixel, glyph runs (kind 5) drawn from it, and the lowering pass from text items; 30 + 9 new tests, 34 of 37 mutants caught first time and the other three dealt with [run]; the C ABI does not carry fonts yet, the host still draws its own text, nothing on the phone | A4 |
+| Text: font reader, outlines, glyph masks, cache, measure | first slice built 2026-12-03 as `mid-text` (`docs/mid-text.md`): TrueType reader (cmap 4 and 12, hmtx, glyf with composites, kern), outlines, T1 shaping with kerning, line breaking and the four-method measure, no dependencies; matches Skrifa exactly on cmap, advances and outlines and is within 16 of 255 of fontdue and zeno on coverage; 37 tests, 18 mutants caught [run]; second slice built 2026-12-05 in `mid-paint-cpu` and `mid-raster` (`docs/mid-paint-cpu.md`, section `text.rs`): glyph masks through `mid-raster` (`Canvas::draw_mask`), a 4 MiB cache keyed by font, glyph, size and quarter pixel, glyph runs (kind 5) drawn from it, and the lowering pass from text items; 30 + 9 new tests, 34 of 37 mutants caught first time and the other three dealt with [run]; the C ABI (interface version 2, 2026-12-06) carries a text handle with fonts and the cache and a render call for text, and the wasm32 build draws the text scene to the x86_64 hash [run]; the host still draws its own text, nothing on the phone | A4 |
 | Events, focus, scroll physics, touch inertia | tap, drag and pinch exist in the editor; the rest not started | A5 |
 | Widget kit (eight pieces) | not started | A6 |
 | `.mxui` v1: prefabs with inheritance, expressions, bindings | the loader exists without them | A7 |
@@ -96,11 +96,14 @@ the roadmap, section "Decisions needed from the maintainer".
 
 ## 7. Next five actions
 
-1. **A4, the rest of text.** Built: `mid-text` (first slice, `docs/mid-text.md`) and, in `mid-paint-cpu`, glyph masks with
-   a cache, glyph runs (kind 5) and the lowering pass (second slice, 2026-12-05). What is left, in order: the C interface
-   with a handle that holds fonts and the cache, so the CPU path draws its own text and the host stops drawing it over the
-   texture; the editor and `mid-ui` using this measure in place of the host's callback; the Latin glyph probe on the
-   phone, where measure and drawing must agree to the pixel.
+1. **A4, the rest of text.** Built: `mid-text` (first slice, `docs/mid-text.md`); in `mid-paint-cpu`, glyph masks with a
+   cache, glyph runs (kind 5) and the lowering pass (second slice, 2026-12-05); and the C interface with a text handle that
+   holds fonts and the cache (2026-12-06). What is left, in order: the Android host making a handle, adding its font and
+   drawing text through `mid_cpu_render_text`, so the CPU path stops drawing text over the texture; the editor and `mid-ui`
+   using this measure in place of the host's callback; the Latin glyph probe on the phone, where measure and drawing must
+   agree to the pixel. Beside it, from the maintainer's wish for something like TextMesh Pro: `docs/research-ui-text-assets.md`
+   (2026-12-06) reads that package and proposes font assets, a fallback chain, styled spans and a tag subset, style
+   sheets and an import command, with five questions for the maintainer.
 2. **A3, the speed of the CPU backend: parked by the owner on 2026-12-03.** The backend is wired into the Android host
    and runs on the phone (the 32-bit ARM build draws its self-test scene to the pinned hash, and its picture is right).
    It is 3 to 7 times slower than raylib's drawing there, about 9 times slower than the sandbox on every part, and the

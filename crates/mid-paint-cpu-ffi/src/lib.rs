@@ -6,7 +6,9 @@
 //!
 //! One call draws a whole paint list into a pixel buffer the host owns. Every
 //! exported function runs its body inside `catch_unwind`, so a panic never
-//! unwinds into C; it comes back as [`MID_CPU_PANIC`]. The header is
+//! unwinds into C; it comes back as [`MID_CPU_PANIC`]. Version 2 adds a text
+//! handle that holds fonts and the glyph cache, and a render call that draws
+//! text items with it; the version 1 functions and structs are unchanged. The header is
 //! `include/mid_paint_cpu.h`. The same functions are the wasm export: compiled
 //! for `wasm32-unknown-unknown` they work on the module's linear memory, and
 //! [`mid_cpu_alloc`] and [`mid_cpu_free`] let a JavaScript host make room in it.
@@ -15,13 +17,15 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use mid_math::Color32;
 use mid_paint_cpu::{
-    render, GlyphPos, PaintItem, PaintView, KIND_CUSTOM, KIND_GLYPHS, KIND_LINE, KIND_POP_CLIP, KIND_PUSH_CLIP,
-    KIND_RECT, KIND_TEXT,
+    lower_text, render, render_with_text, GlyphPos, PaintItem, PaintView, Report, TextContext,
+    KIND_CUSTOM, KIND_GLYPHS, KIND_LINE, KIND_POP_CLIP, KIND_PUSH_CLIP, KIND_RECT, KIND_TEXT,
 };
 use mid_raster::{BlendSpace, Canvas, SurfaceMut};
+use mid_paint_cpu::text::DEFAULT_CACHE_BYTES;
+use mid_text::{Font, FontId};
 
 /// The version of this C interface. It changes when a function or a struct does.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 /// The call succeeded.
 pub const MID_CPU_OK: i32 = 0;
@@ -31,6 +35,8 @@ pub const MID_CPU_BAD_ARGUMENT: i32 = 1;
 pub const MID_CPU_BAD_SURFACE: i32 = 2;
 /// A panic was caught inside the call.
 pub const MID_CPU_PANIC: i32 = 3;
+/// A font could not be read: the bytes are not a font `mid-text` accepts.
+pub const MID_CPU_BAD_FONT: i32 = 4;
 
 /// Blend in linear light instead of sRGB.
 pub const MID_CPU_FLAG_LINEAR: u32 = 1;
@@ -107,13 +113,98 @@ pub extern "C" fn mid_cpu_abi_version() -> u32 {
     ABI_VERSION
 }
 
+/// What the two render calls share. `text` is the handle's context, the host's
+/// text pool and the font text items are shaped in, or `None` for version 1
+/// behavior (text and glyph items skipped and counted).
+///
+/// # Safety
+/// As [`mid_cpu_render`] for every pointer argument.
+#[allow(clippy::too_many_arguments)]
+unsafe fn render_common(
+    items: *const PaintItem,
+    item_count: usize,
+    glyphs: *const GlyphPos,
+    glyph_count: usize,
+    pixels: *mut u8,
+    pixels_len: usize,
+    width: u32,
+    height: u32,
+    stride: usize,
+    clear_rgba: u32,
+    flags: u32,
+    slots: *mut MidCpuSlot,
+    slot_cap: usize,
+    text: Option<(&mut TextContext, &[u8], FontId)>,
+) -> Result<(Report, u32), i32> {
+    let empty = width == 0 || height == 0;
+    if (pixels.is_null() && !empty && pixels_len > 0)
+        || (items.is_null() && item_count > 0)
+        || (glyphs.is_null() && glyph_count > 0)
+        || too_big(item_count, std::mem::size_of::<PaintItem>())
+        || too_big(glyph_count, std::mem::size_of::<GlyphPos>())
+        || pixels_len > isize::MAX as usize
+    {
+        return Err(MID_CPU_BAD_ARGUMENT);
+    }
+    // SAFETY: the caller promised each region is readable or writable for
+    // its length and that they do not overlap; null with a zero length is
+    // turned into an empty slice below.
+    let items: &[PaintItem] =
+        if item_count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(items, item_count) } };
+    let glyphs: &[GlyphPos] =
+        if glyph_count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(glyphs, glyph_count) } };
+    let buf: &mut [u8] =
+        if pixels_len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(pixels, pixels_len) } };
+
+    let Some(mut surface) = SurfaceMut::new(buf, width, height, stride) else {
+        return Err(MID_CPU_BAD_SURFACE);
+    };
+    if flags & MID_CPU_FLAG_NO_CLEAR == 0 {
+        surface.clear(Color32::from_u32_rgba(clear_rgba));
+    }
+    let space = if flags & MID_CPU_FLAG_LINEAR != 0 { BlendSpace::Linear } else { BlendSpace::Srgb };
+    let mut canvas = Canvas::new(surface).with_blend_space(space);
+    let (r, dropped) = match text {
+        None => (render(&mut canvas, &PaintView { items, glyphs }), 0),
+        Some((ctx, pool, font)) => {
+            // Text items become glyph items whose entries are appended after the host's own glyph pool.
+            let lowered = lower_text(items, pool, ctx.fonts(), font, glyphs.len());
+            let mut all = Vec::with_capacity(glyphs.len() + lowered.glyphs.len());
+            all.extend_from_slice(glyphs);
+            all.extend_from_slice(&lowered.glyphs);
+            (render_with_text(&mut canvas, &PaintView { items: &lowered.items, glyphs: &all }, ctx), lowered.dropped)
+        }
+    };
+
+    if !slots.is_null() {
+        for (i, s) in r.slots.iter().take(slot_cap).enumerate() {
+            let out = MidCpuSlot {
+                id: s.id,
+                x: s.x,
+                y: s.y,
+                w: s.w,
+                h: s.h,
+                clip_x0: s.clip.x0,
+                clip_y0: s.clip.y0,
+                clip_x1: s.clip.x1,
+                clip_y1: s.clip.y1,
+            };
+            // SAFETY: `i < slot_cap`, and `slots` is writable for `slot_cap` entries.
+            unsafe { slots.add(i).write(out) };
+        }
+    }
+    Ok((r, dropped))
+}
+
 /// Draws a paint list into a pixel buffer.
 ///
 /// The buffer is `RGBA8`, bytes in the order R, G, B, A, rows `stride` bytes
 /// apart, `pixels_len` bytes long. Unless `MID_CPU_FLAG_NO_CLEAR` is set it is
 /// cleared to `clear_rgba` (`0xRRGGBBAA`) first. Custom rectangles are written
 /// to `slots`, at most `slot_cap` of them; `report.slot_count` says how many
-/// there were. `glyphs`, `slots` and `report` may be NULL when unused.
+/// there were. `glyphs`, `slots` and `report` may be NULL when unused. Text and
+/// glyph items are skipped and counted: this call has no fonts. See
+/// [`mid_cpu_render_text`] for the call that draws them.
 ///
 /// # Safety
 /// `items` must point to `item_count` readable `PaintItem`s (or be NULL when the
@@ -139,53 +230,17 @@ pub unsafe extern "C" fn mid_cpu_render(
     report: *mut MidCpuReport,
 ) -> i32 {
     let run = || -> i32 {
-        let empty = width == 0 || height == 0;
-        if (pixels.is_null() && !empty && pixels_len > 0)
-            || (items.is_null() && item_count > 0)
-            || (glyphs.is_null() && glyph_count > 0)
-            || too_big(item_count, std::mem::size_of::<PaintItem>())
-            || too_big(glyph_count, std::mem::size_of::<GlyphPos>())
-            || pixels_len > isize::MAX as usize
-        {
-            return MID_CPU_BAD_ARGUMENT;
-        }
-        // SAFETY: the caller promised each region is readable or writable for
-        // its length and that they do not overlap; null with a zero length is
-        // turned into an empty slice below.
-        let items: &[PaintItem] =
-            if item_count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(items, item_count) } };
-        let glyphs: &[GlyphPos] =
-            if glyph_count == 0 { &[] } else { unsafe { std::slice::from_raw_parts(glyphs, glyph_count) } };
-        let buf: &mut [u8] =
-            if pixels_len == 0 { &mut [] } else { unsafe { std::slice::from_raw_parts_mut(pixels, pixels_len) } };
-
-        let Some(mut surface) = SurfaceMut::new(buf, width, height, stride) else {
-            return MID_CPU_BAD_SURFACE;
+        // SAFETY: forwarded under the contract of this function.
+        let done = unsafe {
+            render_common(
+                items, item_count, glyphs, glyph_count, pixels, pixels_len, width, height, stride, clear_rgba, flags,
+                slots, slot_cap, None,
+            )
         };
-        if flags & MID_CPU_FLAG_NO_CLEAR == 0 {
-            surface.clear(Color32::from_u32_rgba(clear_rgba));
-        }
-        let space = if flags & MID_CPU_FLAG_LINEAR != 0 { BlendSpace::Linear } else { BlendSpace::Srgb };
-        let mut canvas = Canvas::new(surface).with_blend_space(space);
-        let r = render(&mut canvas, &PaintView { items, glyphs });
-
-        if !slots.is_null() {
-            for (i, s) in r.slots.iter().take(slot_cap).enumerate() {
-                let out = MidCpuSlot {
-                    id: s.id,
-                    x: s.x,
-                    y: s.y,
-                    w: s.w,
-                    h: s.h,
-                    clip_x0: s.clip.x0,
-                    clip_y0: s.clip.y0,
-                    clip_x1: s.clip.x1,
-                    clip_y1: s.clip.y1,
-                };
-                // SAFETY: `i < slot_cap`, and `slots` is writable for `slot_cap` entries.
-                unsafe { slots.add(i).write(out) };
-            }
-        }
+        let (r, _) = match done {
+            Ok(x) => x,
+            Err(code) => return code,
+        };
         if !report.is_null() {
             let out = MidCpuReport {
                 drawn: r.drawn,
@@ -198,6 +253,232 @@ pub unsafe extern "C" fn mid_cpu_render(
                 slot_count: r.slots.len() as u32,
             };
             // SAFETY: `report` is writable for one `MidCpuReport`.
+            unsafe { report.write(out) };
+        }
+        MID_CPU_OK
+    };
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or(MID_CPU_PANIC)
+}
+
+/// What a render with text did: the fields of [`MidCpuReport`] in the same
+/// order, then the text fields. A separate struct, so a host built for version 1
+/// that calls `mid_cpu_render` still passes the size it was built with.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MidCpuTextReport {
+    /// Items drawn (a text item that became a glyph item counts once).
+    pub drawn: u32,
+    /// Text items skipped; zero here, as text items are lowered first.
+    pub skipped_text: u32,
+    /// Glyph items skipped: the font, size, origin or glyph range could not be read.
+    pub skipped_glyphs: u32,
+    /// Items of an unknown kind skipped.
+    pub skipped_unknown: u32,
+    /// Pops with no clip open.
+    pub ignored_pops: u32,
+    /// Clips closed at the end.
+    pub closed_clips: u32,
+    /// Shapes that drew nothing because a value was bad.
+    pub skipped_shapes: u32,
+    /// How many custom rectangles the list held, which can exceed the room given.
+    pub slot_count: u32,
+    /// Glyphs blended, or found to have nothing to blend (a space).
+    pub glyphs: u32,
+    /// Glyphs of drawn runs left out: a position that is not finite or lies beyond 100,000 pixels, or a mask too big.
+    pub left_out_glyphs: u32,
+    /// Text items dropped before drawing: not UTF-8, a range outside the pool, a size or origin that is not finite
+    /// and positive, or a default font the handle does not have.
+    pub dropped_text: u32,
+}
+
+/// Fonts and the glyph cache, for drawing text. Opaque to C: made by
+/// [`mid_cpu_text_new`], freed by [`mid_cpu_text_free`]. One thread at a time.
+#[derive(Debug)]
+pub struct MidCpuText {
+    ctx: TextContext,
+}
+
+/// What the cache of a handle has done, and holds.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MidCpuTextStats {
+    /// Masks found.
+    pub hits: u64,
+    /// Masks made.
+    pub misses: u64,
+    /// Times the cache was emptied because the next mask did not fit.
+    pub clears: u64,
+    /// Masks made and used once because they were too big to keep.
+    pub uncached: u64,
+    /// Bytes charged for the masks held.
+    pub cache_bytes: u64,
+    /// Masks held.
+    pub cache_entries: u64,
+}
+
+/// Makes a text handle whose glyph cache holds about `cache_bytes` bytes (0 for
+/// the default, 4 MiB). Returns NULL only if a panic was caught.
+#[no_mangle]
+pub extern "C" fn mid_cpu_text_new(cache_bytes: usize) -> *mut MidCpuText {
+    catch_unwind(|| {
+        let limit = if cache_bytes == 0 { DEFAULT_CACHE_BYTES } else { cache_bytes };
+        let ctx = TextContext::with_cache_limit(mid_text::Fonts::new(), limit);
+        Box::into_raw(Box::new(MidCpuText { ctx }))
+    })
+    .unwrap_or(std::ptr::null_mut())
+}
+
+/// Frees a handle from [`mid_cpu_text_new`]. NULL is allowed.
+///
+/// # Safety
+/// `text` must be NULL or a handle from `mid_cpu_text_new`, not freed before and
+/// not in use by another thread.
+#[no_mangle]
+pub unsafe extern "C" fn mid_cpu_text_free(text: *mut MidCpuText) {
+    if text.is_null() {
+        return;
+    }
+    // SAFETY: by the contract above this is the box `mid_cpu_text_new` leaked.
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(text) })));
+}
+
+/// Adds a TrueType font to the handle and writes its id to `out_id` (NULL
+/// allowed). The bytes are copied; the caller keeps its buffer. Ids are 0, 1, 2
+/// and so on in the order added. A collection gives its first font. Returns
+/// `MID_CPU_BAD_FONT` if the bytes are not a font `mid-text` accepts (OpenType
+/// with CFF outlines is not).
+///
+/// # Safety
+/// `text` must be a live handle, `bytes` readable for `len` bytes (or NULL with a
+/// length of zero, which is a bad font), `out_id` NULL or writable for one `u32`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_cpu_text_add_font(text: *mut MidCpuText, bytes: *const u8, len: usize, out_id: *mut u32) -> i32 {
+    let run = || -> i32 {
+        if text.is_null() || (bytes.is_null() && len > 0) || too_big(len, 1) {
+            return MID_CPU_BAD_ARGUMENT;
+        }
+        // SAFETY: `bytes` is readable for `len` bytes by the contract; a zero length gives an empty slice.
+        let data: Vec<u8> = if len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(bytes, len) }.to_vec() };
+        let Ok(font) = Font::parse(data) else {
+            return MID_CPU_BAD_FONT;
+        };
+        // SAFETY: `text` is a live handle by the contract.
+        let id = unsafe { &mut *text }.ctx.add_font(font);
+        if !out_id.is_null() {
+            // SAFETY: `out_id` is writable for one `u32`.
+            unsafe { out_id.write(id.0) };
+        }
+        MID_CPU_OK
+    };
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or(MID_CPU_PANIC)
+}
+
+/// Empties the glyph cache. The counters in [`MidCpuTextStats`] stay.
+///
+/// # Safety
+/// `text` must be a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn mid_cpu_text_clear_cache(text: *mut MidCpuText) -> i32 {
+    if text.is_null() {
+        return MID_CPU_BAD_ARGUMENT;
+    }
+    // SAFETY: `text` is a live handle by the contract.
+    catch_unwind(AssertUnwindSafe(|| unsafe { &mut *text }.ctx.clear_cache())).map_or(MID_CPU_PANIC, |_| MID_CPU_OK)
+}
+
+/// Writes what the cache has done and holds to `out`.
+///
+/// # Safety
+/// `text` must be a live handle and `out` writable for one `MidCpuTextStats`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_cpu_text_stats(text: *const MidCpuText, out: *mut MidCpuTextStats) -> i32 {
+    if text.is_null() || out.is_null() {
+        return MID_CPU_BAD_ARGUMENT;
+    }
+    // SAFETY: `text` is a live handle by the contract.
+    let cache = unsafe { &*text }.ctx.cache();
+    let st = cache.stats();
+    let v = MidCpuTextStats {
+        hits: st.hits,
+        misses: st.misses,
+        clears: st.clears,
+        uncached: st.uncached,
+        cache_bytes: cache.bytes() as u64,
+        cache_entries: cache.len() as u64,
+    };
+    // SAFETY: `out` is writable for one `MidCpuTextStats`.
+    unsafe { out.write(v) };
+    MID_CPU_OK
+}
+
+/// Draws a paint list into a pixel buffer like [`mid_cpu_render`], and draws its
+/// text. Each text item (kind 4) is shaped in the font `default_font` (an id
+/// from `mid_cpu_text_add_font`) with its top left at `(a, b)` and `extra` for
+/// the em size in pixels, and drawn from the handle's glyph cache; its bytes are
+/// `text_len` bytes of UTF-8 at `text_start` in `text_pool`. Glyph items (kind 5)
+/// read their entries from `glyphs` and the font index in `c`. A text item that
+/// cannot be drawn is dropped and counted in `report->dropped_text`.
+///
+/// # Safety
+/// As [`mid_cpu_render`], and `text` must be a live handle not in use by another
+/// thread, `text_pool` readable for `text_pool_len` bytes (or NULL with a length
+/// of zero) and `report` writable for one `MidCpuTextReport`.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn mid_cpu_render_text(
+    text: *mut MidCpuText,
+    items: *const PaintItem,
+    item_count: usize,
+    text_pool: *const u8,
+    text_pool_len: usize,
+    default_font: u32,
+    glyphs: *const GlyphPos,
+    glyph_count: usize,
+    pixels: *mut u8,
+    pixels_len: usize,
+    width: u32,
+    height: u32,
+    stride: usize,
+    clear_rgba: u32,
+    flags: u32,
+    slots: *mut MidCpuSlot,
+    slot_cap: usize,
+    report: *mut MidCpuTextReport,
+) -> i32 {
+    let run = || -> i32 {
+        if text.is_null() || (text_pool.is_null() && text_pool_len > 0) || too_big(text_pool_len, 1) {
+            return MID_CPU_BAD_ARGUMENT;
+        }
+        // SAFETY: `text_pool` is readable for its length by the contract; a zero length gives an empty slice.
+        let pool: &[u8] = if text_pool_len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(text_pool, text_pool_len) } };
+        // SAFETY: `text` is a live handle, not shared across threads, by the contract.
+        let ctx = unsafe { &mut (*text).ctx };
+        // SAFETY: forwarded under the contract of this function.
+        let done = unsafe {
+            render_common(
+                items, item_count, glyphs, glyph_count, pixels, pixels_len, width, height, stride, clear_rgba, flags,
+                slots, slot_cap, Some((ctx, pool, FontId(default_font))),
+            )
+        };
+        let (r, dropped) = match done {
+            Ok(x) => x,
+            Err(code) => return code,
+        };
+        if !report.is_null() {
+            let out = MidCpuTextReport {
+                drawn: r.drawn,
+                skipped_text: r.skipped_text,
+                skipped_glyphs: r.skipped_glyphs,
+                skipped_unknown: r.skipped_unknown,
+                ignored_pops: r.canvas.ignored_pops,
+                closed_clips: r.canvas.closed_clips,
+                skipped_shapes: r.canvas.skipped_shapes,
+                slot_count: r.slots.len() as u32,
+                glyphs: r.glyphs,
+                left_out_glyphs: r.left_out_glyphs,
+                dropped_text: dropped,
+            };
+            // SAFETY: `report` is writable for one `MidCpuTextReport`.
             unsafe { report.write(out) };
         }
         MID_CPU_OK
@@ -276,4 +557,64 @@ pub fn selftest_items() -> Vec<PaintItem> {
         it(99, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0),
         it(KIND_RECT, 0xFF000080, 0.0, 0.0, 6.0, 6.0, 0.0, 0, 0),
     ]
+}
+
+/// Width of the text self-test scene.
+pub const SELFTEST_TEXT_WIDTH: u32 = 200;
+/// Height of the text self-test scene.
+pub const SELFTEST_TEXT_HEIGHT: u32 = 80;
+/// The color the text self-test scene is cleared to.
+pub const SELFTEST_TEXT_CLEAR: u32 = 0x1018_30FF;
+/// The FNV-1a 64 hash of the text self-test scene's pixels, drawn with the
+/// bundled `DejaVuSans.ttf` as font 0 and cleared to [`SELFTEST_TEXT_CLEAR`].
+/// Pinned on x86_64 Linux; the phone and wasm compare against it.
+pub const SELFTEST_TEXT_HASH: u64 = 0x799f_30c4_68f5_e2b1;
+
+/// The bytes of the text self-test scene's text pool: two lines, the first 19 bytes, a newline, the second 19.
+pub const SELFTEST_TEXT_POOL: &[u8] = b"The quick brown fox\nAV To Wa jumps 0123";
+
+/// The text self-test scene: a rounded panel and two text items, to be drawn
+/// with [`mid_cpu_render_text`] with font 0 the bundled DejaVu Sans, into a
+/// `SELFTEST_TEXT_WIDTH` by `SELFTEST_TEXT_HEIGHT` buffer cleared to
+/// `SELFTEST_TEXT_CLEAR`, with `SELFTEST_TEXT_POOL` as the text pool.
+pub fn selftest_text_items() -> Vec<PaintItem> {
+    let it = |kind, color, a, b, c, d, extra, ts, tl| PaintItem { kind, color, a, b, c, d, extra, text_start: ts, text_len: tl };
+    vec![
+        it(KIND_RECT, 0x203060FF, 2.0, 2.0, 196.0, 76.0, 6.0, 0, 0),
+        it(KIND_TEXT, 0xF0F0F0FF, 8.0, 6.0, 0.0, 0.0, 14.0, 0, 19),
+        it(KIND_TEXT, 0xFFC040FF, 8.5, 40.0, 0.0, 0.0, 12.0, 20, 19),
+    ]
+}
+
+/// Fills `out` with the text self-test items and returns how many there are (3),
+/// writing at most `cap` of them.
+///
+/// # Safety
+/// `out` must be NULL or writable for `cap` `PaintItem`s.
+#[no_mangle]
+pub unsafe extern "C" fn mid_cpu_selftest_text_items(out: *mut PaintItem, cap: usize) -> usize {
+    let list = selftest_text_items();
+    if !out.is_null() {
+        for (i, it) in list.iter().take(cap).enumerate() {
+            // SAFETY: `i < cap` and `out` is writable for `cap` items.
+            unsafe { out.add(i).write(*it) };
+        }
+    }
+    list.len()
+}
+
+/// Copies the text self-test scene's text pool to `out` (at most `cap` bytes)
+/// and returns its length (39).
+///
+/// # Safety
+/// `out` must be NULL or writable for `cap` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mid_cpu_selftest_text_pool(out: *mut u8, cap: usize) -> usize {
+    if !out.is_null() {
+        for (i, b) in SELFTEST_TEXT_POOL.iter().take(cap).enumerate() {
+            // SAFETY: `i < cap` and `out` is writable for `cap` bytes.
+            unsafe { out.add(i).write(*b) };
+        }
+    }
+    SELFTEST_TEXT_POOL.len()
 }
