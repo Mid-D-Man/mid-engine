@@ -1,0 +1,305 @@
+# .github/workflows/mid-remote-test.yml
+# Tests for crates/mid-remote and the parts of mid-app and mid-time that were
+# changed for it. See docs/mid-remote.md, "CI and Workflows".
+#
+# Every check runs even when an earlier one fails, so one run reports all of
+# them; the last step then fails the run if any of them failed. rustfmt and
+# clippy are reported and do not fail the run.
+#
+# mid-ecs's own reflect_resource tests are in mid-ecs-test.yml, which already
+# runs with the reflect feature.
+#
+# Run: Actions -> "mid-remote Tests" -> Run workflow
+# DO NOT add push/pull_request triggers.
+
+name: mid-remote Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, i686-unknown-linux-gnu
+
+      - name: Get Rust version
+        id: rustver
+        run: echo "ver=$(rustc --version)" >> "$GITHUB_OUTPUT"
+
+      # The registry only, never target/ and never ~/.cargo/bin/, with a key
+      # scoped to this crate and OS (docs/RUST_AND_CRATE_GUIDELINES.md, section 7).
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-remote-${{ runner.os }}-${{ hashFiles('crates/mid-remote/Cargo.toml', 'crates/mid-ecs/Cargo.toml', 'crates/mid-app/Cargo.toml', 'crates/mid-reflect/Cargo.toml', 'crates/mid-collections/Cargo.toml', 'crates/mid-math/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-remote-${{ runner.os }}-
+
+      - name: Install valgrind and the 32-bit C toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq valgrind gcc-multilib
+          cargo --version
+
+      - name: Check formatting
+        id: fmt
+        continue-on-error: true
+        run: cargo fmt -p mid-remote -p mid-app -p mid-time --check
+
+      - name: Clippy
+        id: clippy
+        continue-on-error: true
+        run: cargo clippy -p mid-remote --features app --all-targets --no-deps -- -D warnings
+
+      - name: Tests (mid-remote, no features)
+        id: test_default
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-remote --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-default-raw.txt
+
+      - name: Tests (mid-remote, app feature)
+        id: test_app
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-remote --features app --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-app-raw.txt
+
+      - name: Tests (mid-app and mid-time)
+        id: test_support
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-app -p mid-time --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-support-raw.txt
+
+      # Three requests through the real program over a real pipe. The host
+      # exits when its input ends.
+      - name: Demo host over a pipe
+        id: demo
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo build -p mid-remote --features app --example headless
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"world.stats"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"world.query","params":{"with":["demo::Health"],"select":["demo::Health"]}}' \
+            '{"jsonrpc":"2.0","id":3,"method":"world.explode"}' \
+            | timeout 60 target/debug/examples/headless | tee demo-raw.txt
+          grep -q '"id":1,"result":{"tick"' demo-raw.txt
+          grep -q '"id":2,"result":{"total"' demo-raw.txt
+          grep -q '"id":3,"error":{"code":-32601' demo-raw.txt
+
+      - name: Build the libraries
+        id: ffi_build
+        continue-on-error: true
+        run: |
+          cargo build -p mid-remote
+          ls -lh target/debug/libmid_remote.so target/debug/libmid_remote.a
+
+      # libmid_remote carries the mid_ecs functions, so it is linked alone.
+      - name: Compile the C smoke test (shared and static)
+        id: compile
+        continue-on-error: true
+        run: |
+          mkdir -p ffi-smoke-build
+          gcc -o ffi-smoke-build/test_so crates/mid-remote/ffi-smoke-test/test.c \
+            -I crates/mid-remote/ffi-smoke-test -I crates/mid-ecs/ffi-smoke-test \
+            -L target/debug -lmid_remote -Wall -Wextra
+          gcc -o ffi-smoke-build/test_a crates/mid-remote/ffi-smoke-test/test.c \
+            -I crates/mid-remote/ffi-smoke-test -I crates/mid-ecs/ffi-smoke-test \
+            target/debug/libmid_remote.a -lpthread -ldl -lm -Wall -Wextra
+
+      - name: C smoke test against libmid_remote.so
+        id: c_so
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          LD_LIBRARY_PATH=target/debug ffi-smoke-build/test_so 2>&1 | tee ffi-smoke-so-raw.txt
+
+      - name: C smoke test against libmid_remote.a
+        id: c_a
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ffi-smoke-build/test_a 2>&1 | tee ffi-smoke-a-raw.txt
+
+      - name: C smoke test under valgrind
+        id: valgrind
+        continue-on-error: true
+        run: |
+          set +e
+          LD_LIBRARY_PATH=target/debug valgrind \
+            --error-exitcode=99 \
+            --leak-check=full \
+            --show-leak-kinds=definite \
+            --errors-for-leak-kinds=definite \
+            ffi-smoke-build/test_so > ffi-valgrind-stdout.txt 2> ffi-valgrind-raw.txt
+          status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          tail -n 20 ffi-valgrind-raw.txt
+          exit $status
+
+      # The line transport is not built for wasm32; the rest has to compile.
+      - name: Check wasm32
+        id: wasm
+        continue-on-error: true
+        run: |
+          cargo check -p mid-remote --target wasm32-unknown-unknown
+          cargo check -p mid-remote --features app --target wasm32-unknown-unknown
+
+      - name: Tests on 32-bit x86
+        id: i686
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-remote --features app --target i686-unknown-linux-gnu \
+            --color=never --no-fail-fast -- --show-output 2>&1 | tee test-i686-raw.txt
+
+      - name: Parse results to JSON
+        if: always()
+        env:
+          BUILD_NUM:    ${{ github.run_number }}
+          BRANCH:       ${{ github.ref_name }}
+          COMMIT:       ${{ github.sha }}
+          RUST_VERSION: ${{ steps.rustver.outputs.ver }}
+        run: |
+          python3 scripts/parse_test_results.py --crate mid-remote \
+            --build "$BUILD_NUM" --branch "$BRANCH" --commit "$COMMIT" \
+            --rust-version "$RUST_VERSION" --out mid-remote-test-results.json \
+            "test-default-raw.txt:no features" \
+            "test-app-raw.txt:app" \
+            "test-support-raw.txt:mid-app and mid-time" \
+            "test-i686-raw.txt:i686"
+
+      - name: Write results to job summary
+        if: always()
+        env:
+          VG_STATUS: ${{ steps.valgrind.outputs.status }}
+          OUTCOMES: >-
+            rustfmt=${{ steps.fmt.outcome }}
+            clippy=${{ steps.clippy.outcome }}
+            tests-no-features=${{ steps.test_default.outcome }}
+            tests-app=${{ steps.test_app.outcome }}
+            tests-mid-app-mid-time=${{ steps.test_support.outcome }}
+            demo-host=${{ steps.demo.outcome }}
+            library-build=${{ steps.ffi_build.outcome }}
+            c-compile=${{ steps.compile.outcome }}
+            c-shared=${{ steps.c_so.outcome }}
+            c-static=${{ steps.c_a.outcome }}
+            c-valgrind=${{ steps.valgrind.outcome }}
+            wasm32-check=${{ steps.wasm.outcome }}
+            i686-tests=${{ steps.i686.outcome }}
+        run: |
+          python3 - << 'PYEOF'
+          import json, os, sys
+
+          sys.path.insert(0, 'scripts')
+          from mid_ecs_ffi_results import parse_c_log, parse_valgrind
+
+          path = 'mid-remote-test-results.json'
+          result = json.load(open(path))
+          status = os.environ.get('VG_STATUS') or '127'
+          result['suites'] += [
+              parse_c_log('C smoke test (libmid_remote.so)', 'ffi-smoke-so-raw.txt'),
+              parse_c_log('C smoke test (libmid_remote.a)', 'ffi-smoke-a-raw.txt'),
+              parse_valgrind('ffi-valgrind-raw.txt', int(status)),
+          ]
+          for key in ('passed', 'failed', 'ignored'):
+              result['summary'][key] = sum(s[key] for s in result['suites'])
+          summary = result['summary']
+          summary['total'] = summary['passed'] + summary['failed'] + summary['ignored']
+          json.dump(result, open(path, 'w'), indent=2)
+
+          out = [f"## mid-remote Test Results, build #{result['build']}", '',
+                 f"Branch: `{result['branch']}` | Commit: `{result['commit']}` "
+                 f"| Rust: `{result['rust_version']}`", '',
+                 f"{summary['passed']} passed, {summary['failed']} failed, "
+                 f"{summary['ignored']} ignored", '',
+                 '| Step | Result |', '|---|---|']
+          for item in os.environ['OUTCOMES'].split():
+              name, _, outcome = item.partition('=')
+              mark = '✅' if outcome == 'success' else '❌'
+              out.append(f'| {name} | {mark} {outcome} |')
+          out += ['', '| Suite | Passed | Failed |', '|---|---|---|']
+          for s in result['suites']:
+              out.append(f"| {s['name']} | {s['passed']} | {s['failed']} |")
+          failures = [(s['name'], t) for s in result['suites'] for t in s['tests']
+                      if t['status'] == 'failed']
+          if failures:
+              out += ['', '### Failures', '']
+              for suite_name, t in failures:
+                  out.append(f"- **{suite_name} :: {t['name']}**")
+                  detail = (t.get('output') or '').strip().splitlines()
+                  if detail:
+                      out.append(f'  - `{detail[0]}`')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('\n'.join(out) + '\n')
+          PYEOF
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mid-remote-test-results-${{ github.run_number }}
+          path: |
+            mid-remote-test-results.json
+            test-default-raw.txt
+            test-app-raw.txt
+            test-support-raw.txt
+            test-i686-raw.txt
+            demo-raw.txt
+            ffi-smoke-so-raw.txt
+            ffi-smoke-a-raw.txt
+            ffi-valgrind-raw.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # Last, so that everything above has already reported.
+      - name: Fail the run if any check failed
+        if: always()
+        env:
+          GATED: >-
+            ${{ steps.test_default.outcome }}
+            ${{ steps.test_app.outcome }}
+            ${{ steps.test_support.outcome }}
+            ${{ steps.demo.outcome }}
+            ${{ steps.ffi_build.outcome }}
+            ${{ steps.compile.outcome }}
+            ${{ steps.c_so.outcome }}
+            ${{ steps.c_a.outcome }}
+            ${{ steps.valgrind.outcome }}
+            ${{ steps.wasm.outcome }}
+            ${{ steps.i686.outcome }}
+        run: |
+          for outcome in $GATED; do
+            if [ "$outcome" != "success" ]; then
+              echo "At least one check did not succeed. See the job summary."
+              exit 1
+            fi
+          done
+          python3 -c "
+          import json, sys
+          s = json.load(open('mid-remote-test-results.json'))['summary']
+          print(s)
+          sys.exit(1 if s['failed'] or not s['total'] else 0)
+          "
