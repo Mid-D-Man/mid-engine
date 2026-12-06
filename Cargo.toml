@@ -51,6 +51,7 @@ members = [
     "crates/mid-paint-cpu",
     "crates/mid-paint-cpu-ffi",
     "crates/mid-reflect",
+    "crates/mid-remote",
     "crates/mid-editor",
     "crates/mid-editor-ffi",
     "tools/mdix-compiler",
