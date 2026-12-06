@@ -1,0 +1,29 @@
+[package]
+name        = "mid-remote"
+version     = "0.0.1"
+edition     = "2021"
+description = "Remote protocol for Mid Engine: JSON-RPC 2.0 over a mid-ecs World's reflection layer (see docs/mid-remote.md)"
+
+[lib]
+name = "mid_remote"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+mid-ecs     = { path = "../mid-ecs", version = "0.1", features = ["reflect"] }
+mid-reflect = { path = "../mid-reflect", version = "0.1", features = ["math"] }
+mid-app     = { path = "../mid-app", version = "0.1", optional = true }
+
+[dev-dependencies]
+mid-math = { path = "../mid-math" }
+
+[features]
+default = []
+# `plugin.rs` (a mid-app plugin) and the `world.pause`/`resume`/`step` methods.
+app = ["dep:mid-app"]
+
+[[example]]
+name              = "headless"
+required-features = ["app"]
+
+[lints]
+workspace = true

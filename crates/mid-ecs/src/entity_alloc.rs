@@ -280,7 +280,11 @@ impl Entities {
 
     #[inline]
     pub(crate) fn is_alive(&self, entity: Entity) -> bool {
-        self.live.get(entity.index() as usize) == Some(&entity.generation())
+        // 0 marks a slot with nothing alive in it. No id is issued with it
+        // (generations are odd), but an `Entity` built from a number can
+        // carry it, and must not match such a slot.
+        let generation = entity.generation();
+        generation != 0 && self.live.get(entity.index() as usize) == Some(&generation)
     }
 
     /// How many entities are alive.
@@ -324,6 +328,36 @@ mod tests {
         assert_eq!((d.index(), d.generation()), (a.index(), 3));
         assert!(!e.is_alive(a) && !e.is_alive(b));
         assert!(e.is_alive(c) && e.is_alive(d));
+    }
+
+    #[test]
+    fn a_made_up_generation_0_never_matches_an_empty_slot() {
+        let mut e = Entities::new();
+        let freed = e.spawn();
+        let kept = e.spawn();
+        let reserved = e.reserve();
+        let later = e.spawn();
+        assert!(e.free(freed));
+        // A freed slot, a reserved one that was never adopted, live ones and
+        // one past the table.
+        for index in [
+            freed.index(),
+            reserved.entity().index(),
+            kept.index(),
+            later.index(),
+            100,
+        ] {
+            let made_up = Entity(id_of(index, 0));
+            assert!(!e.is_alive(made_up), "{made_up}");
+            assert!(!e.free(made_up), "{made_up}");
+        }
+        assert_eq!(e.len(), 2);
+        // The free stack was not touched: the freed slot comes back once.
+        let a = e.spawn();
+        let b = e.spawn();
+        assert_eq!((a.index(), a.generation()), (freed.index(), 3));
+        assert_ne!(a.index(), b.index());
+        assert_eq!(e.len(), 4);
     }
 
     #[test]

@@ -966,3 +966,164 @@ fn the_transform_plugin_turns_the_hierarchy_on_and_can_be_added_twice() {
         1.0
     );
 }
+
+// ── pause and step ───────────────────────────────────────────────────
+
+fn all_stages_logged() -> App {
+    let mut app = app_with_log();
+    app.add_systems(PreUpdate, pre)
+        .add_systems(Update, update)
+        .add_systems(Net, net)
+        .add_systems(Physics, physics)
+        .add_systems(PostUpdate, post);
+    app
+}
+
+fn take_log(app: &mut App) -> Vec<&'static str> {
+    std::mem::take(&mut app.world.get_resource_mut::<Log>().unwrap().0)
+}
+
+#[test]
+fn a_paused_app_runs_only_the_first_and_last_stage() {
+    let mut app = all_stages_logged();
+    app.pause();
+    assert!(app.is_paused());
+    app.update_with(one_step());
+    assert_eq!(take_log(&mut app), ["pre", "post"]);
+}
+
+#[test]
+fn resume_runs_everything_again() {
+    let mut app = all_stages_logged();
+    app.pause();
+    app.update_with(one_step());
+    take_log(&mut app);
+    app.resume();
+    assert!(!app.is_paused());
+    app.update_with(one_step());
+    assert_eq!(
+        take_log(&mut app),
+        ["pre", "update", "net", "physics", "post"]
+    );
+}
+
+#[test]
+fn a_step_runs_one_whole_frame_with_one_physics_run() {
+    let mut app = all_stages_logged();
+    app.step(1);
+    // A long real frame: only the fixed step counts.
+    app.update_with(ms(500));
+    assert_eq!(
+        take_log(&mut app),
+        ["pre", "update", "net", "physics", "post"]
+    );
+    app.update_with(ms(500));
+    assert_eq!(take_log(&mut app), ["pre", "post"]);
+    assert!(app.is_paused());
+}
+
+#[test]
+fn a_step_with_no_real_time_still_runs_physics_once() {
+    let mut app = all_stages_logged();
+    app.step(3);
+    for _ in 0..3 {
+        app.update_with(Duration::ZERO);
+        assert_eq!(
+            take_log(&mut app),
+            ["pre", "update", "net", "physics", "post"]
+        );
+    }
+}
+
+#[test]
+fn a_stepped_frame_has_the_fixed_step_as_its_delta() {
+    #[derive(Default)]
+    struct Deltas(Vec<Duration>);
+    let mut app = App::new();
+    app.insert_resource(Deltas::default());
+    app.add_systems(Update, |clock: Res<Clock>, mut seen: ResMut<Deltas>| {
+        seen.0.push(clock.delta());
+    });
+    let step = app
+        .world
+        .get_resource::<FixedTimestep>()
+        .unwrap()
+        .step_duration();
+
+    app.step(1);
+    app.update_with(ms(500));
+    assert_eq!(app.world.get_resource::<Deltas>().unwrap().0, [step]);
+    assert_eq!(app.world.get_resource::<Clock>().unwrap().elapsed(), step);
+}
+
+#[test]
+fn paused_time_is_not_caught_up_on_resume() {
+    let mut app = all_stages_logged();
+    app.pause();
+    for _ in 0..10 {
+        app.update_with(ms(100));
+    }
+    app.resume();
+    take_log(&mut app);
+    app.update_with(Duration::ZERO);
+    assert_eq!(take_log(&mut app), ["pre", "update", "net", "post"]);
+}
+
+#[test]
+fn a_pause_asked_for_in_pre_update_applies_to_that_frame() {
+    let mut app = all_stages_logged();
+    app.add_systems(PreUpdate, |world: &mut World| {
+        world.get_resource_mut::<PauseControl>().unwrap().pause();
+    });
+    app.update_with(one_step());
+    assert_eq!(take_log(&mut app), ["pre", "post"]);
+}
+
+#[test]
+fn state_transitions_wait_for_a_step() {
+    let mode = |app: &App| {
+        app.world
+            .get_resource::<State<Mode>>()
+            .unwrap()
+            .get()
+            .clone()
+    };
+    let mut app = App::new();
+    app.init_state::<Mode>();
+    app.update_with(Duration::ZERO);
+    app.pause();
+    app.world
+        .get_resource_mut::<NextState<Mode>>()
+        .unwrap()
+        .set(Mode::Play);
+    app.update_with(Duration::ZERO);
+    assert_eq!(mode(&app), Mode::Menu);
+    app.step(1);
+    app.update_with(Duration::ZERO);
+    assert_eq!(mode(&app), Mode::Play);
+}
+
+#[test]
+fn a_running_app_never_marks_the_pause_control_changed() {
+    let mut app = App::new();
+    app.update_with(one_step());
+    let mut tracker = mid_ecs::ChangeTracker::new();
+    tracker.update(&app.world);
+    app.update_with(one_step());
+    app.update_with(one_step());
+    assert!(!app.world.resource_changed::<PauseControl>(&tracker));
+}
+
+#[test]
+fn a_world_without_the_control_runs_normally() {
+    let mut app = all_stages_logged();
+    app.world.remove_resource::<PauseControl>();
+    assert!(!app.is_paused());
+    app.update_with(one_step());
+    assert_eq!(
+        take_log(&mut app),
+        ["pre", "update", "net", "physics", "post"]
+    );
+    app.pause();
+    assert!(app.is_paused());
+}

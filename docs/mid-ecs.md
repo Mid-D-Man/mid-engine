@@ -3461,7 +3461,7 @@ changes below.
 - **The live table** (`Entities`, owned by the `World`): `live[index]` is the
   generation of the entity alive at that index, 0 if none, plus a count. Only
   the world writes it, so it needs no synchronisation. `is_alive` is one bounds
-  check and one comparison, as before.
+  check and two comparisons (the second came with the generation 0 fix below).
 
 A reserved id is a `ReservedEntity`. It is not alive (`World::is_alive` is
 `false`) until the world adopts it: `World::spawn_reserved`,
@@ -3577,6 +3577,24 @@ exist yet.
 **Not done.** A lock-free allocator (above). Reserving ids in bulk
 (`reserve_many`). A `Commands` benchmark. Whether the `Arc` clone per queued spawn is worth removing.
 (`docs/architecture.md`'s row for `mid-collections` was corrected in the same pass.)
+
+**Fix (2026-12-05): generation 0 was alive for an empty slot.** The live table
+holds 0 for an index with nothing alive in it, and `is_alive` only compared the
+table's entry with the id's generation. No id is issued with generation 0, but
+`Entity::from_ffi` builds one from any number below 2^32, so such a number passed
+as alive for a freed or never-adopted slot. `despawn` then freed the slot a
+second time: the entity count went wrong, and in a release build two later spawns
+landed in the same slot (a debug build panicked in `make_live` at the next spawn).
+Reachable from `from_ffi`, the C API and, through reflection, any number a client
+sends. `is_alive` now refuses generation 0.
+- **Found by** random requests against the remote protocol (`docs/mid-remote.md`,
+  "Verification"). Hand-written tests passed made-up numbers only to worlds with
+  no empty slot at that index.
+- **Cost** (callgrind, `diag_ir_ops`, main against the fix): `get` 108 to 110
+  instructions per lookup; the other modes move between -2 and +5.5.
+- **Tests:** `a_made_up_generation_0_never_matches_an_empty_slot` in
+  `entity_alloc.rs`, `a_small_number_cannot_stand_for_an_empty_slot` in
+  `mid-remote`. Both fail without the fix.
 
 ### Relationships: `relationship.rs` (`Relationship`, `RelationshipTarget`)
 
@@ -6009,4 +6027,4 @@ platform-specific. The 32-bit job (i686) has not run either; the code converts c
 the erased Shell column so a Shell-only query need not visit every entity. A prepared query that
 is built once and run many times (the terms are cheap to resolve, so none was added). Value
 filters (`hp < 10`), sorting, and aggregation. A cursor for paging (`offset` costs a pass over the
-tables that come before it). The remote `world.query` method (gap 3).
+tables that come before it). (The remote `world.query` method came later: `docs/mid-remote.md`.)

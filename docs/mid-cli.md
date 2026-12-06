@@ -16,8 +16,8 @@ two clients of that protocol (`docs/roadmap.md`, Decision 8). Both rely on `mid-
 write a world by name, which keeps what the command line can do close to what the editor can do.
 
 **Status.** Phase 1 is built: `doctor`, `check`, `test`, `docs lint`, `apply` and `deliver`. The
-world commands (phase 2 onward) wait for the remote protocol; the ECS bridge they need is built
-(`docs/mid-ecs-reflect.md`).
+world commands (phase 2 onward) are not built; the remote protocol (`docs/mid-remote.md`) and
+the ECS bridge they need are built (`docs/mid-ecs-reflect.md`).
 The crate lives in `tools/mid-cli` as its own workspace, so it adds nothing to the engine's root
 `Cargo.toml`.
 
@@ -84,8 +84,8 @@ removes a class of mistake and makes the next session cheaper.
   does not depend on it, which keeps the binary buildable wherever the engine is.
 - **`mid-reflect`** gives the command line its `Value` and JSON writer. It is the only engine
   crate the phase 1 commands use.
-- **The remote protocol** (`mid-remote`, Decision 8) is what `mid world` will speak. Until it
-  exists only the phase 1 commands are possible, and they need nothing else from the engine.
+- **The remote protocol** (`mid-remote`, Decision 8, `docs/mid-remote.md`) is what `mid world`
+  will speak. It is built; the `mid world` and `mid rpc` commands are not.
 - **AI skills.** The repositories carry skill files for assistants (`mdix-scaffold/ai/claude/`). A
   skill file describing `mid`'s commands and conventions would let an assistant use it
   consistently. Where that file lives is open (below).

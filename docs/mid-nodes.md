@@ -78,8 +78,10 @@ Not inside `mid-ecs`, which stays generic, and not folded into `mid-app`. Same p
 match at each level. The ECS does not enforce unique sibling names, because enforcement would
 need a hook on every rename and every reparent, and a lookup that silently picks the first of
 two equal names is a known and documented behaviour. A lint ("no duplicate sibling names in
-this scene") can live in the scene tooling instead. **Needs your call:** Godot forbids
-duplicate sibling names; do you want that?
+this scene") can live in the scene tooling instead. **Decided 2026-12-04:** duplicate sibling
+names are allowed and the first match wins. The separator is `/`, and a path may also be given as
+a list of names (`["Player","Arm"]`), which allows a name that contains `/`. Godot, by
+comparison, forbids duplicate sibling names.
 
 ### N4. Node kinds are bundles, not types
 
@@ -148,7 +150,7 @@ Phase 1 is small and has no unmet dependency, so it can be built before reflecti
 ## Open questions for the maintainer
 
 1. Confirm N1 (nodes are entities), or say you want something else.
-2. Names unique among siblings or not (N3).
+2. Answered 2026-12-04: names need not be unique among siblings (N3).
 3. 2D nodes: wait for a 2D renderer (proposed), or define a 2D transform now (N4).
 4. Should UI screens ever be scenes (N8)?
 5. Scene format: DixScript for scene files (proposed), or something smaller for the first

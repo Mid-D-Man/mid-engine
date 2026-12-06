@@ -52,7 +52,7 @@ for them, so that README line looks stale; how complete the addons are was not c
 | Disabling | None [gap] | `Disabled` and `DefaultQueryFilters` [src] | `Disabled`, and `CanToggle` for one component [doc] |
 | Templates | None [gap] | Required components (`#[require]`) [src] | Prefabs, `IsA` inheritance, overrides, variants [doc] |
 | Reflection | `mid-reflect` plus the bridge in `mid-ecs` [src] | `bevy_reflect`, `ReflectComponent` [src] | The meta addon with a JSON serializer [doc] |
-| Remote access | None yet | `bevy_remote`: JSON-RPC 2.0 over HTTP, 20 methods [src] | A REST API, the explorer, statistics, alerts, shell sessions [doc] |
+| Remote access | None at the time of reading; `mid-remote` since 2026-12-05 (`docs/mid-remote.md`) | `bevy_remote`: JSON-RPC 2.0 over HTTP, 20 methods [src] | A REST API, the explorer, statistics, alerts, shell sessions [doc] |
 | Platforms | Pure Rust; `cargo check` for `wasm32` passes (run 2026-11-22) | Pure Rust, including `wasm32` and Android | C core built by `cc`; `wasm32-unknown-unknown` "in progress" in the binding README [doc] |
 | Rust floor | Does not build on 1.75 today (checked 2026-11-22: `mid-collections` and `rayon`) | `rust-version` 1.95 [src] | `rust-version` 1.88 in the published 0.2.2, edition 2024 [crates.io, checked 2026-11-29]; an earlier reading of the repository gave 1.97 |
 
@@ -330,7 +330,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 |---|---|---|---|---|
 | 1 | Run-time query by names, returning entities and values (**built 2026-12-03**) | Bevy `QueryBuilder`; flecs query language | The editor's query panel, the remote `world.query`, scripting | M |
 | 2 | Statistics: entity, archetype and table counts, per-system time (**built 2026-12-02**) | Flecs `stats` and `tables` endpoints | The explorer's right-hand panels, the Console tab, a remote `stats` call | S |
-| 3 | A remote protocol over the reflect API (JSON-RPC 2.0, stdio first) | `bevy_remote`; flecs REST | The command line's world commands, a desktop editor attached to a game, `+watch` | M |
+| 3 | A remote protocol over the reflect API (JSON-RPC 2.0, stdio first) (**built 2026-12-05**) | `bevy_remote`; flecs REST | The command line's world commands, a desktop editor attached to a game, `+watch` | M |
 | 4 | Names and paths | Flecs; Bevy has `Name` only | Addressing in the protocol, the inspector title, scenes (also `mid-nodes` N3) | M |
 | 5 | Reserved entity ids in `Commands` (**built 2026-11-30**) | Bevy; flecs | Handing a new id on within one system, spawning from other threads | M |
 | 6 | Disabling an entity | Bevy; flecs | The explorer's Disable button, Unity-style active toggles | S to M |
@@ -411,6 +411,12 @@ that stood here before.
    held in the World as a resource; a Mid-specific flat JSON shape; one C function,
    `mid_ecs_world_query_json` (`docs/mid-ecs.md`, "`dyn_query.rs`: run-time queries (gap 1)";
    `docs/mid-ecs-reflect.md`, "`reflect_query.rs`"). The order from here is 3, 4, 7, 6.
+   Gap 3 (tooling; built 2026-12-05): a new crate, `mid-remote` (`docs/mid-remote.md`). Answers to
+   questions 2 to 4: JSON-RPC 2.0 first, with a REST path model on top, proposed in
+   `docs/mid-remote.md` and not built (question 3); plain entity numbers, a string or array being reserved for paths
+   (question 4); for gap 4, `/` as the path separator with an array form, and duplicate sibling
+   names allowed, first match wins (question 2). Scope beyond Bevy's reflected operations:
+   `registry.schema`, `world.stats`, resources, a `+watch` change feed and `world.step`.
 
 
 ## Addendum: blaze-ecs (2026-11-25)

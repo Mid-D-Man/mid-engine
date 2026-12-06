@@ -97,7 +97,8 @@ driver. Then:
 
 `run_stages` runs `PreUpdate`, `StateTransition`, `Update`, `Net`, then asks `FixedTimestep` how many
 steps the frame's `Clock::delta` made ready and runs `Physics` that many times,
-then `PostUpdate`.
+then `PostUpdate`. While the app is paused only `PreUpdate` and `PostUpdate` run (see
+"`pause.rs`").
 
 **Decisions:**
 - **`Main` is a real schedule with one exclusive system**, as `docs/mid-ecs-schedule.md`
@@ -158,9 +159,45 @@ then `PostUpdate`.
   Nothing else in the workspace used `mid-app`, so nothing outside the crate
   changed.
 
+### `pause.rs`
+
+Built 2026-12-04 for `world.step` of the remote protocol (`docs/mid-remote.md`).
+
+**What it does:** the `PauseControl` resource, which `App::new` inserts: `pause`, `resume`,
+`step(n)`, `is_paused`, `pending_steps`. `App` has `pause`, `resume`, `step` and `is_paused` over
+it. While paused, a frame runs `PreUpdate` and `PostUpdate` only. A stepped frame runs every
+stage, with the clock's delta set to one fixed step (`Clock::set_delta`, `docs/mid-time.md`), so
+`Physics` runs exactly once.
+
+**Decisions** (the first was asked of the maintainer, the rest were not):
+
+- **`PreUpdate` and `PostUpdate` keep running,** so input and the remote protocol are still read
+  and transforms still composed after an edit. `StateTransition`, `Update`, `Net` and `Physics`
+  wait.
+- **The control is read after `PreUpdate`,** so a pause or step asked for there applies to the same
+  frame.
+- **One step per frame.** `step(n)` owes `n` frames, one per `update`. Steps add up and saturate.
+  A step asked for while running pauses first.
+- **`resume` drops steps still owed.** `pause` keeps them.
+- **Paused time is not caught up.** The fixed accumulator is not fed while paused, so resuming does
+  not run a burst of `Physics`.
+- **A world without the resource runs normally,** and an app that is never paused never marks it
+  changed.
+
+**Limits:**
+
+- `Clock` keeps ticking while paused, so `elapsed` includes paused time.
+- Readers of messages and removals in the held stages do not run, so those logs grow for as long
+  as the pause lasts.
+
+**Tests:** four unit tests in the file and ten in `tests.rs` (which stages run, resume, one whole
+stepped frame, a step with no real time, the delta and elapsed time of a stepped frame, no
+catch-up, a pause from `PreUpdate`, states waiting for a step, no change stamp while running, a
+world without the control). With them `mid-app` has 62 tests and 2 doctests.
+
 ### `tests.rs`
 
-48 tests and the doctest (two of them for `HierarchyPlugin`: it turns the hierarchy on, and adding it twice is harmless; three for `TransformPlugin`: it composes each frame, it composes what `Update` and `Physics` wrote in the same frame, and it turns the hierarchy on and can be added twice). Stage order whatever the order added; exclusive
+58 tests and the doctest (ten for pause and step, listed under "`pause.rs`"; two for `HierarchyPlugin`: it turns the hierarchy on, and adding it twice is harmless; three for `TransformPlugin`: it composes each frame, it composes what `Update` and `Physics` wrote in the same frame, and it turns the hierarchy on and can be added twice). Stage order whatever the order added; exclusive
 closures as systems; an empty app; order inside a stage (`before`, `after`,
 `chain`, sets, conditions) reaching the schedule through the app; a system on
 `Main`; a multi-threaded stage; the fixed timestep (one step per step's worth,
@@ -189,8 +226,9 @@ lifecycle observer sees spawns made by systems).
 - The 128 Hz network tick (see `labels.rs`).
 - A startup stage, a `Last` stage, schedule order as data. Add when something
   needs one.
-- Stepping, debug tooling, removing a system from a built schedule (named as out of
-  scope in `docs/mid-ecs-schedule.md`).
+- Stepping through a schedule system by system, debug tooling, removing a system from a built
+  schedule (named as out of scope in `docs/mid-ecs-schedule.md`). Stepping whole frames is built
+  ("`pause.rs`").
 - The `wasm32` build of any of this: `run_until` is `cfg`-ed out and `mid-time`'s
   wasm clock is the existing, unverified one (`docs/roadmap.md`, Decision 2).
 - Optimization. It is paused; nothing here was measured. One cost is known from
@@ -199,9 +237,8 @@ lifecycle observer sees spawns made by systems).
 
 ## CI and Workflows
 
-None yet. No workflow runs `cargo test -p mid-app` or the schedule tests in
-`mid-ecs`; `deploy-site.yml` runs only `mid-ecs`'s `ffi::` tests. Adding one is a
-`.github` change, delivered separately.
+No workflow of its own. `mid-remote-test.yml` runs `cargo test -p mid-app -p mid-time`, and
+`mid-ecs-32bit.yml` runs the `mid-app` tests on i686.
 
 ## Fixes and Problems
 
