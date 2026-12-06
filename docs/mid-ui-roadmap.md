@@ -208,6 +208,14 @@ glyph coverage at any pixel (ASCII, 10 to 48 px); 37 tests, 18 mutants caught [r
 and cached by the backend, the glyph-run paint kind and the lowering pass, the editor using this measure, and the probe
 on the phone. Sandbox probe numbers are in `docs/mid-text.md`.
 
+*Status 2026-12-05:* the second slice is built in `mid-paint-cpu` and `mid-raster` (`docs/mid-paint-cpu.md`, section
+`text.rs`): `Canvas::draw_mask`, glyph masks from `mid-text` outlines through `mid-raster`, a byte-bounded cache keyed by
+font, glyph, size and quarter pixel of x (the baseline snaps to a whole row), glyph runs (kind 5) with their pool, and
+the lowering pass from text items, with the measure and the drawn glyph positions equal bit for bit on 1,500 strings;
+39 new tests and 37 mutants [run]. Provisional choices to confirm with the owner: where the lowering lives, the quarter
+pixel step, and the text item's origin at the top of its line box. Not yet built: the C interface with fonts, the host
+no longer drawing text, the editor on this measure, and the probe on the phone.
+
 ### A5. Events, focus, scrolling, touch (roadmap U2)
 
 Needs B4 and A1. Hit order, focus, capture, scroll physics with touch inertia, the keypad as an in-UI widget.

@@ -23,9 +23,11 @@
 
 pub mod paint;
 pub mod render;
+pub mod text;
 
 pub use paint::{
     GlyphPos, PaintItem, PaintView, KIND_CUSTOM, KIND_GLYPHS, KIND_LINE, KIND_POP_CLIP, KIND_PUSH_CLIP,
     KIND_RECT, KIND_TEXT,
 };
-pub use render::{render, Report, Slot};
+pub use render::{render, render_with_text, Report, Slot};
+pub use text::{lower_text, CacheStats, GlyphCache, Lowered, TextContext};

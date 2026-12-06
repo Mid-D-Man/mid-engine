@@ -183,10 +183,10 @@ the shaper's glyphs); and measuring twice gives the same bits and every cluster 
 
 ## Not built yet
 
-- **The rest of A4:** glyph masks drawn through `mid-raster` and cached by the backend; the glyph-run paint kind
-  (kind 5) and a lowering pass from text items, with the glyph pool; the backend and the C interface reading them;
-  the host no longer drawing text itself; the editor and `mid-ui` using this measure instead of the host's callback; the
-  Latin glyph probe on the phone.
+- **The rest of A4.** Built since 2026-12-05, in `mid-paint-cpu` and not here (`docs/mid-paint-cpu.md`, section
+  `text.rs`): glyph masks drawn through `mid-raster` and cached, the glyph-run paint kind (kind 5) with the glyph pool, and
+  the lowering pass from text items. Still open: the C interface reading them, the host no longer drawing text itself;
+  the editor and `mid-ui` using this measure instead of the host's callback; the Latin glyph probe on the phone.
 - **Hinting.** Off only. D5 and A10 say a vertical-only light step comes first.
 - **Shaping beyond Latin:** GSUB and GPOS (ligatures, contextual kerning, marks), bidirectional text, Indic and
   Southeast Asian shaping, CJK, emoji (tiers T2 to T5 of `docs/research-ui-text.md`).

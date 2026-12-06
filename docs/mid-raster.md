@@ -230,7 +230,7 @@ length, no width, every argument NaN, infinite, beyond the fixed-point limit, a 
 ### `canvas.rs`
 
 **What it does:** `Canvas` ties a surface, a clip stack and a blend space together: `fill_rect`,
-`fill_rounded_rect`, `stroke_line`, `fill_path`, `push_clip`, `pop_clip`, `finish`, and `Stats`, which counts
+`fill_rounded_rect`, `stroke_line`, `fill_path`, `draw_mask`, `push_clip`, `pop_clip`, `finish`, and `Stats`, which counts
 what had to be ignored or repaired (pops with nothing open, clips closed at the end, shapes that drew nothing)
 as `docs/mid-ui-contracts.md` section 2.5 asks.
 
@@ -251,10 +251,19 @@ as `docs/mid-ui-contracts.md` section 2.5 asks.
   phone's screen size, old and new build alternating 8 times, minimum of each: 12 cubes 6.27 to 5.83 ms (1.08x),
   1,000 cubes 13.24 to 11.92 (1.11x), 37,000 lines 21.80 to 18.67 (1.17x) [run]. Counted by callgrind, the render takes
   10, 21 and 22 percent fewer instructions in those three [run].
+- **`draw_mask` (2026-12-05, A4).** A stored coverage `Mask` is blended in one color with the mask's pixel `(x, y)`
+  landing on the canvas pixel `(x + dx, y + dy)`, inside the clip in force. It exists for the glyph cache of
+  `mid-paint-cpu`: a mask is made once from a path and blended wherever the glyph is drawn. The blend of each pixel
+  is the one `fill_path` ends in, so a mask blended at a whole-pixel offset gives the bytes that filling the same path
+  at that offset gives (a translation by whole pixels is exact on the 24.8 grid). Offsets are added in 64 bits, so
+  any `dx` and `dy`, `i32::MIN` and `i32::MAX` included, is safe and draws nothing where nothing is visible. A mask
+  whose data is shorter than its region is refused and counted in `Stats::skipped_shapes`; an empty mask and a
+  transparent color draw nothing and are not errors. It blends pixel by pixel; runs of equal coverage are not
+  grouped, because speed is parked (2026-12-03).
 - Random garbage (3,000 shapes and clips built from random `f32` bit patterns, including NaN, infinities and
   huge values) neither panics nor hangs; that is tested.
 
-**Tests:** `tests/canvas.rs` (19 tests); `tests/fast_paths.rs` paints 40 sessions of 120 random lines through `stroke_line`
+**Tests:** `tests/canvas.rs` (19 tests); `tests/mask_blit.rs` (9 tests: a mask blended at five offsets, in linear light, under four clips and off every edge equals `fill_path` of the same path byte for byte; the pixels checked by hand against `over` at coverage 255, 128, 0 and 64 in both blend spaces; transparent color, empty mask, short data, offsets at the ends of the integer range, a region away from the origin); `tests/fast_paths.rs` paints 40 sessions of 120 random lines through `stroke_line`
 and through `fill_path` of the line, clips and translucent colors in both blend spaces, and compares bytes and
 skipped-shape counts; and `tests/golden.rs` with `tests/golden/scenes.rs`: a scene of rectangles,
 a rounded rectangle, a thick line, a star under even-odd, a ring, nested clips and translucent colors, drawn in
@@ -279,12 +288,16 @@ lines that does not build a polygon, which would change coverage values and so t
 
 Sandbox only, rustc 1.97.1:
 
-- **83 tests pass:** 15 blend, 19 canvas, 26 coverage, 5 fast paths, 9 sparse, 3 golden, 5 oracle, 1 doctest. The 69
+- **92 tests pass:** 15 blend, 19 canvas, 26 coverage, 5 fast paths, 9 mask blit, 9 sparse, 3 golden, 5 oracle, 1 doctest [run]. The 69
   older ones, golden hashes included, passed unchanged on the sparse accumulator, and the 78 of them on the three
   speed-ups of 2026-12-01.
 - **Mutants on the speed-ups:** 7, all caught: the closing-edge test inverted, an edge reversed, `stroke_line` dropping
   its fourth edge, the division truncating instead of flooring, the denominator cast to `i32` without the range check,
   the blend writing a wrong channel, and a span one pixel too long.
+- **Mutants on `draw_mask`:** 12 hand-made breakages (the x offset sign, the y offset dropped, the short-data test off by
+  one, each of the four clip edges removed, the row stride using the height, a row off by one, the skip not counted, the
+  width taken from a sum) and 11 are caught. The twelfth loosens the test for an empty region from `<=` to `<`; a region
+  of zero width then reaches the clip test, which returns, so the output cannot differ and the mutant is equivalent [run].
 - **The oracle, `tiny-skia` 0.11.4,** on a 32 by 32 surface, white on transparent, anti-aliasing on, the same
   control points. The table is the largest and the mean difference over the pixels either side touches, on the
   0 to 255 scale, and the ceiling the test holds:

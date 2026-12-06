@@ -19,11 +19,14 @@ What this slice is, against the A3 text of the roadmap:
 - **Built:** the backend; the C ABI with a header (`crates/mid-paint-cpu-ffi/include/mid_paint_cpu.h`); a wasm
   build of the C ABI that a JavaScript host drives, which hands back the pixels as the array an `ImageData`
   takes; golden hashes of the editor's real scenes; a timing example for the 1,000 and 5,000 cube scenes; the
-  contract's rules for kinds 5 and 6, unknown kinds and bad lists.
-- **Not built yet:** text, because the text crate does not exist (A4), so every image here is drawn without
-  text; glyph runs (kind 5 is skipped and counted); the browser step of putting the pixels into an
-  `ImageData` (the node check stops at the typed array); wiring the backend into the editor's hosts; a run on
-  the phone, which is the number the roadmap asks for.
+  contract's rules for kinds 5 and 6, unknown kinds and bad lists. Since 2026-12-05 (the second slice of A4): glyph
+  masks made from `mid-text` outlines through `mid-raster`, a byte-bounded cache of them, glyph runs (kind 5) drawn
+  from the cache, and a lowering pass from text items to glyph items, all in the new module `text.rs`.
+- **Not built yet:** the C ABI for text (the C call is stateless and has no fonts, so a host still gets glyph and
+  text items skipped and counted, and still draws its own text over the texture); the editor emitting glyph items and
+  measuring with `mid-text`; text in any image of this document (the golden scenes of the editor still have none); the
+  browser step of putting the pixels into an `ImageData` (the node check stops at the typed array); a run of the
+  glyph path on the phone, and its speed, which is parked by the owner (2026-12-03).
 
 ## Decisions
 
@@ -47,6 +50,34 @@ What this slice is, against the A3 text of the roadmap:
 - **A self-test scene in the C API.** `mid_cpu_selftest_items` fills a list of 11 items that covers every kind,
   an unknown kind, a clip, a translucent rounded rectangle, a line and a custom slot. Its 64 by 48 render has a
   pinned hash, so a host can check the whole path, header to pixels, with one call.
+
+- **Glyphs are drawn from masks, and a mask is made for a quarter pixel of x and a whole row of y (2026-12-05).** A
+  mask depends on the font, the glyph, the size and which quarter pixel the pen falls on; the whole-pixel part of the
+  position is applied when the mask is blended, so one mask serves every place the glyph is drawn at that size. x
+  snaps to the nearest quarter (halfway goes right) and the baseline snaps to the nearest row (halfway goes down the
+  screen). The advances stay unrounded in the measure and in the glyph positions, so a line's width is not changed
+  by drawing; only where each glyph's ink lands is. The choice is provisional (the owner has not been asked) and a
+  hinting step (H1) would replace the y snap. Quarter steps are the common default of software rasterizers: they cost
+  four masks a glyph at most, and the error of a quarter step is at most an eighth of a pixel [reasoned].
+- **The cache is bounded and emptied whole.** 4 MiB by default; a mask is charged its bytes plus 64; when the next one
+  does not fit the cache is cleared and the mask kept; a mask over an eighth of the budget is used once and not kept.
+  It cannot change a picture, only the time a picture takes, and a test draws the same scene with a 2 KiB cache and
+  with the default one. A smarter policy replaces `with_mask` without touching a caller.
+- **The text item's origin is the top of its line box.** A text item (kind 4) has its top left corner at `(a, b)` and
+  `extra` is the em size in pixels; lowering puts the first baseline at `b` plus the font's `hhea` ascent, and a hard
+  break puts the next line one line height below. The host's own text draw sits differently (raylib's `DrawTextEx` with
+  the atlas font), so a screen drawn by this path will place text a pixel or two away from the host's; the editor's
+  layout was made around the host, and A4's last step (the probe on the phone) is where that is looked at.
+- **Lowering lives here, not in the editor.** The contract says a lowering pass is a pure function from list to list. It
+  needs the paint vocabulary (which this crate owns a copy of) and the fonts, and `mid-text` cannot depend on the
+  editor's list, so the function sits beside the backend that reads its output. Provisional: a different home is a move
+  of one function.
+- **A glyph item that cannot be read is skipped and counted, an entry that cannot be drawn is left out and counted.**
+  Skipped (`skipped_glyphs`): no fonts were given, the font index is not an integer in range or not in the set, the
+  size is not finite and positive, the origin is not finite, the range lies outside the pool. Left out
+  (`left_out_glyphs`): a position that is not finite or lies beyond 100,000 pixels, and a glyph whose mask would pass 4
+  million pixels or whose em size passes 65,536. A glyph with no outline (a space) is drawn as nothing and counted in
+  `glyphs`.
 
 ## Modules
 
@@ -73,8 +104,13 @@ glyph position size).
 is the plain rectangle), a line through `stroke_line`, clips through the canvas's clip stack. Text and glyph
 items, unknown kinds and slots are counted. At the end the canvas closes any clip still open and counts them.
 
-`Report` holds `drawn`, `skipped_text`, `skipped_glyphs`, `skipped_unknown`, the `slots` (id, rectangle and
-clip) and the canvas's own `Stats` (pops with nothing open, clips closed at the end, shapes that drew nothing).
+`render_with_text(canvas, view, &mut TextContext)` is the same walk with glyph items (kind 5) drawn from the context's
+fonts and cache; `render` is it with no context, which skips and counts them as before. A drawn glyph item adds one
+to `drawn`.
+
+`Report` holds `drawn`, `skipped_text`, `skipped_glyphs`, `glyphs` and `left_out_glyphs` (since 2026-12-05),
+`skipped_unknown`, the `slots` (id, rectangle and clip) and the canvas's own `Stats` (pops with nothing open, clips
+closed at the end, shapes that drew nothing).
 
 **Tests:** `tests/render.rs` (12 tests: each kind, the color unpacking, rounding, clips, skipped items, slots with
 their clip, unknown kinds, bad lists, an empty list, the blend space, 5,000 items of random bit patterns) and
@@ -88,13 +124,52 @@ hashed with FNV-1a 64 and compared with a pinned value. The images contain no te
 `examples/time_phone.rs` is the same timing at the phone's screen size, 1080 by 2338 (see "On the phone"). It prints, for 12,
 1,000 and 5,000 cubes, the best time of the whole list and of its parts.
 
+### `text.rs`
+
+**What it does:** everything between a font and glyph pixels, over `mid-text` and `mid-raster`.
+`snap(x, y)` puts a pen position on the grid of masks. `glyph_mask(font, glyph, size, step)` builds the outline into a
+`mid-raster` path (y flipped, shifted by the quarter step), flattens it and rasterizes it with the non-zero rule into
+a `Mask` whose region is relative to the pen origin on the baseline. `GlyphCache` holds masks by font, glyph, size and
+step within a byte budget and counts hits, misses, clears and masks used once (`CacheStats`). `TextContext` owns the
+`Fonts` and a cache, and draws one glyph item. `lower_text(items, pool, fonts, font, glyph_base)` turns text items
+into glyph items with their glyph entries.
+
+**Decisions:** as in the list above. Beyond those:
+- **Glyph positions are sums in the measure's order.** The pen starts at 0 on each line and adds each glyph's advance
+  (the kerned `advance_px` the shaper stores) left to right in `f32`, the sum `mid-text` takes for a line's width, so
+  the last glyph's position plus its own advance is `Fonts::line_width` of the text bit for bit (contract rule 6; tested
+  on 1,500 strings in six sizes).
+- **The glyph item carries the font as an integer in `c`,** as the contract says, and the lowering takes one font for
+  the whole list (text items have no font field; `c` of a text item is unused). A list that needs several fonts needs
+  a text item with a font, which is a contract change not made here.
+- **No unsafe code, no new dependency beyond `mid-text`.** The crate stays free of `unsafe`.
+
+**Tests:** `tests/text.rs`, 30 tests. Snapping by hand: halves, negative positions, the limits, non-finite input. The
+mask: it lies above the baseline and a space has none; four quarter steps move the ink a quarter pixel each (on a 120
+px stem, within 0.03) and keep its amount (within 1 percent); unusable and oversize inputs give none. Drawing: a run
+equals the mask blended at five hand-snapped positions in five sizes; glyph offsets add to the origin before snapping;
+a run agrees with filling the outline as a path to within two levels (the allowance is for the float shift of that
+route, see `tests/mask_blit.rs` in `mid-raster` for the exact one); ink sits on the baseline and nowhere below it;
+glyph items obey clips and paint order. The cache: a second draw makes no mask and gives the same bytes; size, step,
+glyph and font each make a different mask (checked warm against cold, with a font whose glyph 2 differs from DejaVu's);
+a 2 KiB cache stays inside its budget and gives the same picture; a mask too big to keep is used once. Bad input: 14
+kinds of unreadable item are skipped and counted, bad entries in a good run are left out and counted, an oversize glyph
+is left out, no fonts means skipped, and 400 lists of random bit patterns do not panic. Lowering: kinds pass through
+in order, the first baseline is the top plus the ascent, kerning is in the positions, hard breaks, the glyph base,
+bad text dropped and counted, a font other than the first, the measure agreement, lowered then drawn equals drawn by
+hand, and a pinned hash (`0x799f30c468f5e2b1`) of a 200 by 80 scene of lowered text over a rounded panel, looked at
+and found to be kerned, baseline-aligned text [run].
+
 ### The C ABI
 
 The C ABI, its header, its tests and the node check are in `docs/mid-paint-cpu-ffi.md`.
 
 ## Not built yet
 
-See the list in the overview. The phone was measured on 2026-12-01 and the backend is 3 to 3.5 times slower there than
+See the list in the overview. For text: the C ABI (a handle with fonts and a cache, ABI version 2, and a render call that
+takes the text pool), the host leaving its own text draw on the CPU path, the editor on `mid-text`'s measure, the probe on
+the phone. A cache that keeps the most used masks instead of clearing, one lowering per frame cached by text, and a
+rasterizer for masks that skips the path (all speed, parked). The phone was measured on 2026-12-01 and the backend is 3 to 3.5 times slower there than
 raylib's own drawing; what to do about that is open (section "On the phone"). The speed-ups that give the same bytes
 are in; the ones that do not are not built.
 
@@ -102,7 +177,18 @@ are in; the ones that do not are not built.
 
 Sandbox only, rustc 1.97.1:
 
-- **Tests:** `mid-paint-cpu` 22 (5 golden, 4 layout, 12 render, 1 doctest), `mid-paint-cpu-ffi` 15, and `mid-raster`'s 69 still pass: 106 together. clippy with
+- **Since 2026-12-05 (text, A4 second slice):** `mid-paint-cpu` has 30 more tests in `tests/text.rs` and `mid-raster` 9
+  more in `tests/mask_blit.rs`; with them 52 in `mid-paint-cpu` and 92 in `mid-raster`, and `mid-paint-cpu-ffi`'s 15
+  unchanged, all pass on x86_64 with rustc 1.97.1 [run]. 37 hand-made mutants of `text.rs` and `render.rs` (the
+  snapping, the mask's flip and shift and limits, the cache's budget and each part of its key, each term of a glyph's
+  position, the font index checks, the lowering's baseline, pen, line offset, glyph base and counts, the report
+  counters) gave 34 caught on the first run; the three that survived were one equivalent (a NaN already fails the
+  `abs` comparison, so the explicit finite test is redundant) and two test gaps, an oversize glyph inside a run and
+  lowering with a font other than the first, which got tests and are now caught. clippy with `--all-targets --no-deps`
+  reports nothing in either crate; `cargo check` for `wasm32-unknown-unknown` passes. Not run: the new tests on
+  wasm32, 32-bit ARM or the phone (the pinned hash of the text scene is therefore an x86_64 hash, to be compared on
+  the others); rustc 1.75; real CI; the speed of any of it.
+- **Tests before that:** `mid-paint-cpu` 22 (5 golden, 4 layout, 12 render, 1 doctest), `mid-paint-cpu-ffi` 15, and `mid-raster`'s 69 still pass: 106 together. clippy with
   `--all-targets --no-deps` reports nothing in the three crates. `cargo check` for `wasm32-unknown-unknown`
   passes for both new crates.
 - **Mutants:** 18 hand-made, all caught: the render arms (width and height swapped, a push that pops, text

@@ -8,7 +8,7 @@
 use mid_math::Color32;
 
 use crate::clip::{ClipStack, IRect};
-use crate::cover::{self, FillRule, Scratch};
+use crate::cover::{self, FillRule, Mask, Scratch};
 use crate::fixed::{floor_div, from_f32, ONE};
 use crate::path::{Path, Segment};
 use crate::pixel::{over, BlendSpace, SurfaceMut};
@@ -186,6 +186,44 @@ impl<'a> Canvas<'a> {
         match shapes::line_segments(x0, y0, x1, y1, width) {
             Some((segs, n)) => self.fill_segments(&segs[..n], FillRule::NonZero, color),
             None => self.stats.skipped_shapes += 1,
+        }
+    }
+
+    /// Blends a stored coverage mask in `color`, with the mask's own pixel
+    /// `(x, y)` landing on the canvas pixel `(x + dx, y + dy)`.
+    ///
+    /// The result is the one [`Canvas::fill_path`] gives for the path the mask
+    /// was made from, moved by the whole-pixel offset, under the same clip. A
+    /// mask whose data is shorter than its region draws nothing and counts as a
+    /// skipped shape; an empty mask or a transparent color draws nothing and is
+    /// not an error. Offsets are added in 64 bits, so any `dx` and `dy` is safe.
+    pub fn draw_mask(&mut self, mask: &Mask, dx: i32, dy: i32, color: Color32) {
+        let r = mask.region;
+        if r.x1 <= r.x0 || r.y1 <= r.y0 {
+            return;
+        }
+        let (w, h) = ((r.x1 as i64 - r.x0 as i64) as usize, (r.y1 as i64 - r.y0 as i64) as usize);
+        if !w.checked_mul(h).is_some_and(|n| mask.data.len() >= n) {
+            self.stats.skipped_shapes += 1;
+            return;
+        }
+        if color.a == 0 {
+            return;
+        }
+        let clip = self.clip.current();
+        let (ox, oy) = (r.x0 as i64 + dx as i64, r.y0 as i64 + dy as i64);
+        let x0 = ox.max(clip.x0 as i64);
+        let x1 = (ox + w as i64).min(clip.x1 as i64);
+        let y0 = oy.max(clip.y0 as i64);
+        let y1 = (oy + h as i64).min(clip.y1 as i64);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        for py in y0..y1 {
+            let row = (py - oy) as usize * w;
+            for px in x0..x1 {
+                self.blend_at(px as i32, py as i32, color, mask.data[row + (px - ox) as usize]);
+            }
         }
     }
 
