@@ -10,6 +10,7 @@ pub(crate) mod components;
 mod control;
 mod discover;
 mod entities;
+pub(crate) mod names;
 pub(crate) mod query;
 mod resources;
 mod schema;
@@ -25,6 +26,7 @@ pub(crate) const TABLES: &[&[Method]] = &[
     query::METHODS,
     components::METHODS,
     entities::METHODS,
+    names::METHODS,
     resources::METHODS,
     watching::METHODS,
     #[cfg(feature = "app")]

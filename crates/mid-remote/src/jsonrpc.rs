@@ -39,6 +39,8 @@ pub mod code {
     pub const WATCH_LIMIT: i64 = -32008;
     /// The world has no pause control (it is not driven by a `mid_app::App`).
     pub const NO_PAUSE_CONTROL: i64 = -32009;
+    /// A path of names leads to no entity.
+    pub const PATH_NOT_FOUND: i64 = -32010;
 }
 
 /// A JSON-RPC error object.

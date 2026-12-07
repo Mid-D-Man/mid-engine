@@ -6,9 +6,8 @@
 //! through reflection and turned into lines of text.
 
 use mid_ecs::{Entity, World};
+use mid_name::WorldNames;
 use mid_reflect::{Kind, Reflect, Registration, Ty, TypeRegistry, Value};
-
-use crate::components::Name;
 
 /// How deep fields are followed before a value is shown as it is.
 const MAX_DEPTH: u8 = 6;
@@ -171,8 +170,8 @@ fn float_text(f: f64) -> String {
 /// An entity value as the name of the entity it stands for.
 fn entity_text(world: &World, value: &Value) -> String {
     match Entity::from_value(value) {
-        Ok(e) if world.is_alive(e) => match world.get_static::<Name>(e) {
-            Some(name) => name.0.clone(),
+        Ok(e) if world.is_alive(e) => match world.name_of(e) {
+            Some(name) => name.to_string(),
             None => format!("Entity {}", e.as_ffi() & 0xFFFF_FFFF),
         },
         Ok(_) => "dead".to_string(),
@@ -239,6 +238,7 @@ mod tests {
     use super::*;
     use crate::components::registry;
     use crate::scene::spawn_demo;
+    use mid_name::Name;
 
     fn demo() -> (World, TypeRegistry) {
         let mut w = World::new();
@@ -249,8 +249,8 @@ mod tests {
     }
 
     fn find(w: &World, name: &str) -> Entity {
-        w.query_static::<Name>()
-            .find(|(_, n)| n.0 == name)
+        w.query::<Name>()
+            .find(|(_, n)| n.as_str() == name)
             .map(|(e, _)| e)
             .unwrap()
     }

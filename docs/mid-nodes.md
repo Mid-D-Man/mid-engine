@@ -53,7 +53,7 @@ Verified against current main (`5dc9525`):
   component types this crate knows by name, which is not a scene format.
 - **A file format and a loader.** DixScript is the natural candidate (`mid-ui-mxui` already
   loads UI trees from it), but the core of this crate must not depend on it.
-- **Names.** No `Name` component exists.
+- **Names.** `Name` and path lookup exist as the crate `mid-name` (`docs/mid-name.md`, built 2026-12-07); a node crate uses them and does not define its own.
 
 ## Decisions (all proposed)
 
@@ -74,8 +74,9 @@ Not inside `mid-ecs`, which stays generic, and not folded into `mid-app`. Same p
 
 ### N3. `Name` is a component, and names are not required to be unique
 
-`Name(String)`. Path lookup (`"Player/Arm/Gun"`) walks `Children` in order and returns the first
-match at each level. The ECS does not enforce unique sibling names, because enforcement would
+`Name` is built, in the crate `mid-name` (`docs/mid-name.md`), and not in `mid-nodes`: a Sparse Shell
+component holding a non-empty string. Path lookup (`"Player/Arm/Gun"`) looks for the first segment
+among the roots, then walks `Children` in order and returns the first match at each level. The ECS does not enforce unique sibling names, because enforcement would
 need a hook on every rename and every reparent, and a lookup that silently picks the first of
 two equal names is a known and documented behaviour. A lint ("no duplicate sibling names in
 this scene") can live in the scene tooling instead. **Decided 2026-12-04:** duplicate sibling
@@ -130,7 +131,7 @@ this document makes.
 
 | Phase | What | Needs | Done when |
 |---|---|---|---|
-| N1 | `Name`, node bundles, `find_by_path`, `NodesPlugin` | hierarchy and transform (built) | Tests pass in the sandbox; the bundles spawn and compose through `TransformPlugin` |
+| N1 | Node bundles and `NodesPlugin` (`Name` and `find_by_path` are built, in `mid-name`) | hierarchy and transform (built) | Tests pass in the sandbox; the bundles spawn and compose through `TransformPlugin` |
 | N2 | Scene tree data and `instantiate`, plus the inverse | `mid-reflect` | A subtree round-trips to a scene and back with equal component values |
 | N3 | Scene file loader (DixScript, optional crate) | N2 | A fixture `.mdix` scene loads and instantiates |
 | N4 | Instancing with overrides | N3 | A scene instanced twice with different overrides |

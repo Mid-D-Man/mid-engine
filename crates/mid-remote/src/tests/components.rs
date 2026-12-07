@@ -321,18 +321,23 @@ fn get_refuses_dead_entities_and_bad_names() {
 }
 
 #[test]
-fn an_entity_is_a_number_and_paths_say_they_are_not_supported_yet() {
+fn an_entity_is_a_number_or_a_path_and_nothing_else() {
     let mut f = Fixture::new();
+    // A string or a list is a path, which here leads nowhere.
     for entity in [r#""Player/Arm""#, r#"["Player","Arm"]"#] {
-        let error = f.err("world.get_components", &format!(r#"{{"entity":{entity}}}"#));
-        assert_eq!(error.code, code::INVALID_PARAMS, "{entity}");
-        assert!(error.message.contains("paths"), "{}", error.message);
+        assert_eq!(
+            f.code("world.get_components", &format!(r#"{{"entity":{entity}}}"#)),
+            code::PATH_NOT_FOUND,
+            "{entity}"
+        );
     }
     for entity in ["-1", "1.5", "true", "{}", "null"] {
         let error = f.err("world.get_components", &format!(r#"{{"entity":{entity}}}"#));
         assert_eq!(error.code, code::INVALID_PARAMS, "{entity}");
         assert!(
-            !error.message.contains("paths"),
+            error
+                .message
+                .contains("an entity number, a path string or a list of names"),
             "{entity}: {}",
             error.message
         );
@@ -362,7 +367,7 @@ fn list_components_names_what_an_entity_holds_or_all_that_exist() {
     let all = json(
         r#"["mid_ecs::LocalTransform","mid_ecs::GlobalTransform","mid_ecs::GlobalTransformLWC",
             "mid_ecs::ChildOf","mid_ecs::Children","test::Health","test::Nick","test::Speed",
-            "test::Mood","test::Locked"]"#,
+            "test::Mood","mid_name::Name","test::Locked"]"#,
     );
     assert_eq!(f.ok("world.list_components", "{}"), all);
     assert_eq!(f.ok("world.list_components", r#"{"entity":null}"#), all);

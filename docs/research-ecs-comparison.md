@@ -331,7 +331,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 | 1 | Run-time query by names, returning entities and values (**built 2026-12-03**) | Bevy `QueryBuilder`; flecs query language | The editor's query panel, the remote `world.query`, scripting | M |
 | 2 | Statistics: entity, archetype and table counts, per-system time (**built 2026-12-02**) | Flecs `stats` and `tables` endpoints | The explorer's right-hand panels, the Console tab, a remote `stats` call | S |
 | 3 | A remote protocol over the reflect API (JSON-RPC 2.0, stdio first) (**built 2026-12-05**) | `bevy_remote`; flecs REST | The command line's world commands, a desktop editor attached to a game, `+watch` | M |
-| 4 | Names and paths | Flecs; Bevy has `Name` only | Addressing in the protocol, the inspector title, scenes (also `mid-nodes` N3) | M |
+| 4 | Names and paths (**built 2026-12-07**) | Flecs; Bevy has `Name` only | Addressing in the protocol, the inspector title, scenes (also `mid-nodes` N3) | M |
 | 5 | Reserved entity ids in `Commands` (**built 2026-11-30**) | Bevy; flecs | Handing a new id on within one system, spawning from other threads | M |
 | 6 | Disabling an entity | Bevy; flecs | The explorer's Disable button, Unity-style active toggles | S to M |
 | 7 | Entity remapping and cloning | Bevy `map_entities`, `clone_entities` | Scene files, restoring a despawned entity after play, undo | M |
@@ -417,6 +417,14 @@ that stood here before.
    (question 4); for gap 4, `/` as the path separator with an array form, and duplicate sibling
    names allowed, first match wins (question 2). Scope beyond Bevy's reflected operations:
    `registry.schema`, `world.stats`, resources, a `+watch` change feed and `world.step`.
+   Gap 4 (tooling; built 2026-12-07): a new crate, `mid-name` (`docs/mid-name.md`): a Sparse Shell
+   `Name` that is never empty, `EntityPath` in a `/` form and a list form, and `WorldNames` on `World`
+   (`spawn_named`, `set_name`, `name_of`, `remove_name`, `find_by_path`, `find_child_by_path`,
+   `path_of`). The first segment is looked up among the roots (lowest index wins), later ones among
+   the children in order (first match wins), with no backtracking and no index. On the wire a string or
+   a list in any `entity` parameter is a path; `world.resolve_path`, `world.entity_path`, `with_path`
+   and a `name` term in `world.query` were added (`docs/mid-remote.md`). Five C functions. The editor's
+   own `Name` is replaced by it. The order from here is 7, 6.
 
 
 ## Addendum: blaze-ecs (2026-11-25)

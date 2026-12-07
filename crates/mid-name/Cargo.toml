@@ -1,0 +1,16 @@
+[package]
+name        = "mid-name"
+version     = "0.0.1"
+edition     = "2021"
+description = "Entity names and paths for Mid Engine: the Name component and lookup by path (see docs/mid-name.md)"
+
+[lib]
+name = "mid_name"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[dependencies]
+mid-ecs     = { path = "../mid-ecs", version = "0.1", features = ["reflect"] }
+mid-reflect = { path = "../mid-reflect", version = "0.1" }
+
+[lints]
+workspace = true

@@ -104,7 +104,7 @@ pub(crate) fn name_list(names: Vec<String>) -> Value {
 }
 
 fn get(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
-    let entity = params.entity("entity")?;
+    let entity = params.entity(context.world, "entity")?;
     let names = params.optional_names("components")?;
     let strict = params.bool_or("strict", false)?;
     let read = snapshot(context.world, entity, names.as_deref())?;
@@ -130,7 +130,7 @@ fn get(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
 
 fn list(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
     let entity = match params.optional("entity") {
-        Some(_) => Some(params.entity("entity")?),
+        Some(_) => Some(params.entity(context.world, "entity")?),
         None => None,
     };
     let world = &*context.world;
@@ -154,7 +154,7 @@ fn list(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
 }
 
 fn insert(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
-    let entity = params.entity("entity")?;
+    let entity = params.entity(context.world, "entity")?;
     let entries = Params::object("components", params.value("components")?)?;
     bridge::alive(context.world, entity)?;
     for (component, value) in bridge::prepare_insert(context.world, entries)? {
@@ -167,7 +167,7 @@ fn insert(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError>
 }
 
 fn remove(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
-    let entity = params.entity("entity")?;
+    let entity = params.entity(context.world, "entity")?;
     let names = params.names("components")?;
     let components = bridge::components(context.world, &names)?;
     bridge::alive(context.world, entity)?;
@@ -198,7 +198,7 @@ fn remove(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError>
 }
 
 fn mutate(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
-    let entity = params.entity("entity")?;
+    let entity = params.entity(context.world, "entity")?;
     let component = bridge::component(context.world, params.string("component")?)?;
     let path = params.string("path")?;
     let value = params.value("value")?.clone();

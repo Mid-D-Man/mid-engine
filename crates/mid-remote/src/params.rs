@@ -5,8 +5,10 @@
 //! The method table entry type, and strict by-name parameter reading.
 
 use mid_ecs::{Entity, World};
+use mid_name::{EntityPath, WorldNames};
 use mid_reflect::Value;
 
+use crate::bridge;
 use crate::jsonrpc::RpcError;
 use crate::session::State;
 
@@ -79,10 +81,17 @@ impl Params {
         Ok(Self(entries))
     }
 
-    /// The parameters as one object, for a method whose parameters are a
-    /// request type of their own.
-    pub(crate) fn to_value(&self) -> Value {
-        Value::Map(self.0.clone())
+    /// The parameters as one object, without those named in `skip`: for a
+    /// method whose parameters are a request type of their own, which refuses
+    /// names it does not know, and that reads some parameters itself.
+    pub(crate) fn to_value_without(&self, skip: &[&str]) -> Value {
+        Value::Map(
+            self.0
+                .iter()
+                .filter(|(key, _)| !skip.contains(&key.as_str()))
+                .cloned()
+                .collect(),
+        )
     }
 
     fn get(&self, name: &str) -> Option<&Value> {
@@ -107,16 +116,27 @@ impl Params {
             .ok_or_else(|| wrong_kind(name, "a string", value))
     }
 
-    pub(crate) fn entity(&self, name: &str) -> Result<Entity, RpcError> {
-        entity_from(name, self.value(name)?)
+    /// An entity: a number, or a path (a string, or a list of names) looked up
+    /// in `world`.
+    pub(crate) fn entity(&self, world: &World, name: &str) -> Result<Entity, RpcError> {
+        entity_from(world, name, self.value(name)?)
     }
 
-    pub(crate) fn entity_list(&self, name: &str) -> Result<Vec<Entity>, RpcError> {
+    /// A list whose every item is an entity as [`Self::entity`] reads one.
+    pub(crate) fn entity_list(&self, world: &World, name: &str) -> Result<Vec<Entity>, RpcError> {
         let value = self.value(name)?;
         let items = value
             .as_list()
             .ok_or_else(|| wrong_kind(name, "a list of entities", value))?;
-        items.iter().map(|item| entity_from(name, item)).collect()
+        items
+            .iter()
+            .map(|item| entity_from(world, name, item))
+            .collect()
+    }
+
+    /// A path: a string, or a list of names. A number is not a path.
+    pub(crate) fn path(&self, name: &str) -> Result<EntityPath, RpcError> {
+        path_from(name, self.value(name)?)
     }
 
     /// A list of type names, repeats dropped.
@@ -164,17 +184,45 @@ pub(crate) fn wrong_kind(name: &str, expected: &str, found: &Value) -> RpcError 
     ))
 }
 
-/// An entity id: a number. A string or an array is how a path will be
-/// written (roadmap gap 4), and says so rather than "wrong kind".
-fn entity_from(name: &str, value: &Value) -> Result<Entity, RpcError> {
+/// An entity: a number is an entity number, and a string or a list is a
+/// path, so a string of digits is a path and not a number.
+fn entity_from(world: &World, name: &str, value: &Value) -> Result<Entity, RpcError> {
     match value {
-        Value::Str(_) | Value::List(_) => Err(RpcError::invalid_params(format!(
-            "`{name}`: entity paths are not supported yet, use the entity's number"
-        ))),
-        _ => value
-            .as_u64()
-            .map(Entity::from_ffi)
-            .ok_or_else(|| wrong_kind(name, "an entity number", value)),
+        Value::Str(_) | Value::List(_) => {
+            let path = path_from(name, value)?;
+            world
+                .find_by_path(&path)
+                .ok_or_else(|| bridge::path_not_found(&path))
+        }
+        _ => value.as_u64().map(Entity::from_ffi).ok_or_else(|| {
+            wrong_kind(
+                name,
+                "an entity number, a path string or a list of names",
+                value,
+            )
+        }),
+    }
+}
+
+/// A path from its two written forms: `"Player/Arm"`, or `["Player", "Arm"]`
+/// (the only way to write a name that contains a `/`). Both are strict.
+fn path_from(name: &str, value: &Value) -> Result<EntityPath, RpcError> {
+    let bad = |why: &dyn std::fmt::Display| {
+        RpcError::invalid_params(format!("`{name}` is not a valid path: {why}"))
+    };
+    match value {
+        Value::Str(text) => EntityPath::parse(text).map_err(|e| bad(&e)),
+        Value::List(items) => {
+            let segments = items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .ok_or_else(|| wrong_kind(name, "a list of names (strings)", item))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            EntityPath::from_segments(segments).map_err(|e| bad(&e))
+        }
+        _ => Err(wrong_kind(name, "a path string or a list of names", value)),
     }
 }
 

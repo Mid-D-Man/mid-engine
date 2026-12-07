@@ -7,13 +7,8 @@
 
 use mid_ecs::reflect::{register_component, register_core_components};
 use mid_math::Vec3;
+use mid_name::register_name;
 use mid_reflect::{impl_reflect_newtype, impl_reflect_struct, TypeRegistry};
-
-/// The name shown in the hierarchy. Stands in for the `Name` that `mid-nodes`
-/// will define (`docs/mid-nodes.md`, N3).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Name(pub String);
-impl_reflect_newtype!("mid_editor::Name" => Name(String));
 
 /// A color, `0xRRGGBBAA`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +43,9 @@ pub fn registry() -> TypeRegistry {
     // The names are distinct and these types register once, so none of these
     // can fail; `expect` states that.
     register_core_components(&mut registry).expect("core component names are distinct");
-    register_component::<Name>(&mut registry).expect("editor component names are distinct");
+    // The name an entity shows in the hierarchy is `mid_name::Name`, a Sparse
+    // Shell component, so it is registered by that crate.
+    register_name(&mut registry).expect("the name component is registered once");
     register_component::<BoxShape>(&mut registry).expect("editor component names are distinct");
     register_component::<Bob>(&mut registry).expect("editor component names are distinct");
     registry
@@ -57,6 +54,7 @@ pub fn registry() -> TypeRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mid_name::Name;
     use mid_reflect::{Reflect, Value};
 
     #[test]
@@ -67,7 +65,7 @@ mod tests {
             "mid_ecs::GlobalTransform",
             "mid_ecs::ChildOf",
             "mid_ecs::Children",
-            "mid_editor::Name",
+            "mid_name::Name",
             "mid_editor::BoxShape",
             "mid_editor::Bob",
         ] {
@@ -86,8 +84,8 @@ mod tests {
             color: Rgba(0x11223344),
         };
         assert_eq!(BoxShape::from_value(&shape.to_value()).unwrap(), shape);
-        let name = Name("Cube".to_string());
-        assert_eq!(name.to_value(), Value::Str("Cube".to_string()));
+        let name = Name::new("Cube").unwrap();
+        assert_eq!(name.to_value(), Value::map([("name", Value::from("Cube"))]));
         assert_eq!(Name::from_value(&name.to_value()).unwrap(), name);
         let bob = Bob {
             base_y: 0.5,

@@ -16,8 +16,9 @@ Three layers, each usable without the next:
 | A connection | `Server`, `serve`, `Transport` | One client over lines of text: stdio, any reader and writer, or a channel in the same process |
 | A host | `RemotePlugin` (feature `app`), the C functions | A `mid_app::App`, or a program in another language |
 
-Dependencies: `mid-ecs` (feature `reflect`), `mid-reflect` (feature `math`), and `mid-app` behind
-the `app` feature. No `serde`, no async runtime. JSON is `mid-reflect`'s own `Value`.
+Dependencies: `mid-ecs` (feature `reflect`), `mid-reflect` (feature `math`), `mid-name` (names and
+paths, `docs/mid-name.md`), and `mid-app` behind the `app` feature. No `serde`, no async runtime.
+JSON is `mid-reflect`'s own `Value`.
 
 Try it:
 
@@ -43,11 +44,21 @@ Asked of the maintainer on 2026-12-04:
 | Scope beyond Bevy's reflected operations | All four offered: `registry.schema` with `world.stats`, resources, a `+watch` change feed, `world.step` |
 | Hosting | A pure `handle(world, message)` core, a stdio loop, and an optional `mid-app` plugin |
 | Command line | The library and a small headless demo host only. The `mid` commands come later |
-| Entity ids on the wire (question 4) | Plain numbers. A string or an array will mean a path once gap 4 is built |
+| Entity ids on the wire (question 4) | Plain numbers stay numbers. A string or an array in any `entity` parameter is a path (gap 4, built 2026-12-07) |
 | What can be watched | One entity, and a query, as notifications after each frame |
 | Stepping | A pause control in `mid-app`. While paused `PreUpdate` and `PostUpdate` still run |
-| Path syntax (question 2, for gap 4) | `/` as the separator, and an array form (`["Player","Arm"]`). Not built yet |
+| Path syntax (question 2, for gap 4) | `/` as the separator, and an array form (`["Player","Arm"]`). Built in `mid-name` |
 | Duplicate sibling names (`mid-nodes` N3) | Allowed; the first match wins |
+
+Asked of the maintainer on 2026-12-06, for gap 4 (the rest is in `docs/mid-name.md`):
+
+| Question | Answer |
+|---|---|
+| A string of digits as an entity | A path, not a number |
+| What gap 4 adds to the protocol | `world.resolve_path`, `world.entity_path`, `with_path: true` in `world.query` rows, and a `name` term in `world.query` (exact match, not a path) |
+| `mid-remote` and `mid-name` | `mid-remote` depends on `mid-name` always, not behind a feature |
+| Registry name and wire value of the component | `mid_name::Name`, `{"name": "Arm"}` |
+| Empty names, and strict string paths | Both refused |
 
 Taken without asking, so flagged:
 
@@ -65,6 +76,18 @@ Taken without asking, so flagged:
   the registry names. A network transport (roadmap T5) has to add its own access control.
 - **The C entry point is in the same pass,** because the project's C API rule asks for it.
 
+Taken without asking for gap 4, so flagged:
+
+- **A new error code, `-32010` `PATH_NOT_FOUND`,** for a well-formed path that leads to no entity.
+  `data.path` is the path as a list of names. A malformed path is `-32602`, like any other bad
+  parameter.
+- **An empty `name` in `world.query` is refused** (`-32602`), since no entity has an empty name.
+  `null` is "not given", as for every optional parameter.
+- **`world.query+watch` has neither `name` nor `with_path`.** It stays as it was.
+- **A watch started with a path watches the entity the path found at that moment,** and goes on
+  watching it if it is renamed or moved.
+- **`world.entity_path` answers `null`,** not an error, for an entity or an ancestor with no name.
+
 ## Protocol
 
 JSON-RPC 2.0. One message per line on a line transport. A message is a request object, a
@@ -80,9 +103,16 @@ errors. A float that is not finite is written as the string `"NaN"`, `"Infinity"
 **Names** are the type registry's (`demo::Health`, `mid_ecs::LocalTransform`). The world must hold
 the registry (`World::set_type_registry`), or methods that name types answer `-32007`.
 
-**Entities** are the number `Entity::as_ffi` gives, the same one the C API takes. A JavaScript
+**Entities** are the number `Entity::as_ffi` gives, the same one the C API takes, or a path. A JavaScript
 client reads such a number exactly up to 2^53. The generation is the high 32 bits and goes up by 2
 each time an index is reused, so an id passes that after about a million reuses of one index.
+
+**Paths** (`docs/mid-name.md`) are written two ways wherever a method takes an `entity` (or the
+`entities` and `parent` of `world.reparent_entities`): a string, `"Player/Arm"`, or a list of names,
+`["Player","Arm"]`. A number is an entity number, and a string of digits is a path, so `"42"` is
+the entity named `42`. The string form is strict: an empty string, an empty segment and a leading or
+trailing `/` are `-32602`. A name that contains `/` can only be written as a list. A path is read
+when the request runs, once; a path that leads nowhere is `-32010`.
 
 ### Methods
 
@@ -94,7 +124,7 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `rpc.discover` | none | An OpenRPC 1.3.2 document listing the methods of this build and their parameter names |
 | `registry.schema` | none | `{name: description}` for every registered type, in registration order |
 | `world.stats` | none | `{tick, entities, archetypes, shell, resources, pause?}` |
-| `world.query` | `with?`, `without?`, `any_of?`, `added?`, `changed?`, `since?`, `select?`, `has?`, `offset?`, `limit?` | `{total, count, rows: [{entity, components, has}]}` |
+| `world.query` | `with?`, `without?`, `any_of?`, `added?`, `changed?`, `since?`, `select?`, `has?`, `offset?`, `limit?`, `name?`, `with_path?` | `{total, count, rows: [{entity, path?, components, has}]}` |
 | `world.get_components` | `entity`, `components?`, `strict?` | `{components: {name: value}, missing: [name], unreflected?}` |
 | `world.list_components` | `entity?` | The component names the entity holds, or every registered one |
 | `world.insert_components` | `entity`, `components: {name: value}` | `null` |
@@ -103,6 +133,8 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `world.spawn_entity` | `components?: {name: value}` | `{entity}` |
 | `world.despawn_entity` | `entity` | `null` |
 | `world.reparent_entities` | `entities: [entity]`, `parent?` | `null`. Without `parent` the entities are detached |
+| `world.resolve_path` | `path` | `{entity}`. `path` is a string or a list of names; `-32010` when nothing is there |
+| `world.entity_path` | `entity` | The names from the root down, as a list, or `null` when the entity or an ancestor has no name |
 | `world.list_resources` | none | Every registered resource name, present or not |
 | `world.get_resources` | `resource` | `{value}` |
 | `world.insert_resources` | `resource`, `value` | `null` |
@@ -125,7 +157,12 @@ Notes by method:
   with no registration appears under its Rust type name. Works without a registry. `pause` is
   there only in an `app` build whose world has a `PauseControl`.
 - **`world.query`** is `ReflectQuery` as it stands (`docs/mid-ecs-reflect.md`,
-  "`reflect_query.rs`"). Its lists must be lists when present: only `limit` may be `null`.
+  "`reflect_query.rs`") and two terms of its own. Its lists must be lists when present: only
+  `limit` may be `null`. `name` keeps the entities whose `mid_name::Name` is exactly that string
+  (not a path, so a name with a `/` works); `total` counts the entities that pass, before `offset`
+  and `limit`, and a bad request is refused in the same order as without `name`. `with_path: true`
+  puts `path` after `entity` in each row, the list `world.entity_path` gives, `null` for an
+  unnamed one. `select` and `has` read values only for the rows returned.
 - **`world.get_components`.** Without `components`, every registered component the entity holds,
   and `unreflected` counts the Archetype Core ones that have no registration. With it, the names
   not held are listed in `missing`; `strict: true` turns that into a `-32004` error with
@@ -139,6 +176,15 @@ Notes by method:
   the whole value. The path must already exist.
 - **`world.despawn_entity`** takes the children too when the hierarchy is on.
 - **`world.reparent_entities`** checks all entities and the parent before moving any.
+- **`world.resolve_path` and `world.entity_path`.** `resolve_path` follows `docs/mid-name.md`:
+  roots first, lowest index among equal names, then children in order, first match, no
+  backtracking. `entity_path` of an entity that is not alive is `-32001`. With twin names the path
+  `entity_path` gives can lead to a different entity than the one asked about; see "Known limits"
+  in `docs/mid-name.md`.
+- **Naming is not a method.** `mid_name::Name` is a registered Sparse Shell component, so
+  `world.insert_components`, `world.get_components`, `world.mutate_components`,
+  `world.remove_components` and `world.spawn_entity` set, read, change and remove it; an empty name
+  is `-32006`.
 
 ### Watches
 
@@ -193,6 +239,7 @@ runs at once.
 | -32007 | `NO_REGISTRY` | The world holds no type registry |
 | -32008 | `WATCH_LIMIT` | Already 64 watches |
 | -32009 | `NO_PAUSE_CONTROL` | The world is not run by a `mid_app::App` |
+| -32010 | `PATH_NOT_FOUND` | A well-formed path leads to no entity; `data.path` is the path as a list |
 
 ## REST path model (proposed, not built)
 
@@ -203,9 +250,12 @@ the JSON-RPC methods: no code exists for it, and only the shape decision above h
 the answer back into `(status, body)`. It holds no state and no rules of its own, so every check
 stays in the methods above. A server that speaks HTTP sits outside it.
 
-**The entity is always the last part of a URL.** Flecs does the same. Once names exist (gap 4)
-`{entity}` can be a path such as `Player/Arm`, and a child called `components` cannot collide with a
-route. Until then it is the entity's number.
+**The entity is always the last part of a URL.** Flecs does the same. `{entity}` can be a path such
+as `Player/Arm` (gap 4 is built), and a child called `components` cannot collide with a route. A
+name that contains `/` cannot be written in a URL path, as in the string form. Over JSON-RPC a
+string of digits is a path, so a URL like `/entity/42` cannot say "the number 42" and "the entity
+named 42" at once. Open, to ask before building: which of the two it means, and how the other is
+written (a query parameter, say).
 
 | HTTP | URL | Method |
 |---|---|---|
@@ -231,7 +281,7 @@ A query is a `POST` because its JSON form does not fit a query string cleanly.
 | Error codes | HTTP status |
 |---|---|
 | `-32700`, `-32600`, `-32602`, `-32003`, `-32006` | 400 |
-| `-32601`, `-32001`, `-32002`, `-32004` | 404 |
+| `-32601`, `-32001`, `-32002`, `-32004`, `-32010` | 404 |
 | `-32005` | 409 |
 | `-32008` | 429 |
 | `-32007`, `-32009` | 501 |
@@ -273,10 +323,11 @@ request against that list before the method runs.
 **Decisions:**
 - **One table drives dispatch, parameter checking and `rpc.discover`,** so the three cannot drift
   apart.
-- **A string or array where an entity is expected** says "entity paths are not supported yet"
-  instead of "wrong type", because those two forms are reserved for gap 4.
+- **An entity parameter is a number, a string or a list.** A string or a list is a path, read
+  strictly and looked up in the world when the parameter is read (`entity`, `entity_list`, `path`).
+  A number goes through `Entity::from_ffi`. Anything else is `-32602`, naming the three forms.
 
-**Tests:** `tests/framing.rs`.
+**Tests:** `tests/framing.rs`, `tests/components.rs` and `tests/names.rs`.
 
 ### `bridge.rs`
 
@@ -298,7 +349,7 @@ apply, and maps the reflection errors to protocol errors.
 ### `methods/`
 
 **What it does:** one file per subject, each exporting a `METHODS` table: `discover.rs`,
-`schema.rs`, `stats.rs`, `query.rs`, `components.rs`, `entities.rs`, `resources.rs`,
+`schema.rs`, `stats.rs`, `query.rs`, `components.rs`, `entities.rs`, `names.rs`, `resources.rs`,
 `watching.rs`, `control.rs` (feature `app`). `mod.rs` lists the tables. Adding a method is adding
 an entry.
 
@@ -307,8 +358,14 @@ an entry.
   components separately.
 - **`world.reparent_entities` uses `World::add_children`,** which checks every child before moving
   any.
+- **The `name` filter of `world.query` is built here and not in `mid-ecs`,** because `Name` is a
+  Sparse Shell component of another crate and `reflect_query` cannot see it. It runs the query in
+  three steps: the whole query with no rows, to refuse a bad request in `reflect_query`'s own
+  order; the same match without `select` and `has`, unpaged, filtered by name; then `offset`,
+  `limit` and the values of the returned rows only. `with_path` is added to the finished rows.
 
-**Tests:** `tests/components.rs`, `tests/resources.rs`, `tests/watching.rs`, `tests/serving.rs`.
+**Tests:** `tests/components.rs`, `tests/names.rs`, `tests/resources.rs`, `tests/watching.rs`,
+`tests/serving.rs`.
 
 ### `watch.rs`
 
@@ -400,9 +457,13 @@ keeps the server in the `Remote` resource (`is_open`, `watch_count`, `last_error
 ### `tests/`
 
 **What it does:** the crate's integration of all of the above, driven through `Session`, `Server`,
-`serve` and `RemotePlugin`: `framing.rs`, `components.rs`, `resources.rs`, `watching.rs`,
-`serving.rs`, with shared fixtures in `mod.rs` (components in both storages, a registration that
-refuses, an unregistered type, two resources).
+`serve` and `RemotePlugin`: `framing.rs`, `components.rs`, `names.rs`, `resources.rs`,
+`watching.rs`, `serving.rs`, with shared fixtures in `mod.rs` (components in both storages, a
+registration that refuses, an unregistered type, two resources, `mid_name::Name`, and `named`, which
+spawns a named entity under a parent). `names.rs` covers paths as entity parameters in every method,
+`world.resolve_path`, `world.entity_path`, `Name` as a component over the wire, the `name` filter
+(including a seeded test that compares it with the plain query filtered and paged by hand) and
+`with_path`.
 
 ## Known limits
 
@@ -423,11 +484,18 @@ refuses, an unregistered type, two resources).
   only bound on a line transport.
 - **No REST path model, no network transport, no authentication, no `mid` commands** (roadmap T4,
   T5).
-- **No `world.trigger_event`,** message writing, entity paths or `world.list_components+watch`.
+- **No `world.trigger_event`,** message writing or `world.list_components+watch`.
+- **Paths:** `world.query+watch` has no `name` and no `with_path`, and a watch started with a path
+  follows the entity it found, not the path. A name that contains `/` is reachable by the list
+  form only. Lookup rules and their limits (no backtracking, a scan for the root) are in
+  `docs/mid-name.md`, "Known limits".
+- **The host registers `mid_name::Name`** (`mid_name::register_name`). A world without it answers
+  `-32002` for that type name and cannot use the `name` filter; paths as parameters still work.
 
 ## Verification
 
-Sandbox, Linux x86_64, rustc 1.97.0, 2026-12-05. No CI run yet.
+Sandbox, Linux x86_64, rustc 1.97.0, 2026-12-05. No CI run yet. The pass for names and paths
+(2026-12-07) is under its own heading below; the counts here are from before it.
 
 | | count |
 |---|---|
@@ -463,6 +531,44 @@ Sandbox, Linux x86_64, rustc 1.97.0, 2026-12-05. No CI run yet.
   Windows, Android, and any client other than the tests, the C program and a shell pipe.
   `mid-remote` cannot be checked on rustc 1.75 because `mid-ecs` does not build there.
 
+### Names and paths, 2026-12-07
+
+Sandbox, Linux x86_64, rustc 1.97.0. No CI run yet.
+
+| | count |
+|---|---|
+| `mid-remote` lib tests, no features | 108, plus 3 doctests |
+| `mid-remote` lib tests, `--features app` | 117, plus 4 doctests |
+| `tests/names.rs` (part of the above) | 26 |
+| `ffi-smoke-test/test.c` against `libmid_remote.so` | 24 checks, none failed |
+
+- **Mutation testing.** 35 hand-made mutants over the path and name code of `mid-remote`: strings
+  and lists not read as paths, digit strings read as numbers, slashes trimmed, a list item that is
+  not a string accepted, the wrong error code or `data` key, the order of a path reversed, `null`
+  for no path swapped for an empty list, the name filter inverted, `total` counted before the
+  filter, `offset` and `limit` dropped, the first of the three steps dropped, duplicate `select`
+  names kept, `path` put first in the row, `with_path` on by default, an empty or non-string
+  `name` accepted, and, at each of the nine places a method reads an entity, a version that takes
+  only numbers. All 35 were caught on the first run.
+- **Random requests.** A temporary test, not committed, built random worlds of 4 to 17 named and
+  unnamed entities with twin names at every level, names with `/`, digits, control characters and
+  non-Latin text, and random parents. It sent `world.resolve_path` and `world.entity_path` random
+  strings, lists, numbers (some of them real entity numbers), booleans, `null` and objects, and
+  bent real paths a little (a segment dropped, added or replaced, the first two swapped). It
+  checked every outcome against a separate model of the lookup: found, `-32010` with the right
+  `data.path`, `-32602` for a malformed one, `-32001`, and `null` or the exact list from
+  `world.entity_path`. A second test sent `world.query` with random `name`, `with_path`, `offset`
+  and `limit` and compared the rows, `total`, `components`, `has` and `path` with the plain query
+  filtered and paged by hand. About 4.8 million path requests and 0.7 million named queries over
+  four seeds in a debug build found nothing in the code. Its first run failed twice because the
+  test itself was wrong (entity numbers carry a generation, and the plain query had no `select`).
+  It was also too weak at first: it did not catch lowest-against-highest root or first-against-last
+  child, because equal names were rare. After twin names were made common it caught both.
+- **Cost on existing paths.** No file of `mid-ecs` changed, so there is nothing to compare under
+  callgrind. The protocol was not benchmarked.
+- **Clippy** reports nothing in `mid-remote`, with and without `app`. `rustfmt` is clean.
+- **Not verified:** `wasm32` and i686, macOS, Windows, Android. The two workflows were not run.
+
 ## CI and Workflows
 
 - `.github/workflows/mid-remote-test.yml`: manual dispatch only. Tests `mid-remote` with and
@@ -474,6 +580,8 @@ Sandbox, Linux x86_64, rustc 1.97.0, 2026-12-05. No CI run yet.
 - It reuses `scripts/parse_test_results.py` and the two C-log readers in
   `scripts/mid_ecs_ffi_results.py`. The first does not list a doctest that has no item name or is
   compile-only, so its totals are lower than cargo's; such a failure still fails its step.
+- `.github/workflows/mid-name-test.yml` runs `mid-remote`'s tests again with `mid-name` and
+  `mid-editor`; see `docs/mid-name.md`, "CI and Workflows".
 
 ## Fixes and Problems
 
@@ -482,6 +590,12 @@ Sandbox, Linux x86_64, rustc 1.97.0, 2026-12-05. No CI run yet.
   alive. `world.despawn_entity` then corrupted the id allocator. This was a fault in `mid-ecs`,
   not in the protocol; the fix and its cost are in `docs/mid-ecs.md`, "`entity_alloc.rs`".
   `a_small_number_cannot_stand_for_an_empty_slot` in `tests/components.rs` covers it from this side.
+
+### `params.rs`
+- A test expected a string or a list in an entity parameter to answer "entity paths are not
+  supported yet". It was rewritten to check the new refusals. The method list that `rpc.discover`
+  must give and the `list_components` test of every registered type had to include the two new
+  methods and `mid_name::Name`. These were expected changes, not faults.
 
 ### `watch.rs`
 - A test expected an entity watch to fail when the registry was replaced with an empty one. It

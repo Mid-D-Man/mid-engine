@@ -86,9 +86,10 @@ All proposals, for the maintainer to confirm or change.
   core's own code stays safe Rust; the dependencies are `mid-ecs` (feature `reflect`), `mid-app` and
   `mid-reflect`. The cost is that the editor path now includes the ECS on 32-bit ARM, which the
   `mid-ecs 32-bit` workflow checks and which the phone has not run.
-- **Three editor components.** `Name`, `BoxShape` (half size and outline color) and `Bob` (the play
-  animation) live in the editor, registered as `mid_editor::*`. `Name` stands in for the one
-  `mid-nodes` will define (`docs/mid-nodes.md`, N3) and is replaced by it then.
+- **Three editor components and a name.** `BoxShape` (half size and outline color) and `Bob` (the
+  play animation) live in the editor, registered as `mid_editor::*`. The name an entity shows is
+  `mid_name::Name` from `crates/mid-name` (`docs/mid-name.md`), a Sparse Shell component; it
+  replaced an editor-only `Name` stand-in.
 - **Selection is an `Entity`.** It is cleared when the entity dies, and an inspector never draws a
   dead one.
 - **The hierarchy is always fully expanded,** roots in the order they were created, each followed by
@@ -178,18 +179,22 @@ grid position minus its parent's, so building the hierarchy moves nothing. `PALE
 
 **Decisions:** the cube palette must never contain the selection color (see "Fixes and Problems").
 Only the first four cubes are nested, so the 200, 1000 and 5000 cube scenes cost what a flat scene
-does apart from the world itself.
+does apart from the world itself. A bundle holds Archetype Core components only and `mid_name::Name`
+is a Sparse Shell one, so each cube is spawned as a bundle and then named with `set_name`.
 
 **Tests:** 7 unit tests: the grid, the names, the nesting, small counts, composition onto the grid,
 the palette and the edges.
 
 ### `components.rs`
 
-**What it does:** `Name`, `Rgba`, `BoxShape` and `Bob`, with their reflection, and `registry()`,
-which returns a registry that knows the engine's components (`register_core_components`) and these.
+**What it does:** `Rgba`, `BoxShape` and `Bob`, with their reflection, and `registry()`, which
+returns a registry that knows the engine's components (`register_core_components`), `mid_name::Name`
+(`register_name`) and these.
 
-**Decisions:** the names are `mid_editor::Name` and so on, so a scene file written later does not
-clash with `mid-nodes`. `Rgba` is its own type so the inspector can show a color as hex without
+**Decisions:** the names are `mid_editor::BoxShape` and so on, so a scene file written later does
+not clash with other crates. The entity name is not defined here: it is `mid_name::Name`, whose
+wire value is `{"name": "Cube"}`; the inspector still shows it on one line, because it shows a
+struct of up to four primitive fields inline. `Rgba` is its own type so the inspector can show a color as hex without
 guessing from a number.
 
 **Tests:** 2 unit tests: every component is registered with type data, and each round-trips through
@@ -557,7 +562,7 @@ Sandbox, rustc 1.97.1, x86_64.
   a bottom inset or immersive mode). Only the Console tab was seen on the phone; the others have not
   been. Portrait only, because raylib 6.0's Android backend ignores a configuration change.
 - Restoring an entity that play despawned (needs entity remapping in the ECS bridge).
-- A real `Name` from `mid-nodes`, and components for something other than cubes.
+- Components for something other than cubes.
 - Scenes and project files; the project panel is a placeholder.
 - Rotation (a patch to raylib's Android backend, or a different native glue).
 - Textures and lighting (the GPU backend step, `docs/roadmap.md`, Decision 12).

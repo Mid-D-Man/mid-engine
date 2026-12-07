@@ -17,6 +17,8 @@ mid-ui   = { path = "../mid-ui" }
 mid-ecs     = { path = "../mid-ecs", features = ["reflect"] }
 mid-app     = { path = "../mid-app" }
 mid-reflect = { path = "../mid-reflect", features = ["math"] }
+# The name an entity shows in the hierarchy and the inspector (docs/mid-name.md).
+mid-name    = { path = "../mid-name", version = "0.0.1" }
 
 [features]
 # Forces mid-math's scalar vector backend, which is the one 32-bit ARM uses.

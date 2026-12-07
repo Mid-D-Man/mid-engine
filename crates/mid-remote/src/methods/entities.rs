@@ -49,7 +49,7 @@ fn spawn(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> 
 }
 
 fn despawn(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
-    let entity = params.entity("entity")?;
+    let entity = params.entity(context.world, "entity")?;
     if context.world.despawn(entity) {
         Ok(Value::Null)
     } else {
@@ -58,9 +58,9 @@ fn despawn(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError
 }
 
 fn reparent(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
-    let entities = params.entity_list("entities")?;
+    let entities = params.entity_list(context.world, "entities")?;
     let parent = match params.optional("parent") {
-        Some(_) => Some(params.entity("parent")?),
+        Some(_) => Some(params.entity(context.world, "parent")?),
         None => None,
     };
     for &entity in &entities {

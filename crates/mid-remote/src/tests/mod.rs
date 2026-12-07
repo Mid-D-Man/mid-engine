@@ -6,6 +6,7 @@
 
 mod components;
 mod framing;
+mod names;
 mod resources;
 mod serving;
 mod watching;
@@ -16,6 +17,7 @@ use mid_ecs::reflect::{
 use mid_ecs::reflect_resource::{register_resource, register_resource_with};
 use mid_ecs::ResourceReflectError;
 use mid_ecs::{ComponentReflectError, Entity, ReflectComponent, ReflectResource, World};
+use mid_name::WorldNames;
 use mid_reflect::{impl_reflect_newtype, impl_reflect_struct, Reflect, TypeRegistry, Value};
 
 use crate::Session;
@@ -119,6 +121,7 @@ pub(crate) fn registry() -> TypeRegistry {
     register_component::<Nick>(&mut registry).unwrap();
     register_component::<Speed>(&mut registry).unwrap();
     register_shell_component::<Mood>(&mut registry).unwrap();
+    mid_name::register_name(&mut registry).unwrap();
     register_component_with::<Locked>(&mut registry, locked_data()).unwrap();
     registry.register::<Plain>().unwrap();
     register_resource::<Score>(&mut registry).unwrap();
@@ -246,6 +249,15 @@ impl Fixture {
         let entity = self.world.spawn();
         self.world
             .insert_static(entity, Health { current, max: 10 });
+        entity
+    }
+
+    /// An entity named `name`, a child of `parent` when there is one.
+    pub(crate) fn named(&mut self, name: &str, parent: Option<Entity>) -> Entity {
+        let entity = self.world.spawn_named(name).unwrap();
+        if let Some(parent) = parent {
+            self.world.set_parent(entity, parent).unwrap();
+        }
         entity
     }
 

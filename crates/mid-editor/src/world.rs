@@ -14,9 +14,10 @@ use mid_app::mid_time::Clock;
 use mid_app::{App, TransformPlugin, Update};
 use mid_ecs::{Entity, GlobalTransform, LocalTransform, Mut, ReflectComponent, World};
 use mid_math::{Affine3, Quat, Vec3};
+use mid_name::{Name, WorldNames};
 use mid_reflect::{TypeRegistry, Value};
 
-use crate::components::{registry, Bob, BoxShape, Name};
+use crate::components::{registry, Bob, BoxShape};
 use crate::inspect::{self, Row};
 use crate::scene::spawn_demo;
 
@@ -293,8 +294,8 @@ impl EditorWorld {
 
     /// The name of `entity`, or `Entity <n>` if it has none.
     pub fn name_of(&self, entity: Entity) -> String {
-        match self.app.world.get_static::<Name>(entity) {
-            Some(name) => name.0.clone(),
+        match self.app.world.name_of(entity) {
+            Some(name) => name.to_string(),
             None => format!("Entity {}", entity.as_ffi() & 0xFFFF_FFFF),
         }
     }
@@ -303,8 +304,8 @@ impl EditorWorld {
     pub fn find(&self, name: &str) -> Option<Entity> {
         self.app
             .world
-            .query_static::<Name>()
-            .find(|(_, n)| n.0 == name)
+            .query::<Name>()
+            .find(|(_, n)| n.as_str() == name)
             .map(|(e, _)| e)
     }
 
@@ -736,7 +737,7 @@ mod tests {
             let world = w.world_mut();
             world.remove_static::<Bob>(e);
             world.remove_static::<BoxShape>(e);
-            world.insert_static(e, Name("renamed".to_string()));
+            world.set_name(e, "renamed").unwrap();
         }
         let report = w.exit_play().unwrap();
         assert_eq!(report.failed, 0);

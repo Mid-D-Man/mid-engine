@@ -19,6 +19,6 @@ program supplies. Built on `mid-reflect`, with no `serde` and no async runtime.
 **Try it:** `cargo run -p mid-remote --features app --example headless`, then type one
 JSON-RPC message per line.
 
-**Status:** built over standard input and output and in-process channels. No network
-transport, no authentication, no entity paths yet. Full write-up:
-`docs/mid-remote.md`.
+**Status:** built over standard input and output and in-process channels. An entity can
+be a number or a path (see [mid-name](mid-name.md)). No network transport, no
+authentication. Full write-up: `docs/mid-remote.md`.

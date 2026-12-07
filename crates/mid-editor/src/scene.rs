@@ -7,8 +7,9 @@
 
 use mid_ecs::{Entity, GlobalTransform, LocalTransform, World};
 use mid_math::Vec3;
+use mid_name::WorldNames;
 
-use crate::components::{Bob, BoxShape, Name, Rgba};
+use crate::components::{Bob, BoxShape, Rgba};
 use crate::paint::rgba;
 
 /// Outline colors the cubes cycle through. None is the selection color.
@@ -86,7 +87,6 @@ pub fn spawn_demo(world: &mut World, count: usize) {
             None => world_pos,
         };
         let entity = world.spawn_bundle((
-            Name(name),
             LocalTransform::from_translation(local),
             GlobalTransform::IDENTITY,
             BoxShape {
@@ -98,6 +98,10 @@ pub fn spawn_demo(world: &mut World, count: usize) {
                 phase: i as f32 * 0.7,
             },
         ));
+        // A bundle is Sparse-Shell-free, so the name goes on after it.
+        world
+            .set_name(entity, &name)
+            .expect("the names are not empty and the entity was just spawned");
         if let Some(p) = parent {
             world
                 .set_parent(entity, spawned[p])
@@ -111,6 +115,7 @@ pub fn spawn_demo(world: &mut World, count: usize) {
 mod tests {
     use super::*;
     use crate::viewport::SELECTED;
+    use mid_name::Name;
 
     fn world() -> World {
         let mut w = World::new();
@@ -132,7 +137,10 @@ mod tests {
         let mut w = world();
         spawn_demo(&mut w, 3);
         assert_eq!(w.entity_count(), 3);
-        let mut names: Vec<String> = w.query_static::<Name>().map(|(_, n)| n.0.clone()).collect();
+        let mut names: Vec<String> = w
+            .query::<Name>()
+            .map(|(_, n)| n.as_str().to_string())
+            .collect();
         names.sort();
         assert_eq!(names, vec!["Cube", "Cube.001", "Cube.002"]);
         let mut empty = world();
@@ -145,8 +153,8 @@ mod tests {
         let mut w = world();
         spawn_demo(&mut w, 5);
         let by_name = |w: &World, wanted: &str| {
-            w.query_static::<Name>()
-                .find(|(_, n)| n.0 == wanted)
+            w.query::<Name>()
+                .find(|(_, n)| n.as_str() == wanted)
                 .map(|(e, _)| e)
                 .unwrap()
         };
@@ -168,7 +176,7 @@ mod tests {
             let mut w = world();
             spawn_demo(&mut w, n);
             assert_eq!(w.entity_count(), n);
-            for (e, _) in w.query_static::<Name>() {
+            for (e, _) in w.query::<Name>() {
                 if let Some(p) = w.parent(e) {
                     assert!(w.is_alive(p));
                 }
@@ -181,8 +189,14 @@ mod tests {
         let mut w = world();
         spawn_demo(&mut w, 9);
         w.propagate_transforms();
-        for (e, name) in w.query_static::<Name>() {
-            let i: usize = name.0.rsplit('.').next().unwrap().parse().unwrap_or(0);
+        for (e, name) in w.query::<Name>() {
+            let i: usize = name
+                .as_str()
+                .rsplit('.')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap_or(0);
             let want = grid_position(i, 9);
             let got = w.get_static::<GlobalTransform>(e).unwrap().0.translation;
             assert!(
@@ -190,7 +204,7 @@ mod tests {
                     && (got.y - want.y).abs() < 1e-5
                     && (got.z - want.z).abs() < 1e-5,
                 "{}: {got:?} vs {want:?}",
-                name.0
+                name.as_str()
             );
         }
     }

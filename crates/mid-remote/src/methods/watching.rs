@@ -42,7 +42,7 @@ pub(super) const METHODS: &[Method] = &[
 ];
 
 fn watch_entity(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
-    let entity = params.entity("entity")?;
+    let entity = params.entity(context.world, "entity")?;
     let names = params.optional_names("components")?;
     let read = components::snapshot(context.world, entity, names.as_deref())?;
     let id = context

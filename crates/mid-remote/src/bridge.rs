@@ -12,6 +12,7 @@ use mid_ecs::{
     ChildOf, ComponentReflectError, DynTerm, Entity, HierarchyError, QueryError, ReflectComponent,
     ReflectResource, ResourceReflectError, Storage, World,
 };
+use mid_name::EntityPath;
 use mid_reflect::{ErrorKind, ReflectError, Registration, TypeRegistry, Value};
 
 use crate::jsonrpc::{code, RpcError};
@@ -82,6 +83,17 @@ pub(crate) fn alive(world: &World, entity: Entity) -> Result<(), RpcError> {
 pub(crate) fn not_alive(entity: Entity) -> RpcError {
     RpcError::new(code::ENTITY_NOT_ALIVE, format!("{entity} is not alive"))
         .with_data(Value::map([("entity", Value::from_u64(entity.as_ffi()))]))
+}
+
+/// A path that leads to no entity. `data.path` is the path as a list of names,
+/// which is exact even when a name contains a `/`.
+pub(crate) fn path_not_found(path: &EntityPath) -> RpcError {
+    RpcError::new(code::PATH_NOT_FOUND, format!("no entity at path `{path}`")).with_data(
+        Value::map([(
+            "path",
+            crate::methods::names::path_value(Some(path.clone())),
+        )]),
+    )
 }
 
 /// Refuses a write that the world would answer with a panic: a world keeps a
