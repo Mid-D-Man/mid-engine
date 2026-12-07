@@ -57,7 +57,7 @@ x.mid_cpu_free(reportPtr, 32);
 const shapesOk = hash === EXPECTED && report[0] === 7 && report[7] === 1;
 
 // ---- The text scene --------------------------------------------------------------------------------------------
-const TW = 200, TH = 80, TEXT_EXPECTED = 0x799f30c468f5e2b1n;
+const TW = 200, TH = 80, TEXT_EXPECTED = 0x8a00c6cb0efa4c91n;
 const fontPath = process.argv[3] ?? fileURLToPath(new URL('../../../apps/editor-android/assets/fonts/DejaVuSans.ttf', import.meta.url));
 const font = readFileSync(fontPath);
 const tcount = x.mid_cpu_selftest_text_items(0, 0);

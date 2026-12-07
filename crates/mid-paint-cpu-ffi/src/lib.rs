@@ -21,8 +21,8 @@ use mid_paint_cpu::{
     KIND_CUSTOM, KIND_GLYPHS, KIND_LINE, KIND_POP_CLIP, KIND_PUSH_CLIP, KIND_RECT, KIND_TEXT,
 };
 use mid_raster::{BlendSpace, Canvas, SurfaceMut};
-use mid_paint_cpu::text::DEFAULT_CACHE_BYTES;
-use mid_text::{Font, FontId};
+use mid_paint_cpu::text::{em_for_height, DEFAULT_CACHE_BYTES};
+use mid_text::{Font, FontId, TextMeasure, TextStyle};
 
 /// The version of this C interface. It changes when a function or a struct does.
 pub const ABI_VERSION: u32 = 2;
@@ -411,10 +411,47 @@ pub unsafe extern "C" fn mid_cpu_text_stats(text: *const MidCpuText, out: *mut M
     MID_CPU_OK
 }
 
+/// Writes to `out_width` the width in pixels of `len` bytes of UTF-8 text as a
+/// text item `size` pixels tall (the height of a text item, see `mid_cpu_render_text`)
+/// in font `font`: the width of its widest line, with only a newline
+/// breaking lines. It is the width `mid_cpu_render_text` draws a text item of the
+/// same bytes, size and font at, to the last bit, so a host that lays text out
+/// with this call and draws it with that one has no mismatch. A font the handle
+/// does not have measures as half an em a character, as `mid-text` does; a size
+/// that is not finite and positive measures 0. Bytes that are not UTF-8 give
+/// `MID_CPU_BAD_ARGUMENT` and leave `out_width` alone.
+///
+/// # Safety
+/// `text` must be a live handle, `bytes` readable for `len` bytes (or NULL with a
+/// length of zero) and `out_width` writable for one `f32`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_cpu_text_measure(text: *const MidCpuText, bytes: *const u8, len: usize, size: f32, font: u32, out_width: *mut f32) -> i32 {
+    let run = || -> i32 {
+        if text.is_null() || out_width.is_null() || (bytes.is_null() && len > 0) || too_big(len, 1) {
+            return MID_CPU_BAD_ARGUMENT;
+        }
+        // SAFETY: `bytes` is readable for `len` bytes by the contract; a zero length gives an empty slice.
+        let raw: &[u8] = if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(bytes, len) } };
+        let Ok(s) = std::str::from_utf8(raw) else {
+            return MID_CPU_BAD_ARGUMENT;
+        };
+        // SAFETY: `text` is a live handle by the contract.
+        let fonts = unsafe { &*text }.ctx.fonts();
+        // `size` is the height of a text item, as in a render call; a font the handle lacks takes it as the em.
+        let em = fonts.get(FontId(font)).map_or(size, |f| em_for_height(f, size));
+        let w = fonts.line_width(s, &TextStyle::new(FontId(font), em));
+        // SAFETY: `out_width` is writable for one `f32`.
+        unsafe { out_width.write(w) };
+        MID_CPU_OK
+    };
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or(MID_CPU_PANIC)
+}
+
 /// Draws a paint list into a pixel buffer like [`mid_cpu_render`], and draws its
 /// text. Each text item (kind 4) is shaped in the font `default_font` (an id
-/// from `mid_cpu_text_add_font`) with its top left at `(a, b)` and `extra` for
-/// the em size in pixels, and drawn from the handle's glyph cache; its bytes are
+/// from `mid_cpu_text_add_font`) with its top left at `(a, b)` and `extra` pixels
+/// tall from the top of the font's ascent to the bottom of its descent (the
+/// meaning of a font size in raylib), and drawn from the handle's glyph cache; its bytes are
 /// `text_len` bytes of UTF-8 at `text_start` in `text_pool`. Glyph items (kind 5)
 /// read their entries from `glyphs` and the font index in `c`. A text item that
 /// cannot be drawn is dropped and counted in `report->dropped_text`.
@@ -568,7 +605,7 @@ pub const SELFTEST_TEXT_CLEAR: u32 = 0x1018_30FF;
 /// The FNV-1a 64 hash of the text self-test scene's pixels, drawn with the
 /// bundled `DejaVuSans.ttf` as font 0 and cleared to [`SELFTEST_TEXT_CLEAR`].
 /// Pinned on x86_64 Linux; the phone and wasm compare against it.
-pub const SELFTEST_TEXT_HASH: u64 = 0x799f_30c4_68f5_e2b1;
+pub const SELFTEST_TEXT_HASH: u64 = 0x8a00_c6cb_0efa_4c91;
 
 /// The bytes of the text self-test scene's text pool: two lines, the first 19 bytes, a newline, the second 19.
 pub const SELFTEST_TEXT_POOL: &[u8] = b"The quick brown fox\nAV To Wa jumps 0123";

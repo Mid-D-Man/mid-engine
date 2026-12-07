@@ -150,7 +150,7 @@ meaning.
 
 | Kind | Value | Fields |
 |---|---|---|
-| glyphs | 5 | `a, b` = baseline origin of the run; `extra` = size in pixels; `c` = font index stored as an integer in `f32` (exact up to 16,777,216); `d` reserved, zero; `color`; `text_start`, `text_len` = a range in the glyph pool, counted in entries |
+| glyphs | 5 | `a, b` = baseline origin of the run; `extra` = em size in pixels (a text item's `extra`, by contrast, is its height from the top of the ascent to the bottom of the descent, and lowering converts one to the other); `c` = font index stored as an integer in `f32` (exact up to 16,777,216); `d` reserved, zero; `color`; `text_start`, `text_len` = a range in the glyph pool, counted in entries |
 | custom | 6 | `a, b, c, d` = rectangle; `text_start` = slot id; the rest zero |
 
 The glyph pool is a second vector in `PaintList`. Its entry is `GlyphPos { glyph: u32, x: f32, y: f32 }`,

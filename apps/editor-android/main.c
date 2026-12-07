@@ -5,7 +5,8 @@
  * The native host of the Mid Engine editor: a raylib window, the touch points,
  * a font, and two painters for the core's paint list: raylib's own drawing (the
  * GPU path) and the CPU backend (crates/mid-paint-cpu-ffi, include/mid_paint_cpu.h)
- * into a texture. Everything the editor does lives in the Rust core
+ * into a texture, shapes and text both when the backend's text self-test passes.
+ * Everything the editor does lives in the Rust core
  * (crates/mid-editor) behind include/mid_editor.h.
  *
  * Built two ways: for Android by scripts/build_editor_android.sh (-DPLATFORM_ANDROID
@@ -86,6 +87,11 @@ static const char *const FS_HIGHP =
 static Font g_font;
 static int g_font_ok = 0;
 
+enum { BACKEND_GPU = 0, BACKEND_CPU = 1 };
+static int g_backend = BACKEND_GPU;
+static MidCpuText *g_text = NULL; /* the CPU backend's fonts and glyph cache */
+static int g_text_ok = 0;         /* the handle holds the font and the backend's own text scene drew the pinned bytes: the CPU path draws and measures its text itself */
+
 static Color color_of(uint32_t c) {
     Color out = { (unsigned char)((c >> 24) & 255), (unsigned char)((c >> 16) & 255), (unsigned char)((c >> 8) & 255), (unsigned char)(c & 255) };
     return out;
@@ -98,9 +104,15 @@ static void to_c_string(char *dst, size_t cap, const char *src, size_t len) {
     dst[n] = '\0';
 }
 
+/* The editor lays text out with this. On the CPU path the backend's own measure answers, so the width a line is laid out at is the width the
+ * backend draws it at; on the GPU path raylib's does, as raylib draws it. The editor measures again every frame, so a switch needs no reset. */
 static float measure_cb(void *user, const char *text, size_t len, float size) {
     char buf[TEXT_BUF];
     (void)user;
+    if (g_backend == BACKEND_CPU && g_text_ok) {
+        float w = 0.0f;
+        if (mid_cpu_text_measure(g_text, (const uint8_t *)text, len, size, 0u, &w) == MID_CPU_OK) return w;
+    }
     to_c_string(buf, sizeof buf, text, len);
     return MeasureTextEx(g_font, buf, size, 0.0f).x;
 }
@@ -119,8 +131,8 @@ static void apply_clip(Rectangle r) {
     BeginScissorMode((int)floorf(r.x), (int)floorf(r.y), (int)ceilf(r.width) + 1, (int)ceilf(r.height) + 1);
 }
 
-/* Draws the paint list with raylib. With shapes = 0 only the text is drawn (clips still apply), which is what the CPU path needs on top
- * of its texture: the backend skips text items, so the host draws them. */
+/* Draws the paint list with raylib. With shapes = 0 only the text is drawn (clips still apply): what the CPU path needs on top of its texture
+ * when the backend's text is not in use (g_text_ok is 0), because then the backend skips text items and the host draws them. */
 static void draw_paint(const MidEditor *ed, int shapes) {
     size_t n = 0, pool_len = 0;
     const MidPaintItem *items = mid_editor_paint_items(ed, &n);
@@ -178,9 +190,7 @@ static void draw_paint(const MidEditor *ed, int shapes) {
     while (depth > 0) { depth--; EndScissorMode(); }
 }
 
-/* ---- the CPU painter: the backend draws the shapes into a framebuffer, a texture shows it, the host draws the text ----------------------- */
-enum { BACKEND_GPU = 0, BACKEND_CPU = 1 };
-static int g_backend = BACKEND_GPU;
+/* ---- the CPU painter: the backend draws the list into a framebuffer and a texture shows it; the host draws the text only if the backend's text is out of use ---- */
 static int g_cpu_ok = 0;      /* the backend's interface version is the one this host was built for */
 static int g_cpu_hash_ok = 0; /* and its own scene drew the pinned bytes */
 static uint8_t *g_fb = NULL;  /* RGBA8, g_fb_w by g_fb_h, rows g_fb_w * 4 bytes apart */
@@ -194,6 +204,7 @@ typedef struct {
     double frame_sum, paint_sum, paint_max, upload_sum, text_sum;
     size_t items;
     MidCpuReport rep;
+    uint32_t glyphs, dropped_text; /* of the last render with text */
 } Stats;
 static Stats g_stats;
 static int g_split_pending = 0;         /* the next busy CPU frame also gets timed by kind of shape, once per switch to the CPU path */
@@ -283,6 +294,45 @@ static int cpu_selftest(char *line, size_t cap) {
     return 1;
 }
 
+/* Loads the font into a text handle and draws the backend's text scene with it: the same bytes on every target when the font is the bundled DejaVu
+ * Sans, whose hash is pinned in the header. Only a match turns the backend's text on; otherwise the host keeps drawing its own and says why. */
+static int cpu_text_selftest(char *line, size_t cap) {
+    MidPaintItem items[16];
+    uint8_t pool[64];
+    static uint8_t px[MID_CPU_SELFTEST_TEXT_WIDTH * MID_CPU_SELFTEST_TEXT_HEIGHT * 4u];
+    MidCpuTextReport rep;
+    unsigned char *data;
+    int size = 0;
+    uint32_t id = 0;
+    int32_t rc;
+    uint64_t h;
+    size_t n, pool_len;
+    data = LoadFileData(FONT_PATH, &size);
+    if (data == NULL || size <= 0) {
+        snprintf(line, cap, "cpu text: could not read %s, the host draws its own text", FONT_PATH);
+        return 0;
+    }
+    g_text = mid_cpu_text_new(0);
+    rc = g_text != NULL ? mid_cpu_text_add_font(g_text, data, (size_t)size, &id) : MID_CPU_PANIC;
+    UnloadFileData(data);
+    if (rc != MID_CPU_OK || id != 0u) {
+        snprintf(line, cap, "cpu text: font refused (code %d), the host draws its own text", (int)rc);
+        return 0;
+    }
+    n = mid_cpu_selftest_text_items(items, 16);
+    pool_len = mid_cpu_selftest_text_pool(pool, sizeof pool);
+    rc = mid_cpu_render_text(g_text, items, n, pool, pool_len, 0u, NULL, 0, px, sizeof px, MID_CPU_SELFTEST_TEXT_WIDTH, MID_CPU_SELFTEST_TEXT_HEIGHT,
+                             MID_CPU_SELFTEST_TEXT_WIDTH * 4u, MID_CPU_SELFTEST_TEXT_CLEAR, 0, NULL, 0, &rep);
+    h = fnv1a64(px, sizeof px);
+    if (rc == MID_CPU_OK && h == MID_CPU_SELFTEST_TEXT_HASH) {
+        snprintf(line, cap, "cpu text selftest: hash ok (%016llx), %u glyphs", (unsigned long long)h, (unsigned)rep.glyphs);
+        return 1;
+    }
+    snprintf(line, cap, "cpu text selftest DIFFERS: rc %d, hash %016llx, %u glyphs, %u dropped; the host draws its own text", (int)rc,
+             (unsigned long long)h, (unsigned)rep.glyphs, (unsigned)rep.dropped_text);
+    return 0;
+}
+
 static void stats_reset(void) {
     memset(&g_stats, 0, sizeof g_stats);
     g_stats.start = GetTime();
@@ -299,15 +349,15 @@ static void stats_frame(MidEditor *ed, double frame_s) {
         double n = (double)g_stats.frames, frame_ms = g_stats.frame_sum / n;
         double fps = frame_ms > 0.0 ? 1000.0 / frame_ms : 0.0;
         if (g_backend == BACKEND_CPU) {
-            snprintf(line, sizeof line, "cpu paint %.1f (max %.1f) up %.1f text %.1f ms | %.1f fps, %u items", g_stats.paint_sum / n,
-                     g_stats.paint_max, g_stats.upload_sum / n, g_stats.text_sum / n, fps, (unsigned)g_stats.items);
+            snprintf(line, sizeof line, "cpu paint %.1f (max %.1f) up %.1f text %.1f ms | %.1f fps, %u items, %u glyphs", g_stats.paint_sum / n,
+                     g_stats.paint_max, g_stats.upload_sum / n, g_stats.text_sum / n, fps, (unsigned)g_stats.items, (unsigned)g_stats.glyphs);
         } else {
             snprintf(line, sizeof line, "gpu frame %.1f ms | %.1f fps, %u items", frame_ms, fps, (unsigned)g_stats.items);
         }
         host_log(ed, line);
-        if (g_backend == BACKEND_CPU && (g_stats.rep.skipped_unknown != 0 || g_stats.rep.skipped_shapes != 0)) {
-            snprintf(line, sizeof line, "cpu: %u unknown, %u bad shapes skipped", (unsigned)g_stats.rep.skipped_unknown,
-                     (unsigned)g_stats.rep.skipped_shapes);
+        if (g_backend == BACKEND_CPU && (g_stats.rep.skipped_unknown != 0 || g_stats.rep.skipped_shapes != 0 || g_stats.dropped_text != 0)) {
+            snprintf(line, sizeof line, "cpu: %u unknown, %u bad shapes skipped, %u text items dropped", (unsigned)g_stats.rep.skipped_unknown,
+                     (unsigned)g_stats.rep.skipped_shapes, (unsigned)g_stats.dropped_text);
             host_log(ed, line);
         }
     }
@@ -335,10 +385,11 @@ static void set_backend(MidEditor *ed, int want) {
 
 /* Times one render of the items of `keep`'s kinds (clips always kept, so the clip stack stays balanced), in milliseconds. `n_in` items go in,
  * `scratch` has room for all of them. */
-static double time_subset(const MidPaintItem *items, size_t n_in, MidPaintItem *scratch, int want_kind, int rounded) {
+static double time_subset(const MidPaintItem *items, size_t n_in, MidPaintItem *scratch, int want_kind, int rounded, const uint8_t *pool, size_t pool_len) {
     size_t n = 0, i;
     double t0;
     MidCpuReport rep;
+    MidCpuTextReport trep;
     for (i = 0; i < n_in; i++) {
         uint32_t k = items[i].kind;
         if (k == MID_PAINT_PUSH_CLIP || k == MID_PAINT_POP_CLIP) {
@@ -348,8 +399,13 @@ static double time_subset(const MidPaintItem *items, size_t n_in, MidPaintItem *
         }
     }
     t0 = GetTime();
-    (void)mid_cpu_render(scratch, n, NULL, 0, g_fb, (size_t)g_fb_w * (size_t)g_fb_h * 4u, (uint32_t)g_fb_w, (uint32_t)g_fb_h,
-                         (size_t)g_fb_w * 4u, CPU_CLEAR, 0, NULL, 0, &rep);
+    if (want_kind == MID_PAINT_TEXT) {
+        (void)mid_cpu_render_text(g_text, scratch, n, pool, pool_len, 0u, NULL, 0, g_fb, (size_t)g_fb_w * (size_t)g_fb_h * 4u, (uint32_t)g_fb_w,
+                                  (uint32_t)g_fb_h, (size_t)g_fb_w * 4u, CPU_CLEAR, 0, NULL, 0, &trep);
+    } else {
+        (void)mid_cpu_render(scratch, n, NULL, 0, g_fb, (size_t)g_fb_w * (size_t)g_fb_h * 4u, (uint32_t)g_fb_w, (uint32_t)g_fb_h,
+                             (size_t)g_fb_w * 4u, CPU_CLEAR, 0, NULL, 0, &rep);
+    }
     return (GetTime() - t0) * 1000.0;
 }
 
@@ -358,16 +414,27 @@ static double time_subset(const MidPaintItem *items, size_t n_in, MidPaintItem *
  * is how the phone says where its time goes, which a PC cannot say for it. */
 static void cpu_split(MidEditor *ed, const MidPaintItem *items, size_t n) {
     MidPaintItem *scratch = (MidPaintItem *)malloc((n + 1u) * sizeof *scratch);
-    char line[128];
-    double clear_ms, rect_ms, rrect_ms, line_ms;
+    char line[160];
+    double clear_ms, rect_ms, rrect_ms, line_ms, text_ms = 0.0;
+    size_t pool_len = 0;
+    const uint8_t *pool = (const uint8_t *)mid_editor_paint_text(ed, &pool_len);
     if (scratch == NULL) return;
-    (void)time_subset(items, n, scratch, -1, 0); /* a warm-up: the first touch of a fresh framebuffer is page faults, not painting */
-    clear_ms = time_subset(items, n, scratch, -1, 0);
-    rect_ms = time_subset(items, n, scratch, MID_PAINT_RECT, 0);
-    rrect_ms = time_subset(items, n, scratch, MID_PAINT_RECT, 1);
-    line_ms = time_subset(items, n, scratch, MID_PAINT_LINE, 0);
+    (void)time_subset(items, n, scratch, -1, 0, pool, pool_len); /* a warm-up: the first touch of a fresh framebuffer is page faults, not painting */
+    clear_ms = time_subset(items, n, scratch, -1, 0, pool, pool_len);
+    rect_ms = time_subset(items, n, scratch, MID_PAINT_RECT, 0, pool, pool_len);
+    rrect_ms = time_subset(items, n, scratch, MID_PAINT_RECT, 1, pool, pool_len);
+    line_ms = time_subset(items, n, scratch, MID_PAINT_LINE, 0, pool, pool_len);
+    if (g_text_ok) {
+        (void)time_subset(items, n, scratch, MID_PAINT_TEXT, 0, pool, pool_len); /* a warm-up for the glyph cache: masks are made on first use */
+        text_ms = time_subset(items, n, scratch, MID_PAINT_TEXT, 0, pool, pool_len);
+    }
     free(scratch);
-    snprintf(line, sizeof line, "cpu split ms: clear %.1f rect %.1f rrect %.1f line %.1f (each with clear)", clear_ms, rect_ms, rrect_ms, line_ms);
+    if (g_text_ok) {
+        snprintf(line, sizeof line, "cpu split ms: clear %.1f rect %.1f rrect %.1f line %.1f text %.1f (each with clear)", clear_ms, rect_ms, rrect_ms,
+                 line_ms, text_ms);
+    } else {
+        snprintf(line, sizeof line, "cpu split ms: clear %.1f rect %.1f rrect %.1f line %.1f (each with clear)", clear_ms, rect_ms, rrect_ms, line_ms);
+    }
     host_log(ed, line);
     g_split_done++;
 }
@@ -390,8 +457,20 @@ static void cpu_paint(MidEditor *ed) {
         cpu_split(ed, items, n);
     }
     t0 = GetTime();
-    rc = mid_cpu_render(items, n, NULL, 0, g_fb, (size_t)g_fb_w * (size_t)g_fb_h * 4u, (uint32_t)g_fb_w, (uint32_t)g_fb_h,
-                        (size_t)g_fb_w * 4u, CPU_CLEAR, 0, NULL, 0, &g_stats.rep);
+    if (g_text_ok) {
+        size_t pool_len = 0;
+        const uint8_t *pool = (const uint8_t *)mid_editor_paint_text(ed, &pool_len);
+        MidCpuTextReport trep;
+        rc = mid_cpu_render_text(g_text, items, n, pool, pool_len, 0u, NULL, 0, g_fb, (size_t)g_fb_w * (size_t)g_fb_h * 4u, (uint32_t)g_fb_w,
+                                 (uint32_t)g_fb_h, (size_t)g_fb_w * 4u, CPU_CLEAR, 0, NULL, 0, &trep);
+        memcpy(&g_stats.rep, &trep, sizeof g_stats.rep); /* the first eight fields of MidCpuTextReport are those of MidCpuReport, in the same order */
+        g_stats.glyphs = trep.glyphs;
+        g_stats.dropped_text = trep.dropped_text;
+        if (trep.dropped_text != 0 || trep.skipped_glyphs != 0) g_cpu_bad_total++;
+    } else {
+        rc = mid_cpu_render(items, n, NULL, 0, g_fb, (size_t)g_fb_w * (size_t)g_fb_h * 4u, (uint32_t)g_fb_w, (uint32_t)g_fb_h,
+                            (size_t)g_fb_w * 4u, CPU_CLEAR, 0, NULL, 0, &g_stats.rep);
+    }
     t1 = GetTime();
     g_cpu_frames_total++;
     if (rc != MID_CPU_OK) {
@@ -462,6 +541,7 @@ static void pump_touch(MidEditor *ed) {
 }
 
 #if defined(EDITOR_SELFTEST)
+#include "rlgl.h"
 /* ---- the desktop self-test: a scripted session that taps by label and saves screenshots ----------------------------------------------- */
 static int g_selftest_failed = 0;
 static int g_selftest_cpu = 0; /* the session runs on the CPU path (EDITOR_BACKEND=cpu) */
@@ -497,6 +577,7 @@ static void shot(const char *name) {
     char path[512];
     Image img;
     snprintf(path, sizeof path, "%s/%s.png", dir ? dir : ".", name);
+    rlDrawRenderBatchActive(); /* the shot is taken before EndDrawing: draw what raylib has batched so far, or the framebuffer texture is not in it yet */
     img = LoadImageFromScreen();
     if (!ExportImage(img, path)) { fprintf(stderr, "selftest: could not write %s\n", path); g_selftest_failed = 1; }
     UnloadImage(img);
@@ -577,6 +658,10 @@ int main(void) {
 
     g_cpu_ok = cpu_selftest(info, sizeof info);
     host_log(ed, info);
+    if (g_cpu_ok) {
+        g_text_ok = cpu_text_selftest(info, sizeof info);
+        host_log(ed, info);
+    }
 #if defined(EDITOR_SELFTEST)
     {
         const char *want = getenv("EDITOR_BACKEND");
@@ -613,9 +698,11 @@ int main(void) {
 #endif
         if (g_backend == BACKEND_CPU) {
             DrawTexture(g_fb_tex, 0, 0, WHITE);
-            text_t0 = GetTime();
-            draw_paint(ed, 0);
-            g_stats.text_sum += (GetTime() - text_t0) * 1000.0;
+            if (!g_text_ok) {
+                text_t0 = GetTime();
+                draw_paint(ed, 0);
+                g_stats.text_sum += (GetTime() - text_t0) * 1000.0;
+            }
         } else {
             draw_paint(ed, 1);
         }
@@ -633,6 +720,7 @@ int main(void) {
     /* The backend's own scene must hash to the pinned value; a session on the CPU path must have stayed there, drawn every frame with the
      * backend and never met an unknown kind, a bad shape or a failed render; a session on the GPU path must not have touched it. */
     if (!g_cpu_hash_ok) { fprintf(stderr, "selftest: the cpu backend's own scene does not hash to the pinned value\n"); g_selftest_failed = 1; }
+    if (!g_text_ok) { fprintf(stderr, "selftest: the cpu backend's text scene does not hash to the pinned value\n"); g_selftest_failed = 1; }
     if (g_selftest_cpu && g_split_done != 1) { fprintf(stderr, "selftest: the cpu split was written %u times, not once\n", g_split_done); g_selftest_failed = 1; }
     if (g_selftest_cpu && (g_backend != BACKEND_CPU || g_cpu_frames_total < 50 || g_cpu_bad_total != 0)) {
         fprintf(stderr, "selftest: cpu path: backend %d, %u frames, %u bad\n", g_backend, g_cpu_frames_total, g_cpu_bad_total);
@@ -644,6 +732,7 @@ int main(void) {
     if (mid_editor_panic_count(ed) != 0) TraceLog(LOG_ERROR, "the editor core caught %u panic(s)", mid_editor_panic_count(ed));
     mid_editor_free(ed);
     fb_release();
+    if (g_text != NULL) mid_cpu_text_free(g_text);
     if (g_font_ok) UnloadFont(g_font);
 #if defined(GRAPHICS_API_OPENGL_ES2)
     if (shader_ok) UnloadShader(shader);

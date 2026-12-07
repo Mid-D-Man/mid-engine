@@ -117,7 +117,7 @@ fn the_text_selftest_scene_draws_to_its_pinned_hash_through_the_c_calls() {
     let (code, r) = render_text(t, &items, &pool, 0, &[], SELFTEST_TEXT_WIDTH, SELFTEST_TEXT_HEIGHT, &mut px, &mut []);
     assert_eq!(code, MID_CPU_OK);
     assert_eq!(fnv1a(&px), SELFTEST_TEXT_HASH, "got {:#018x}", fnv1a(&px));
-    assert_eq!(SELFTEST_TEXT_HASH, 0x799f30c468f5e2b1, "the same constant the Rust API test of mid-paint-cpu pins");
+    assert_eq!(SELFTEST_TEXT_HASH, 0x8a00c6cb0efa4c91, "the same constant the Rust API test of mid-paint-cpu pins");
     assert_eq!((r.drawn, r.glyphs, r.left_out_glyphs, r.dropped_text), (3, 38, 0, 0), "{r:?}");
     assert_eq!((r.skipped_text, r.skipped_glyphs, r.skipped_unknown), (0, 0, 0));
     unsafe { mid_cpu_text_free(t) };
@@ -287,4 +287,75 @@ fn entries_of_a_glyph_run_that_cannot_be_drawn_are_counted_as_left_out() {
     let (code, r) = render_text(t, &[run], b"", 0, &pool, 30, 28, &mut px, &mut []);
     assert_eq!((code, r.drawn, r.glyphs, r.left_out_glyphs), (MID_CPU_OK, 1, 1, 2), "{r:?}");
     unsafe { mid_cpu_text_free(t) };
+}
+
+// ── The measure ───────────────────────────────────────────────────────────────
+
+fn measure(t: *const MidCpuText, text: &str, size: f32, font: u32) -> (i32, f32) {
+    let mut w = -1.0f32;
+    let code = unsafe { mid_cpu_text_measure(t, text.as_ptr(), text.len(), size, font, &mut w) };
+    (code, w)
+}
+
+#[test]
+fn the_measure_is_the_width_the_text_is_drawn_at_to_the_last_bit() {
+    // Contract rule 6, through the C calls: lay a line out with mid_cpu_text_measure and the last glyph of what
+    // mid_cpu_render_text draws ends exactly there. The drawn end is read from the lowered glyph list.
+    use mid_text::{advance_px, scale_for, Font, FontId, Fonts, GlyphId};
+    let t = handle();
+    let font = Font::parse(DEJAVU.to_vec()).unwrap();
+    let mut fonts = Fonts::new();
+    fonts.add(Font::parse(DEJAVU.to_vec()).unwrap());
+    for text in ["Hello, world", "AV To Wa", "iiiiiiii", "WWWWWWWW", "fi fl ffi", "Ünïcödé é\u{3b1}\u{436}", "a", ""] {
+        for size in [9.0f32, 12.0, 14.0, 16.5, 24.0, 40.0] {
+            let (code, w) = measure(t, text, size, 0);
+            assert_eq!(code, MID_CPU_OK);
+            let lowered = mid_paint_cpu::lower_text(
+                &[text_item(0.0, 0.0, size, 0xFFFFFFFF, 0, text.len() as u32)],
+                text.as_bytes(),
+                &fonts,
+                FontId(0),
+                0,
+            );
+            let em = mid_paint_cpu::em_for_height(&font, size);
+            let end = lowered.glyphs.last().map_or(0.0, |g| g.x + advance_px(&font, scale_for(&font, em), GlyphId(g.glyph), None));
+            assert_eq!(w.to_bits(), end.to_bits(), "{text:?} at {size}");
+        }
+    }
+    unsafe { mid_cpu_text_free(t) };
+}
+
+#[test]
+fn kerning_is_in_the_measure_and_the_edge_cases_are_what_the_header_says() {
+    let t = handle();
+    let (_, av) = measure(t, "AV", 20.0, 0);
+    let (_, a) = measure(t, "A", 20.0, 0);
+    let (_, v) = measure(t, "V", 20.0, 0);
+    assert!(av < a + v, "AV is kerned: {av} against {}", a + v);
+    assert_eq!(measure(t, "", 20.0, 0), (MID_CPU_OK, 0.0));
+    for bad_size in [0.0f32, -4.0, f32::NAN, f32::INFINITY] {
+        assert_eq!(measure(t, "Hello", bad_size, 0), (MID_CPU_OK, 0.0), "size {bad_size}");
+    }
+    assert_eq!(measure(t, "abc", 10.0, 7), (MID_CPU_OK, 15.0), "a font the handle lacks: half an em a character");
+    let (_, two_lines) = measure(t, "AV\nAVAV", 20.0, 0);
+    let (_, long) = measure(t, "AVAV", 20.0, 0);
+    assert_eq!(two_lines, long, "the widest line");
+    unsafe { mid_cpu_text_free(t) };
+}
+
+#[test]
+fn the_measure_refuses_bad_arguments_and_leaves_the_output_alone() {
+    let t = handle();
+    let mut w = 123.0f32;
+    unsafe {
+        assert_eq!(mid_cpu_text_measure(t, b"\xFF\xFE".as_ptr(), 2, 16.0, 0, &mut w), MID_CPU_BAD_ARGUMENT, "not UTF-8");
+        assert_eq!(mid_cpu_text_measure(null(), b"a".as_ptr(), 1, 16.0, 0, &mut w), MID_CPU_BAD_ARGUMENT);
+        assert_eq!(mid_cpu_text_measure(t, b"a".as_ptr(), 1, 16.0, 0, null_mut()), MID_CPU_BAD_ARGUMENT);
+        assert_eq!(mid_cpu_text_measure(t, null(), 3, 16.0, 0, &mut w), MID_CPU_BAD_ARGUMENT);
+        assert_eq!(mid_cpu_text_measure(t, b"a".as_ptr(), usize::MAX, 16.0, 0, &mut w), MID_CPU_BAD_ARGUMENT);
+        assert_eq!(w, 123.0);
+        assert_eq!(mid_cpu_text_measure(t, null(), 0, 16.0, 0, &mut w), MID_CPU_OK, "NULL with a length of zero is the empty text");
+        assert_eq!(w, 0.0);
+        mid_cpu_text_free(t);
+    }
 }

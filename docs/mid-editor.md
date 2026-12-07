@@ -309,8 +309,10 @@ turns raylib's touch points into down, move and up events, calls `mid_editor_fra
 list: rounded rectangles, scissor clips, thick lines and text. It has two painters. The GPU path is
 raylib's own drawing and the default. The CPU path hands the whole list to the CPU paint backend
 (`docs/mid-paint-cpu-ffi.md`), which draws the shapes into an RGBA8 framebuffer; the host uploads that
-to a texture, draws it over the window, and draws the text items itself, because the backend skips text
-by contract. With `-DEDITOR_SELFTEST` the host instead runs a scripted session on a desktop, tapping by
+to a texture and draws it over the window. Since 2026-12-06 the backend draws the text too, through a text
+handle that holds the bundled DejaVu Sans (`mid_cpu_render_text`), and the editor lays text out with the
+backend's own measure (`mid_cpu_text_measure`) while the CPU path is on; if the backend's text scene does not
+hash to its pinned value the host draws the text itself as before. With `-DEDITOR_SELFTEST` the host instead runs a scripted session on a desktop, tapping by
 label, and writes screenshots.
 
 **Decisions:**
@@ -327,22 +329,41 @@ label, and writes screenshots.
   compares the bytes with the hash pinned in `mid_paint_cpu.h` (FNV-1a 64, `0xa4f2d86c3ef10871`), then
   writes `cpu selftest: hash ok` or `cpu selftest DIFFERS` to the console. On the phone this is the
   first run of the backend on 32-bit ARM: a match says it draws the bytes x86_64 and wasm32 draw.
+- **The backend's text scene runs at startup too (2026-12-06).** After the shapes scene the host reads the font
+  file, makes a text handle, adds the font as font 0 and draws the 200 by 80 text scene of the C API, comparing
+  the bytes with the hash pinned in `mid_paint_cpu.h` (`0x8a00c6cb0efa4c91`). It writes `cpu text selftest: hash
+  ok (..), 38 glyphs`, or `cpu text selftest DIFFERS: ..` or a line saying the font could not be read or was
+  refused. Only a match turns the backend's text on (`g_text_ok`); otherwise the host draws its own text as it
+  did, so a phone whose result differs shows the line and still shows text. On the phone this is the first run
+  of the text path on 32-bit ARM; on wasm32 and x86_64 it gives the same bytes.
 - **Timing goes to the console, not to a file.** Every four seconds one line: on the CPU path the mean
-  render, the worst render, the mean texture upload, the mean time to issue the text, the frame rate
-  and the item count (`cpu paint 41.2 (max 48.0) up 6.0 text 1.1 ms | 11.0 fps, 2481 items`); on the
+  render, the worst render, the mean texture upload, the mean time to issue the text (0 while the backend draws
+  it, since the render includes it), the frame rate, the item count and, with the backend's text, the glyph
+  count (`cpu paint 41.2 (max 48.0) up 6.0 text 0.0 ms | 11.0 fps, 2481 items, 600 glyphs`); on the
   GPU path the mean frame and the frame rate (`gpu frame 17.2 ms | 58.1 fps, 2481 items`). The console
   keeps the newest 40 lines, so the lines are one per window and short. The upload number is the call
   that hands the pixels to the driver; a driver may finish the copy later, so the frame rate is the
   honest total and the upload is a lower bound.
 - **One timing by kind, once per switch.** The first time the CPU path meets a frame of more than 100 items after a
-  switch, the host also renders that list four times (clear only, plain rectangles, rounded rectangles, lines, each
-  with the clips) and writes `cpu split ms: clear .. rect .. rrect .. line ..` to the console, after a warm-up render,
+  switch, the host also renders that list four times, or five with the backend's text (clear only, plain rectangles,
+  rounded rectangles, lines, text, each with the clips) and writes `cpu split ms: clear .. rect .. rrect .. line ..
+  text ..` to the console, after a warm-up render (and, for text, a warm-up for the glyph cache, which makes its
+  masks on first use),
   so the phone can say where its time goes. The frame stalls for those renders (about a second at 5,000 cubes). The
   scripted self-test fails unless that line was written exactly once in a CPU session.
-- **Text goes on top of the texture.** The backend draws no text, so the host draws it after the
-  texture, with the same clips. A text item that a later shape should cover is therefore drawn above
-  it. The editor's panels do not overlap that way today; glyph runs in the backend (A4 of
-  `docs/mid-ui-roadmap.md`) remove the limit.
+- **Text is in the framebuffer when the backend's text is on, and on top of the texture when it is not.** With the
+  backend's text on, text is drawn in paint order under the same clips as the shapes, so a shape that comes later in the
+  list covers it, which the old host-drawn text could not do. Without it (the self-test not matched, the font not read)
+  the host draws the text after the texture with the same clips, as before, and a text item that a later shape should
+  cover is drawn above it.
+- **The measure follows the backend.** The callback given to `mid_editor_new` asks `mid_cpu_text_measure` while the CPU
+  path is on and the backend's text is in use, and raylib's `MeasureTextEx` otherwise. The editor measures again every
+  frame, so switching with three fingers needs no reset, and on the CPU path the width a line is laid out at is the
+  width the backend draws it at, to the last bit. Text laid out for the GPU path (raylib's atlas font) and for the CPU
+  path (`mid-text`) differs by the kerning and the rounding raylib does, so the two paths can place a label a pixel or
+  two differently.
+- **A rendered item that cannot be read counts as a bad frame.** With the backend's text on, a frame whose report has a
+  dropped text item or a skipped glyph item adds to the bad-frame count that fails the scripted CPU session.
 - **Any failure puts the host back on the GPU path** and says why in the console: a render that
   returns a code other than `MID_CPU_OK`, a framebuffer or texture that cannot be made, a backend
   whose interface version is not the one the host was built for.

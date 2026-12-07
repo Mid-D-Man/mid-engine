@@ -305,6 +305,22 @@ impl TextContext {
     }
 }
 
+/// The em size at which a text item `height` pixels tall is drawn in `font`.
+///
+/// The `extra` of a text item (kind 4) is its height from the top of the font's ascent to the bottom of its descent (`hhea`),
+/// the meaning a font size has in raylib, stb_truetype's `ScaleForPixelHeight` and Dear ImGui, and the one the editor's layout
+/// was made around. That is a smaller em than `height` for a font whose ascent plus descent is more than one em (DejaVu Sans:
+/// 1.164 em, so 16 pixels tall is an em of 13.75). The `extra` of a glyph item (kind 5) is an em size, as `TextStyle::size` is.
+/// A font with no height (a broken `hhea`) takes `height` as the em.
+pub fn em_for_height(font: &Font, height: f32) -> f32 {
+    let span = font.ascent() as f32 - font.descent() as f32;
+    if span > 0.0 {
+        height * font.units_per_em() as f32 / span
+    } else {
+        height
+    }
+}
+
 /// A paint list after its text items became glyph runs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lowered {
@@ -327,10 +343,12 @@ fn text_of<'a>(item: &PaintItem, pool: &'a [u8]) -> Option<&'a str> {
 /// Turns the text items of a paint list into glyph items, a pure function from
 /// list to list.
 ///
-/// A text item has its top left corner at `(a, b)` and `extra` for the em size
-/// in pixels. It is shaped and laid out in `font` with no width limit, so only
-/// hard breaks split it into lines. The glyph item that replaces it has the
-/// baseline origin of the first line, the same color and size, and one glyph
+/// A text item has its top left corner at `(a, b)` and is `extra` pixels tall,
+/// from the top of the font's ascent to the bottom of its descent (see
+/// [`em_for_height`]). It is shaped and laid out in `font` with no width limit,
+/// so only hard breaks split it into lines. The glyph item that replaces it has
+/// the baseline origin of the first line, the same color, the em size that
+/// height comes to in its `extra`, and one glyph
 /// entry per drawn glyph; the entries of later lines carry their distance
 /// below the first baseline in `y`. The glyph item's range starts at
 /// `glyph_base`, which is the length of the glyph pool the new entries will
@@ -361,7 +379,8 @@ pub fn lower_text(items: &[PaintItem], pool: &[u8], fonts: &Fonts, font: FontId,
             out.dropped += 1;
             continue;
         }
-        let lay = layout(f, &TextStyle::new(font, size), text, f32::INFINITY);
+        let em = em_for_height(f, size);
+        let lay = layout(f, &TextStyle::new(font, em), text, f32::INFINITY);
         let first = out.glyphs.len();
         let base = lay.lines.first().map_or(0.0, |l| l.baseline);
         for line in &lay.lines {
@@ -383,7 +402,7 @@ pub fn lower_text(items: &[PaintItem], pool: &[u8], fonts: &Fonts, font: FontId,
             b: it.b + base,
             c: font.0 as f32,
             d: 0.0,
-            extra: size,
+            extra: em,
             text_start: (glyph_base + first) as u32,
             text_len: n as u32,
         });

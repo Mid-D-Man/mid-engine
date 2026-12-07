@@ -37,10 +37,11 @@ extern "C" {
 #define MID_PAINT_PUSH_CLIP  1u  /* a, b = x, y; c, d = width, height; extra = 0 */
 #define MID_PAINT_POP_CLIP   2u
 #define MID_PAINT_LINE       3u  /* a, b = start; c, d = end; extra = width */
-#define MID_PAINT_TEXT       4u  /* top left (a, b), extra = em size in pixels, text_start and text_len = UTF-8 bytes of the text pool.
+#define MID_PAINT_TEXT       4u  /* top left (a, b), extra = height in pixels from the top of the font's ascent to the bottom of its descent
+                                  * (a font size as raylib reads it), text_start and text_len = UTF-8 bytes of the text pool.
                                   * mid_cpu_render skips and counts it; mid_cpu_render_text draws it */
 #endif
-#define MID_PAINT_GLYPHS     5u  /* a, b = baseline origin; c = font index; extra = em size in pixels; text_start and text_len = a range
+#define MID_PAINT_GLYPHS     5u  /* a, b = baseline origin; c = font index; extra = em size in pixels (not a height); text_start and text_len = a range
                                   * of the glyph pool. mid_cpu_render skips and counts it; mid_cpu_render_text draws it */
 #define MID_PAINT_CUSTOM     6u  /* a, b, c, d = rectangle; text_start = slot id; reported, not drawn */
 
@@ -136,9 +137,15 @@ int32_t mid_cpu_text_add_font(MidCpuText *text, const uint8_t *bytes, size_t len
 int32_t mid_cpu_text_clear_cache(MidCpuText *text);
 int32_t mid_cpu_text_stats(const MidCpuText *text, MidCpuTextStats *out);
 
+/* The width in pixels of `len` bytes of UTF-8 text as a text item `size` pixels tall (see MID_PAINT_TEXT) in font `font`: its widest line, only a newline breaking lines. It
+ * is the width mid_cpu_render_text draws a text item of the same bytes, size and font at, to the last bit, so a host that lays text out
+ * with this and draws it with that has no mismatch. A font the handle lacks measures half an em a character, `size` being the em; a size that is not finite
+ * and positive measures 0. Bytes that are not UTF-8 give MID_CPU_BAD_ARGUMENT and leave *out_width alone. */
+int32_t mid_cpu_text_measure(const MidCpuText *text, const uint8_t *bytes, size_t len, float size, uint32_t font, float *out_width);
+
 /* mid_cpu_render, and the text drawn. Each text item (kind 4) is shaped in font default_font with its top left at (a, b) and
- * extra for the em size in pixels; the first baseline is b plus the font's ascent, and a newline starts a line one line height
- * lower. Glyph items (kind 5) read their entries from `glyphs`, the font index from c. text_pool may be NULL when
+ * extra pixels tall; the first baseline is b plus the font's ascent at the em that height makes, and a newline starts a line one line
+ * height lower. Glyph items (kind 5) read their entries from `glyphs`, the font index from c. text_pool may be NULL when
  * text_pool_len is 0. A text item that cannot be drawn is dropped and counted in report->dropped_text. */
 int32_t mid_cpu_render_text(MidCpuText *text,
                             const MidPaintItem *items, size_t item_count,
@@ -166,11 +173,12 @@ size_t mid_cpu_selftest_items(MidPaintItem *out, size_t cap);
 
 /* The text self-test scene: 3 items (a rounded panel and two text items) and a 39 byte text pool, to render with
  * mid_cpu_render_text, font 0 being apps/editor-android/assets/fonts/DejaVuSans.ttf, into a 200 x 80 buffer cleared to
- * 0x101830FF. The pixels' FNV-1a 64 hash is 0x799f30c468f5e2b1 (pinned on x86_64; the phone and wasm compare). Another
+ * 0x101830FF. The pixels' FNV-1a 64 hash is 0x8a00c6cb0efa4c91 (pinned on x86_64; the phone and wasm compare). Another
  * font gives another hash. Each returns the count or length and writes at most `cap` (NULL allowed). */
 #define MID_CPU_SELFTEST_TEXT_WIDTH  200u
 #define MID_CPU_SELFTEST_TEXT_HEIGHT 80u
 #define MID_CPU_SELFTEST_TEXT_CLEAR  0x101830FFu
+#define MID_CPU_SELFTEST_TEXT_HASH   0x8a00c6cb0efa4c91ULL
 size_t mid_cpu_selftest_text_items(MidPaintItem *out, size_t cap);
 size_t mid_cpu_selftest_text_pool(uint8_t *out, size_t cap);
 

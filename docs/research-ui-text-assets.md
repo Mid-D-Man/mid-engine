@@ -256,19 +256,102 @@ lesson is about the boundary and not the code: one set of text assets used by tw
 retained `mid-ui` tree) is a design goal Unity had to break its package to reach. Keeping the assets as plain data that
 `mid-text` reads, with no object references to a UI system, avoids that migration later.
 
+## Loading, and where the markup lives: after the maintainer's answers (2026-12-06)
+
+The maintainer answered the first question: plain `.ttf` files are the font source, DixScript v2.0.0 with its raw section is
+the container for descriptions, and loading should work the way `msx` loads shaders. Two things were read to see what that
+means.
+
+**How `msx` loads a shader** [src, `Mid-D-Man/msx`, `README.md`, section "Def types", and `examples/shader_orb.msx`]. A scene
+document has a `defs::` list. A shader def is a record with an `id`, a `source_ref` (a WGSL file path, resolved relative to
+the document's own directory), an `entry_point`, a `fallback_color` and a list of typed `uniforms`. Any element then
+refers to it by id (`fill = "url(#orb_1)"`). A def that cannot be resolved (a missing file, no adapter) is replaced by its
+fallback and never makes the element vanish or panic. The backends differ in what they do with it: only the GPU one
+executes the shader, the others paint the fallback. Three properties carry over to fonts: **a def has an id and elements
+name it, a reference to a file is a path relative to the document, and every def says what to do when it cannot be
+loaded**. The loader code (`render/msx-render-gpu/src/shader.rs`) was not read.
+
+**What a DixScript raw section is** [src, `Mid-D-Man/DixScript-Rust`, `docs/dixscript/compiler.md` and
+`Compiler/Core/SectionParsers/raw_section_parser.rs`, at `master`]. An `@RAW( ... )` section holds blocks with three keys:
+`meta_data -> { id = "...", format = "...", size = N, checksum = "..." }` (a required `id` and `format`; `size` and
+`checksum` are type-checked when present), `using -> { ... }` (open-ended, for a decoder module) and `content -> { ---tag
+... ---tag }`, where the bytes between the delimiters are taken whole and never pass through UTF-8 validation, so a block
+can hold real binary data or text with any characters in it. Block ids and delimiter tags must be unique across the
+file; several `@RAW` sections may appear. Only `master` (crate version 1.0.0) was read: the repository has no branch for
+2.0.0, so what the maintainer means by "v2.0.0 supports a raw section" is taken from `master`, where it exists.
+
+**What that gives a font.** A font def can name its bytes in two ways, as `msx` does for a shader and as the raw section
+allows: `source_ref`, a path to a `.ttf` beside or below the `.mdix` file, or `source_raw`, the id of an `@RAW` block of
+`format = "ttf"` in the same file (a font embedded in the description, which also suits a single-file build or a wasm
+page). The same raw section is where text with markup in it can live, with no escaping of braces or quotes. This sketch
+was parsed by the real DixScript compiler (`compile_to_resolved_ast_from_str` of `master`, default features off, `raw` on in
+`@CONFIG`) and accepted, with one raw block [run]; it is a sketch of the shape, not a settled schema:
+
+```dixscript
+@CONFIG( version -> "1.0.0"  features -> "raw" )
+@DATA(
+  fonts::
+    { id = "body", source_ref = "fonts/DejaVuSans.ttf", face = 0,
+      fallbacks = ["symbols"], bold = "body_bold", italic = "body_italic",
+      metrics = { ascent = 1901, descent = -483 }, missing_glyph = 0 },
+    { id = "symbols", source_raw = "symbols_ttf" }
+  styles::
+    { id = "warn", color = #ffc040, weight = 700 },
+    { id = "title", size = 24, font = "body_bold" }
+)
+@RAW(
+  meta_data -> { id = "symbols_ttf", format = "ttf" }
+  content -> {
+---f1
+...the bytes of a .ttf file...
+---f1
+  }
+)
+```
+
+What it fixes in the design: a **font is a def with an id**, text and styles name fonts by id; its **fallbacks are ids**, which
+is TMP's fallback list with the object references replaced by names; its **bytes come from a path or a raw block**; the
+settings that were TMP's global asset become one more def list passed to the context, not a singleton. The per-asset `.mdix`
+file of the asset-meta decision fits as the same record next to one font (`DejaVuSans.ttf.mdix`), written by the import
+command and merged into the project's defs. A def that cannot be loaded (file missing, bytes refused) falls through to its
+fallbacks and at last to the estimate `mid-text` already uses for an unknown font (half an em a character), with a counted
+event and not a failure, as `msx`'s `fallback_color` does for a shader.
+
+**Where TMP's markup is not wanted.** The maintainer does not like TMP's tag names, so the markup needs its own syntax. What
+the engine's text looks like in practice constrains it: entity names (`Cube_002`), file paths, console lines, numbers and
+code arrive as text that must never be read as markup. So markup is **opt-in per text item** (a rich-text flag on the
+widget or the item), and everything else is plain text, as the editor's labels are today. Three candidates, with the same
+sentence in each:
+
+The sentence to write is: Press **Play**, then fix the red warnings, with a 24 px title.
+
+- **A. Brace spans with a name,** `{name|text}` or `{name=value|text}`:
+  `Press {b|Play}, then fix the {color=#ff4040|red} warnings, {size=24|title}`
+- **B. Named styles only,** `{style|text}`, every look defined in the `.mdix` styles:
+  `Press {key|Play}, then fix the {bad|red} warnings, {title|title}`
+- **C. Markdown-like marks plus a link form for the rest:**
+  `Press **Play**, then fix the [red](bad) warnings`
+
+Why B first, with A's one-off form as the same syntax: the styles are defs with ids, which is how `msx` and the DixScript side
+of `mid-ui` already work; one mechanism (`{name|text}`) covers bold, color, font and size because `b`, `i`, `u` are just
+built-in style names; a style change is one edit in the `.mdix`, not a search through strings; and braces are rare in UI
+text and escape as `\{`. C reads best in source and is familiar, but `*` and `_` are common in the strings the editor
+shows (names, paths), so it would need to be opt-in everywhere and still surprise. The raw section holds long marked-up
+text without any escaping of braces, which suits B.
+
 ## What to take, in order
 
-1. **A font asset descriptor and the fallback chain** (the part that makes "different fonts" true). Data: source, face,
-   name, metric overrides, weights, fallbacks, missing glyph. Code: a chain search with the once-only rule and a run
+1. **A font asset descriptor and the fallback chain** (the part that makes "different fonts" true). Data: a def with an id,
+   its `.ttf` by `source_ref` path or `source_raw` block, face, metric overrides, weights, fallbacks by id, missing glyph. Code: a chain search with the once-only rule and a run
    split in `shape` and `layout`. Tests: the chain order as a property (a character found in the first font that has it,
    never in a later one), cycles terminate, the measure and the drawing still agree bit for bit across a font change.
-2. **Styled spans and a tag subset**, with the parser as its own small module, spans lowering to several glyph items and
+2. **Styled spans and brace markup** (candidate B above, pending the maintainer's choice), with the parser as its own small module, spans lowering to several glyph items and
    rect items, one-line text and wrapped text both. This is also where weight and style flags enter `TextStyle`, with a
    shear for fake italic.
 3. **Style sheets and the settings value**, as DixScript, with a loader beside `mid-ui-mxui`'s, since the UI side is
    already DixScript-driven.
-4. **The import command**: `mid font import` that reads a font, writes the descriptor and records the character set; the
-   first version bakes nothing.
+4. **The import command**: `mid font import` that reads a `.ttf`, writes its `.mdix` def beside it and records the character
+   set; the first version bakes nothing.
 5. **The feature table** (ligatures, pair adjustment, marks), if the maintainer picks it for T2.
 6. **SDF atlases and a baked static form**, with the GPU backend (A11), as TMP's SDF default is a GPU technique that gains
    nothing on the CPU path.
@@ -294,22 +377,21 @@ retained `mid-ui` tree) is a design goal Unity had to break its package to reach
    unfilled cells and one reads "????") [doc, `FontAssetsCreator.md`, `Sprites.md`].
 4. `4.0.0-pre.2` was not read for what the new Editor-side types do; its source is not in the package.
 5. The license text was not read.
+6. DixScript v2.0.0 was not read: the remote has no branch for it, and `master` is crate version 1.0.0. The raw section is
+   from `master`. `msx`'s shader loader code was not read, only its README and examples.
 
 ## Questions for the maintainer
 
-Asked in plain words, with the answer that is assumed if none comes.
+Answered on 2026-12-06: **a font is a description next to the `.ttf`** (plain `.ttf` files stay as they are; the description is
+a DixScript `.mdix` def loaded like `msx` loads a shader, with the raw section available), and **TMP's tag names are not
+wanted**. Open, in plain words, with the answer assumed if none comes:
 
-1. **Is a font in `mid` a small description file next to the font file?** The idea: dropping a `.ttf` into the project and
-   running one command makes a `.mdix` file that names the font, its fallback fonts, its bold and italic partners, and its
-   line-metric tweaks. The font file stays as it is. Assumed: yes.
-2. **Is the order above right?** Several fonts with a fallback chain first, then colors and sizes inside one text, then
-   styles and settings files, then the import command. Assumed: yes.
-3. **Should the text markup use TMP's tag names** (`<b>`, `<color=#ff0000>`, `<size=20>`, `<style="H1">`) for the common
-   ones, so text written for Unity pastes in? Assumed: yes for the common subset, own names for anything TMP lacks.
-4. **For ligatures and mark positioning, should the font's tables be read once at import and flattened (TMP's way, small and
+1. **Which markup should the engine's own text use?** The three above. Assumed: B, named styles in braces, `{name|text}`,
+   with a few built-in names (`b`, `i`, `u`) and `{name=value|text}` for a one-off, opt-in per text item.
+2. **For ligatures and mark positioning, should the font's tables be read once at import and flattened (TMP's way, small and
    fast, Latin-class scripts only), or should the engine one day apply the font's own lookups at run time (HarfRust's way,
-   large, all scripts)?** Assumed: flattened first, with the other left open for the day Arabic or Indic text is needed.
-5. **Does a text with several fonts need to be one paint item or several?** The paint item has one font, so several items on
+   large, all scripts)?** Assumed: flattened first, the other left open for the day Arabic or Indic text is needed.
+3. **Does a text with several fonts need to be one paint item or several?** The paint item has one font, so several items on
    one baseline is the plan. Assumed: several; no change to the contract.
 
 ## Sources
@@ -325,6 +407,9 @@ marked:
   `FontAssetsFallback.md`, `FontAssetsLineMetrics.md`, `FontAssetsSDF.md`, `Settings.md`, `StyleSheets.md`, `Sprites.md`,
   `ColorEmojis.md`, `RichTextSupportedTags.md`;
 - the file list of `Scripts/` at `4.0.0-pre.2`.
+
+Added 2026-12-06: `Mid-D-Man/msx` (`README.md`, `examples/shader_orb.msx`) and `Mid-D-Man/DixScript-Rust` at `master`
+(`docs/dixscript/compiler.md`, `raw_section_parser.rs`, `raw_section_analyzer.rs`, `tests/raw_section_tests.rs`).
 
 Inside this repository: `docs/mid-ui-contracts.md` (sections 2.4, 3.2, 3.3, 4.2), `docs/mid-text.md`,
 `docs/mid-paint-cpu.md` (section `text.rs`), `docs/research-ui-text.md`.

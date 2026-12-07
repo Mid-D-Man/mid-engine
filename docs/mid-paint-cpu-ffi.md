@@ -29,6 +29,13 @@ been included. How the host draws with it, and what it logs, is in `docs/mid-edi
   version 1 keeps working against a version 2 library, and the new call has its own larger `MidCpuTextReport` (the same
   eight fields first, then `glyphs`, `left_out_glyphs`, `dropped_text`). A new return code, `MID_CPU_BAD_FONT` (4), says
   the bytes of a font could not be read.
+- **A measure beside the drawing (2026-12-06).** `mid_cpu_text_measure(text, bytes, len, size, font, &width)` gives the
+  width of the widest line of the bytes in a font as a text item `size` pixels tall (the same height the render call
+  reads, converted to an em the same way), from the same `Fonts::line_width` whose result equals,
+  bit for bit, where `mid_cpu_render_text` ends the last glyph of a one-line text. A host lays text out with it and the
+  drawing agrees with the layout. It follows the measure's rules: a font the handle lacks is half an em a character, a
+  size not finite and positive is 0, a newline breaks lines and the widest counts; bytes that are not UTF-8 are refused
+  and the output stays as it was.
 - **Text items are lowered inside the call.** The host hands over its list as it is, text items included, with the UTF-8
   pool they point into. The call lowers them with the default font (`mid_text` shapes, `lower_text` makes glyph items),
   appends the new glyph entries after the host's own glyph pool, and draws. A host that already makes glyph items keeps
@@ -43,7 +50,7 @@ been included. How the host draws with it, and what it logs, is in `docs/mid-edi
   unknown kind, a clip, a translucent rounded rectangle, a line and a custom slot. Its 64 by 48 render has a
   pinned hash, so a host can check the whole path, header to pixels, with one call.
 - **A text self-test scene.** `mid_cpu_selftest_text_items` and `mid_cpu_selftest_text_pool` give a panel and two text
-  items (200 by 80), which with the bundled DejaVu Sans as font 0 draw to the hash `0x799f30c468f5e2b1`. It depends on the
+  items (200 by 80), which with the bundled DejaVu Sans as font 0 draw to the hash `0x8a00c6cb0efa4c91`. It depends on the
   font bytes, so a host that loads another font must not compare against it.
 - **The interface version** is `MID_CPU_ABI_VERSION`, 2; it changes when a function or a struct does.
 
@@ -54,7 +61,7 @@ been included. How the host draws with it, and what it logs, is in `docs/mid-edi
 **What it does:** `mid_cpu_render`, `mid_cpu_abi_version`, `mid_cpu_alloc`, `mid_cpu_free`,
 `mid_cpu_selftest_items`, the report and slot structs, the return codes and flags, and `selftest_items`; since
 version 2 the text handle (`MidCpuText`, `mid_cpu_text_new`, `_free`, `_add_font`, `_clear_cache`, `_stats`),
-`mid_cpu_render_text` with `MidCpuTextReport` and `MidCpuTextStats`, and the text self-test (`selftest_text_items`,
+`mid_cpu_text_measure`, `mid_cpu_render_text` with `MidCpuTextReport` and `MidCpuTextStats`, and the text self-test (`selftest_text_items`,
 `mid_cpu_selftest_text_items`, `mid_cpu_selftest_text_pool`). The two render calls share one function,
 `render_common`, so the checks, the surface, the clip and the slots behave the same in both. The C declarations are in
 `include/mid_paint_cpu.h`.
@@ -67,7 +74,7 @@ version 2 the text handle (`MidCpuText`, `mid_cpu_text_new`, `_free`, `_add_font
   host can see it was given too little room.
 - Every `unsafe` block has a `SAFETY` comment naming what the caller promised.
 
-**Tests:** `tests/text.rs` (12 tests, since 2026-12-06): a handle made and freed with NULL allowed; font ids in order
+**Tests:** `tests/text.rs` (15 tests, since 2026-12-06; the last three are the measure: drawn end and measured width equal to the last bit for 8 texts at 6 sizes through the C calls, kerning in the measure with the edge cases of the header, and bad arguments leaving the output alone): a handle made and freed with NULL allowed; font ids in order
 and four kinds of bad font (not a font, empty, OpenType with CFF outlines, a truncated file) refused with
 `MID_CPU_BAD_FONT` and no id written, and the bad-argument codes; the text self-test scene drawn through the C calls to
 the pinned hash, with its report (3 drawn, 38 glyphs); a second render with the same handle giving the same pixels; the
@@ -96,7 +103,7 @@ path. The panic path has no test (below).
 
 ## Verification status
 
-Sandbox only, rustc 1.97.1: 27 tests pass in this crate (15 of version 1, 12 of text) [run]; `cargo check -p mid-paint-cpu-ffi --target
+Sandbox only, rustc 1.97.1: 30 tests pass in this crate (15 of version 1, 15 of text) [run]; `cargo check -p mid-paint-cpu-ffi --target
 wasm32-unknown-unknown` and clippy with `--all-targets --no-deps` report nothing. Seven of the 18 mutants of
 `docs/mid-paint-cpu.md` target this crate (the no-clear flag inverted, the linear flag ignored, one slot too few
 written, the slot count capped by the room, a huge buffer length accepted, memory not zeroed, a wrong error code)
@@ -116,7 +123,7 @@ Text, 2026-12-06 [run]: 15 hand-made mutants of the new code (the glyph base of 
 each of the three new report fields, the font id written, the default cache budget, the stats fields, the bad-font
 code, the NULL-handle and NULL-pool checks, the self-test pool length and hash, the cache clear, the slots) gave 14
 caught on the first run and one survivor, the `left_out_glyphs` field, which had no test and now has one and is caught.
-The wasm build under node 22 (V8, 32-bit) draws the text self-test scene to `0x799f30c468f5e2b1`, the hash x86_64 gives
+The wasm build under node 22 (V8, 32-bit) draws the text self-test scene to `0x8a00c6cb0efa4c91`, the hash x86_64 gives
 through the C calls and through the Rust API, so the text path matches across a 32-bit target. clippy reports nothing.
 
 Not run: the browser, the panic path, the text calls from the C host, 32-bit ARM or the phone for text.

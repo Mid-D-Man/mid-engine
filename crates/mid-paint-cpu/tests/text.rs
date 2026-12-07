@@ -14,7 +14,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use mid_math::Color32;
 use mid_paint_cpu::paint::{GlyphPos, PaintItem, PaintView, KIND_GLYPHS, KIND_LINE, KIND_POP_CLIP, KIND_PUSH_CLIP, KIND_RECT, KIND_TEXT};
-use mid_paint_cpu::text::{glyph_mask, lower_text, snap, Snapped, TextContext};
+use mid_paint_cpu::text::{em_for_height, glyph_mask, lower_text, snap, Snapped, TextContext};
 use mid_paint_cpu::{render, render_with_text};
 use mid_raster::{Canvas, FillRule, Path, Surface};
 use mid_text::{advance_px, layout, scale_for, Font, FontId, Fonts, GlyphId, OutlineSink, Scaled, TextMeasure, TextStyle};
@@ -527,18 +527,37 @@ fn other_kinds_pass_through_in_order_and_text_becomes_a_glyph_item_in_its_place(
     assert_eq!(lowered.items[2], items[2]);
     assert_eq!(lowered.items[3], items[3], "an unknown kind passes through for the backend to count");
     let g = lowered.items[1];
-    assert_eq!((g.kind, g.color, g.a, g.extra, g.c, g.d), (KIND_GLYPHS, 0xAABBCCDD, 5.0, 16.0, 0.0, 0.0));
+    assert_eq!((g.kind, g.color, g.a, g.extra, g.c, g.d), (KIND_GLYPHS, 0xAABBCCDD, 5.0, em_for_height(&dejavu(), 16.0), 0.0, 0.0));
     assert_eq!((g.text_start, g.text_len, lowered.glyphs.len(), lowered.dropped), (0, 2, 2, 0));
+}
+
+#[test]
+fn a_text_item_is_as_tall_as_its_size_from_the_top_of_the_ascent_to_the_bottom_of_the_descent() {
+    // The meaning of a font size in raylib, stb_truetype and Dear ImGui, and what the editor's layout was made around. Stated by hand from
+    // DejaVu's hhea numbers: ascent 1901, descent -483, 2048 units to the em, so a height of 20 is an em of 20 * 2048 / 2384.
+    let f = dejavu();
+    assert_eq!((f.ascent(), f.descent(), f.units_per_em()), (1901, -483, 2048));
+    for height in [8.0f32, 12.0, 14.0, 16.0, 20.0, 33.3, 64.0] {
+        let em = em_for_height(&f, height);
+        assert!((em - height * 2048.0 / 2384.0).abs() < height * 1e-6, "{height}: em {em}");
+        let scale = scale_for(&f, em);
+        let top_to_bottom = (f.ascent() as f32 - f.descent() as f32) * scale;
+        assert!((top_to_bottom - height).abs() < height * 1e-5, "{height}: {top_to_bottom} tall");
+    }
 }
 
 #[test]
 fn the_first_baseline_is_the_top_plus_the_ascent_and_the_glyphs_sit_on_the_pen() {
     let f = dejavu();
-    let size = 20.0;
-    let lowered = lower_text(&[text_item(7.5, 100.0, size, 0xFFFFFFFF, 0, 3)], b"AVa", &fonts(), FontId(0), 0);
-    let scale = scale_for(&f, size);
+    let height = 20.0;
+    let lowered = lower_text(&[text_item(7.5, 100.0, height, 0xFFFFFFFF, 0, 3)], b"AVa", &fonts(), FontId(0), 0);
+    let em = em_for_height(&f, height);
+    let scale = scale_for(&f, em);
     let g = lowered.items[0];
-    assert_eq!(g.b, 100.0 + f.ascent() as f32 * scale, "the baseline is the top plus the hhea ascent");
+    assert_eq!(g.extra, em, "the glyph item's size is an em");
+    assert_eq!(g.b, 100.0 + f.ascent() as f32 * scale, "the baseline is the top plus the hhea ascent at that em");
+    let by_hand = 100.0 + height * 1901.0 / 2384.0;
+    assert!((g.b - by_hand).abs() < 1e-3, "{} against {by_hand}: ascent over ascent plus descent of the height", g.b);
     let (a, v, l) = (f.glyph_id('A'), f.glyph_id('V'), f.glyph_id('a'));
     assert_eq!(lowered.glyphs[0], gp(a.0, 0.0, 0.0));
     let x1 = advance_px(&f, scale, a, Some(v));
@@ -554,11 +573,12 @@ fn a_hard_break_starts_a_new_line_below_the_first_baseline() {
     let size = 16.0;
     let lowered = lower_text(&[text_item(0.0, 0.0, size, 1, 0, 5)], b"ab\ncd", &fonts(), FontId(0), 0);
     assert_eq!(lowered.items.len(), 1, "one glyph item for the whole text");
-    let lay = layout(&f, &TextStyle::new(FontId(0), size), "ab\ncd", f32::INFINITY);
+    let lay = layout(&f, &TextStyle::new(FontId(0), em_for_height(&f, size)), "ab\ncd", f32::INFINITY);
     assert_eq!(lowered.glyphs.len(), 4);
     assert_eq!((lowered.glyphs[0].y, lowered.glyphs[1].y), (0.0, 0.0));
-    assert_eq!(lowered.glyphs[2].y, lay.line_height);
-    assert_eq!(lowered.glyphs[3].y, lay.line_height);
+    // A line's y is the difference of two baselines, so it is the line height to within a rounding of the f32 subtraction.
+    assert!((lowered.glyphs[2].y - lay.line_height).abs() < 1e-4, "{} against {}", lowered.glyphs[2].y, lay.line_height);
+    assert_eq!(lowered.glyphs[2].y, lowered.glyphs[3].y);
     assert_eq!(lowered.glyphs[2].x, 0.0, "the second line starts at the left again");
 }
 
@@ -627,13 +647,14 @@ fn what_is_drawn_ends_where_the_measure_says_the_line_ends() {
         let text: String = (0..n).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
         let size = [8.0f32, 9.5, 12.0, 16.0, 24.0, 33.3][(next() % 6) as usize];
         let lowered = lower_text(&[text_item(0.0, 0.0, size, 1, 0, text.len() as u32)], text.as_bytes(), &fonts, FontId(0), 0);
-        let style = TextStyle::new(FontId(0), size);
+        let em = em_for_height(&f, size);
+        let style = TextStyle::new(FontId(0), em);
         let width = fonts.line_width(&text, &style);
         let Some(last) = lowered.glyphs.last() else {
             assert_eq!(width, 0.0, "{text:?}");
             continue;
         };
-        let scale = scale_for(&f, size);
+        let scale = scale_for(&f, em);
         let end = last.x + advance_px(&f, scale, GlyphId(last.glyph), None);
         assert_eq!(end.to_bits(), width.to_bits(), "{text:?} at {size}");
     }
@@ -646,8 +667,9 @@ fn lowering_then_drawing_equals_drawing_the_glyph_item_by_hand() {
     let lowered = lower_text(&[text_item(6.0, 4.0, 16.0, INK, 0, 5)], b"Hello", ctx.fonts(), FontId(0), 0);
     let got = pixels(&mut ctx, &lowered.items, &lowered.glyphs, 70, 30);
     assert_ne!(got, background(70, 30), "something was drawn");
-    let (_, glyphs) = mid_text::shape_line(&f, &TextStyle::new(FontId(0), 16.0), "Hello");
-    let scale = scale_for(&f, 16.0);
+    let em = em_for_height(&f, 16.0);
+    let (_, glyphs) = mid_text::shape_line(&f, &TextStyle::new(FontId(0), em), "Hello");
+    let scale = scale_for(&f, em);
     let baseline = 4.0 + f.ascent() as f32 * scale;
     let mut pen = 0.0f32;
     let mut s = Surface::new(70, 30);
@@ -656,7 +678,7 @@ fn lowering_then_drawing_equals_drawing_the_glyph_item_by_hand() {
         let mut c = Canvas::new(s.as_mut());
         for g in &glyphs {
             let at = snap(6.0 + pen, baseline).unwrap();
-            c.draw_mask(&glyph_mask(&f, g.glyph, 16.0, at.step).unwrap(), at.x, at.y, Color32::from_u32_rgba(INK));
+            c.draw_mask(&glyph_mask(&f, g.glyph, em, at.step).unwrap(), at.x, at.y, Color32::from_u32_rgba(INK));
             pen += g.x_advance;
         }
     }
@@ -684,4 +706,4 @@ fn a_text_scene_has_the_pinned_bytes() {
     assert_eq!(fnv(&bytes), PINNED, "got {:#018x}", fnv(&bytes));
 }
 
-const PINNED: u64 = 0x799f30c468f5e2b1;
+const PINNED: u64 = 0x8a00c6cb0efa4c91;

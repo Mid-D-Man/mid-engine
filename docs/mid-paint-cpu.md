@@ -64,11 +64,15 @@ What this slice is, against the A3 text of the roadmap:
   does not fit the cache is cleared and the mask kept; a mask over an eighth of the budget is used once and not kept.
   It cannot change a picture, only the time a picture takes, and a test draws the same scene with a 2 KiB cache and
   with the default one. A smarter policy replaces `with_mask` without touching a caller.
-- **The text item's origin is the top of its line box.** A text item (kind 4) has its top left corner at `(a, b)` and
-  `extra` is the em size in pixels; lowering puts the first baseline at `b` plus the font's `hhea` ascent, and a hard
-  break puts the next line one line height below. The host's own text draw sits differently (raylib's `DrawTextEx` with
-  the atlas font), so a screen drawn by this path will place text a pixel or two away from the host's; the editor's
-  layout was made around the host, and A4's last step (the probe on the phone) is where that is looked at.
+- **A text item is `extra` pixels tall, and its origin is the top of that height (changed 2026-12-06).** A text item
+  (kind 4) has its top left corner at `(a, b)` and is `extra` pixels tall from the top of the font's ascent to the bottom
+  of its descent (`hhea`): the meaning a font size has in raylib (stb_truetype's `ScaleForPixelHeight`) and Dear ImGui,
+  and the one the editor's layout was made around, as its paint list documents ("`extra` pixels tall"). The em size is
+  `em_for_height`: the height times units per em over ascent minus descent, so for DejaVu Sans (1,901, minus 483, over
+  2,048) 16 pixels tall is an em of 13.75. Lowering puts the first baseline at `b` plus the ascent at that em, and a
+  hard break puts the next line one line height below. A glyph item (kind 5) keeps an em size in `extra`, as
+  `TextStyle::size` does. The first version of this module read a text item's size as an em and drew text 1.16 times
+  too large against raylib's; the first run of the real host showed it [run].
 - **Lowering lives here, not in the editor.** The contract says a lowering pass is a pure function from list to list. It
   needs the paint vocabulary (which this crate owns a copy of) and the fonts, and `mid-text` cannot depend on the
   editor's list, so the function sits beside the backend that reads its output. Provisional: a different home is a move
@@ -136,6 +140,8 @@ step within a byte budget and counts hits, misses, clears and masks used once (`
 into glyph items with their glyph entries.
 
 **Decisions:** as in the list above. Beyond those:
+- **`em_for_height(font, height)`** converts a text item's height to the em size glyph items carry; the C measure uses the
+  same function, so layout and drawing cannot disagree on a size. 7 hand-made mutants of it and of the measure were caught.
 - **Glyph positions are sums in the measure's order.** The pen starts at 0 on each line and adds each glyph's advance
   (the kerned `advance_px` the shaper stores) left to right in `f32`, the sum `mid-text` takes for a line's width, so
   the last glyph's position plus its own advance is `Fonts::line_width` of the text bit for bit (contract rule 6; tested
@@ -145,7 +151,7 @@ into glyph items with their glyph entries.
   a text item with a font, which is a contract change not made here.
 - **No unsafe code, no new dependency beyond `mid-text`.** The crate stays free of `unsafe`.
 
-**Tests:** `tests/text.rs`, 30 tests. Snapping by hand: halves, negative positions, the limits, non-finite input. The
+**Tests:** `tests/text.rs`, 31 tests. Snapping by hand: halves, negative positions, the limits, non-finite input. The
 mask: it lies above the baseline and a space has none; four quarter steps move the ink a quarter pixel each (on a 120
 px stem, within 0.03) and keep its amount (within 1 percent); unusable and oversize inputs give none. Drawing: a run
 equals the mask blended at five hand-snapped positions in five sizes; glyph offsets add to the origin before snapping;
@@ -156,9 +162,9 @@ glyph and font each make a different mask (checked warm against cold, with a fon
 a 2 KiB cache stays inside its budget and gives the same picture; a mask too big to keep is used once. Bad input: 14
 kinds of unreadable item are skipped and counted, bad entries in a good run are left out and counted, an oversize glyph
 is left out, no fonts means skipped, and 400 lists of random bit patterns do not panic. Lowering: kinds pass through
-in order, the first baseline is the top plus the ascent, kerning is in the positions, hard breaks, the glyph base,
+in order, a text item is as tall as its size from the top of the ascent to the bottom of the descent (the em it comes to checked on seven heights against DejaVu's numbers by hand), the first baseline is the top plus the ascent, kerning is in the positions, hard breaks, the glyph base,
 bad text dropped and counted, a font other than the first, the measure agreement, lowered then drawn equals drawn by
-hand, and a pinned hash (`0x799f30c468f5e2b1`) of a 200 by 80 scene of lowered text over a rounded panel, looked at
+hand, and a pinned hash (`0x8a00c6cb0efa4c91`) of a 200 by 80 scene of lowered text over a rounded panel, looked at
 and found to be kerned, baseline-aligned text [run].
 
 ### The C ABI
@@ -177,8 +183,8 @@ are in; the ones that do not are not built.
 
 Sandbox only, rustc 1.97.1:
 
-- **Since 2026-12-05 (text, A4 second slice):** `mid-paint-cpu` has 30 more tests in `tests/text.rs` and `mid-raster` 9
-  more in `tests/mask_blit.rs`; with them 52 in `mid-paint-cpu` and 92 in `mid-raster`, and `mid-paint-cpu-ffi`'s 15
+- **Since 2026-12-05 (text, A4 second slice):** `mid-paint-cpu` has 31 more tests in `tests/text.rs` and `mid-raster` 9
+  more in `tests/mask_blit.rs`; with them 53 in `mid-paint-cpu` and 92 in `mid-raster`, and `mid-paint-cpu-ffi`'s 15
   unchanged, all pass on x86_64 with rustc 1.97.1 [run]. 37 hand-made mutants of `text.rs` and `render.rs` (the
   snapping, the mask's flip and shift and limits, the cache's budget and each part of its key, each term of a glyph's
   position, the font index checks, the lowering's baseline, pen, line offset, glyph base and counts, the report
