@@ -1,0 +1,320 @@
+# .github/workflows/mid-name-test.yml
+# Tests for crates/mid-name and the crates that changed for it: mid-remote
+# (paths in entity parameters, resolve_path, entity_path, the name filter) and
+# mid-editor (its own Name is now mid_name::Name), with the crates that depend
+# on mid-editor. See docs/mid-name.md, "CI and Workflows".
+#
+# Every check runs even when an earlier one fails, so one run reports all of
+# them; the last step then fails the run if any of them failed. rustfmt and
+# clippy are reported and do not fail the run. Clippy reports only what it
+# finds in mid-name, mid-remote and mid-editor: mid-math, which they depend
+# on, has findings of its own that this workflow is not about.
+#
+# mid-remote's C program and demo host are in mid-remote-test.yml.
+#
+# Run: Actions -> "mid-name Tests" -> Run workflow
+# DO NOT add push/pull_request triggers.
+
+name: mid-name Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, i686-unknown-linux-gnu
+
+      - name: Get Rust version
+        id: rustver
+        run: echo "ver=$(rustc --version)" >> "$GITHUB_OUTPUT"
+
+      # The registry only, never target/ and never ~/.cargo/bin/, with a key
+      # scoped to this crate and OS (docs/RUST_AND_CRATE_GUIDELINES.md, section 7).
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-name-${{ runner.os }}-${{ hashFiles('crates/mid-name/Cargo.toml', 'crates/mid-remote/Cargo.toml', 'crates/mid-editor/Cargo.toml', 'crates/mid-ecs/Cargo.toml', 'crates/mid-reflect/Cargo.toml', 'crates/mid-app/Cargo.toml', 'crates/mid-collections/Cargo.toml', 'crates/mid-math/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-name-${{ runner.os }}-
+
+      - name: Install valgrind and the 32-bit C toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq valgrind gcc-multilib
+          cargo --version
+
+      - name: Check formatting
+        id: fmt
+        continue-on-error: true
+        run: cargo fmt -p mid-name -p mid-remote -p mid-editor --check
+
+      # Findings in the three crates only, read from the short output.
+      - name: Clippy
+        id: clippy
+        continue-on-error: true
+        run: |
+          set +e
+          cargo clippy -p mid-name -p mid-remote -p mid-editor --features mid-remote/app \
+            --all-targets --no-deps --message-format short 2>&1 | tee clippy-raw.txt
+          if grep -E '^crates/(mid-name|mid-remote|mid-editor)/' clippy-raw.txt; then
+            echo "Clippy found something in mid-name, mid-remote or mid-editor."
+            exit 1
+          fi
+          exit 0
+
+      - name: Tests (mid-name)
+        id: test_name
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-name --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-name-raw.txt
+
+      - name: Tests (mid-remote, no features)
+        id: test_remote
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-remote --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-remote-raw.txt
+
+      - name: Tests (mid-remote, app feature)
+        id: test_remote_app
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-remote --features app --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-remote-app-raw.txt
+
+      # mid-paint-cpu's golden images draw the editor's hierarchy and
+      # inspector, which show names.
+      - name: Tests (mid-editor and what depends on it)
+        id: test_editor
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-editor -p mid-editor-ffi -p mid-paint-cpu --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-editor-raw.txt
+
+      - name: Build the libraries
+        id: ffi_build
+        continue-on-error: true
+        run: |
+          cargo build -p mid-name
+          ls -lh target/debug/libmid_name.so target/debug/libmid_name.a
+
+      # libmid_name carries the mid_ecs functions, so it is linked alone.
+      - name: Compile the C smoke test (shared and static)
+        id: compile
+        continue-on-error: true
+        run: |
+          mkdir -p ffi-smoke-build
+          gcc -o ffi-smoke-build/test_so crates/mid-name/ffi-smoke-test/test.c \
+            -I crates/mid-name/ffi-smoke-test -I crates/mid-ecs/ffi-smoke-test \
+            -L target/debug -lmid_name -Wall -Wextra
+          gcc -o ffi-smoke-build/test_a crates/mid-name/ffi-smoke-test/test.c \
+            -I crates/mid-name/ffi-smoke-test -I crates/mid-ecs/ffi-smoke-test \
+            target/debug/libmid_name.a -lpthread -ldl -lm -Wall -Wextra
+
+      - name: C smoke test against libmid_name.so
+        id: c_so
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          LD_LIBRARY_PATH=target/debug ffi-smoke-build/test_so 2>&1 | tee ffi-smoke-so-raw.txt
+
+      - name: C smoke test against libmid_name.a
+        id: c_a
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ffi-smoke-build/test_a 2>&1 | tee ffi-smoke-a-raw.txt
+
+      - name: C smoke test under valgrind
+        id: valgrind
+        continue-on-error: true
+        run: |
+          set +e
+          LD_LIBRARY_PATH=target/debug valgrind \
+            --error-exitcode=99 \
+            --leak-check=full \
+            --show-leak-kinds=definite \
+            --errors-for-leak-kinds=definite \
+            ffi-smoke-build/test_so > ffi-valgrind-stdout.txt 2> ffi-valgrind-raw.txt
+          status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          tail -n 20 ffi-valgrind-raw.txt
+          exit $status
+
+      # The line transport of mid-remote is not built for wasm32; the rest has
+      # to compile.
+      - name: Check wasm32
+        id: wasm
+        continue-on-error: true
+        run: |
+          cargo check -p mid-name --target wasm32-unknown-unknown
+          cargo check -p mid-remote --target wasm32-unknown-unknown
+          cargo check -p mid-remote --features app --target wasm32-unknown-unknown
+
+      # The editor's phone is 32-bit ARM, so 32-bit x86 is the nearest thing
+      # that can be run here.
+      - name: Tests on 32-bit x86
+        id: i686
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            cargo test -p mid-name -p mid-editor --target i686-unknown-linux-gnu \
+              --color=never --no-fail-fast -- --show-output
+            cargo test -p mid-remote --features app --target i686-unknown-linux-gnu \
+              --color=never --no-fail-fast -- --show-output
+          } 2>&1 | tee test-i686-raw.txt
+
+      - name: Parse results to JSON
+        if: always()
+        env:
+          BUILD_NUM:    ${{ github.run_number }}
+          BRANCH:       ${{ github.ref_name }}
+          COMMIT:       ${{ github.sha }}
+          RUST_VERSION: ${{ steps.rustver.outputs.ver }}
+        run: |
+          python3 scripts/parse_test_results.py --crate mid-name \
+            --build "$BUILD_NUM" --branch "$BRANCH" --commit "$COMMIT" \
+            --rust-version "$RUST_VERSION" --out mid-name-test-results.json \
+            "test-name-raw.txt:mid-name" \
+            "test-remote-raw.txt:mid-remote, no features" \
+            "test-remote-app-raw.txt:mid-remote, app" \
+            "test-editor-raw.txt:mid-editor and dependents" \
+            "test-i686-raw.txt:i686"
+
+      - name: Write results to job summary
+        if: always()
+        env:
+          VG_STATUS: ${{ steps.valgrind.outputs.status }}
+          OUTCOMES: >-
+            rustfmt=${{ steps.fmt.outcome }}
+            clippy=${{ steps.clippy.outcome }}
+            tests-mid-name=${{ steps.test_name.outcome }}
+            tests-mid-remote=${{ steps.test_remote.outcome }}
+            tests-mid-remote-app=${{ steps.test_remote_app.outcome }}
+            tests-mid-editor=${{ steps.test_editor.outcome }}
+            library-build=${{ steps.ffi_build.outcome }}
+            c-compile=${{ steps.compile.outcome }}
+            c-shared=${{ steps.c_so.outcome }}
+            c-static=${{ steps.c_a.outcome }}
+            c-valgrind=${{ steps.valgrind.outcome }}
+            wasm32-check=${{ steps.wasm.outcome }}
+            i686-tests=${{ steps.i686.outcome }}
+        run: |
+          python3 - << 'PYEOF'
+          import json, os, sys
+
+          sys.path.insert(0, 'scripts')
+          from mid_ecs_ffi_results import parse_c_log, parse_valgrind
+
+          path = 'mid-name-test-results.json'
+          result = json.load(open(path))
+          status = os.environ.get('VG_STATUS') or '127'
+          result['suites'] += [
+              parse_c_log('C smoke test (libmid_name.so)', 'ffi-smoke-so-raw.txt'),
+              parse_c_log('C smoke test (libmid_name.a)', 'ffi-smoke-a-raw.txt'),
+              parse_valgrind('ffi-valgrind-raw.txt', int(status)),
+          ]
+          for key in ('passed', 'failed', 'ignored'):
+              result['summary'][key] = sum(s[key] for s in result['suites'])
+          summary = result['summary']
+          summary['total'] = summary['passed'] + summary['failed'] + summary['ignored']
+          json.dump(result, open(path, 'w'), indent=2)
+
+          out = [f"## mid-name Test Results, build #{result['build']}", '',
+                 f"Branch: `{result['branch']}` | Commit: `{result['commit']}` "
+                 f"| Rust: `{result['rust_version']}`", '',
+                 f"{summary['passed']} passed, {summary['failed']} failed, "
+                 f"{summary['ignored']} ignored", '',
+                 '| Step | Result |', '|---|---|']
+          for item in os.environ['OUTCOMES'].split():
+              name, _, outcome = item.partition('=')
+              mark = '✅' if outcome == 'success' else '❌'
+              out.append(f'| {name} | {mark} {outcome} |')
+          out += ['', '| Suite | Passed | Failed |', '|---|---|---|']
+          for s in result['suites']:
+              out.append(f"| {s['name']} | {s['passed']} | {s['failed']} |")
+          failures = [(s['name'], t) for s in result['suites'] for t in s['tests']
+                      if t['status'] == 'failed']
+          if failures:
+              out += ['', '### Failures', '']
+              for suite_name, t in failures:
+                  out.append(f"- **{suite_name} :: {t['name']}**")
+                  detail = (t.get('output') or '').strip().splitlines()
+                  if detail:
+                      out.append(f'  - `{detail[0]}`')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('\n'.join(out) + '\n')
+          PYEOF
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mid-name-test-results-${{ github.run_number }}
+          path: |
+            mid-name-test-results.json
+            clippy-raw.txt
+            test-name-raw.txt
+            test-remote-raw.txt
+            test-remote-app-raw.txt
+            test-editor-raw.txt
+            test-i686-raw.txt
+            ffi-smoke-so-raw.txt
+            ffi-smoke-a-raw.txt
+            ffi-valgrind-raw.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # Last, so that everything above has already reported.
+      - name: Fail the run if any check failed
+        if: always()
+        env:
+          GATED: >-
+            ${{ steps.test_name.outcome }}
+            ${{ steps.test_remote.outcome }}
+            ${{ steps.test_remote_app.outcome }}
+            ${{ steps.test_editor.outcome }}
+            ${{ steps.ffi_build.outcome }}
+            ${{ steps.compile.outcome }}
+            ${{ steps.c_so.outcome }}
+            ${{ steps.c_a.outcome }}
+            ${{ steps.valgrind.outcome }}
+            ${{ steps.wasm.outcome }}
+            ${{ steps.i686.outcome }}
+        run: |
+          for outcome in $GATED; do
+            if [ "$outcome" != "success" ]; then
+              echo "At least one check did not succeed. See the job summary."
+              exit 1
+            fi
+          done
+          python3 -c "
+          import json, sys
+          s = json.load(open('mid-name-test-results.json'))['summary']
+          print(s)
+          sys.exit(1 if s['failed'] or not s['total'] else 0)
+          "
