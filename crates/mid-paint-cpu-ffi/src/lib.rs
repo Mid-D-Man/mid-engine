@@ -373,6 +373,53 @@ pub unsafe extern "C" fn mid_cpu_text_add_font(text: *mut MidCpuText, bytes: *co
     catch_unwind(AssertUnwindSafe(run)).unwrap_or(MID_CPU_PANIC)
 }
 
+/// Sets the fonts to try, in order, for a character that `font` lacks: `count` ids of fonts added with `mid_cpu_text_add_font` (a count of
+/// zero clears the list). A font's own fallbacks are tried before the next one in the list, each font once, so a list may name the font
+/// itself or a font that names this one. An id of no font is skipped when the search meets it, so a fallback may be named before it is added.
+/// Returns `MID_CPU_BAD_ARGUMENT` if `font` is not a font of the handle (the list is then unchanged). The glyph cache stays valid: a
+/// mask is made for the font a character resolves to.
+///
+/// # Safety
+/// `text` must be a live handle and `ids` readable for `count` `u32` (or NULL with a count of zero).
+#[no_mangle]
+pub unsafe extern "C" fn mid_cpu_text_set_fallbacks(text: *mut MidCpuText, font: u32, ids: *const u32, count: usize) -> i32 {
+    let run = || -> i32 {
+        if text.is_null() || (ids.is_null() && count > 0) || too_big(count, std::mem::size_of::<u32>()) {
+            return MID_CPU_BAD_ARGUMENT;
+        }
+        // SAFETY: `ids` is readable for `count` values by the contract; a zero count gives an empty slice.
+        let list: Vec<FontId> = if count == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(ids, count) }.iter().map(|&i| FontId(i)).collect() };
+        // SAFETY: `text` is a live handle by the contract.
+        let ok = unsafe { &mut *text }.ctx.set_fallbacks(FontId(font), &list);
+        if ok {
+            MID_CPU_OK
+        } else {
+            MID_CPU_BAD_ARGUMENT
+        }
+    };
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or(MID_CPU_PANIC)
+}
+
+/// Sets the general fallbacks: `count` font ids tried, after a text's font and its own fallbacks, for any character still missing (a count
+/// of zero clears them).
+///
+/// # Safety
+/// `text` must be a live handle and `ids` readable for `count` `u32` (or NULL with a count of zero).
+#[no_mangle]
+pub unsafe extern "C" fn mid_cpu_text_set_general_fallbacks(text: *mut MidCpuText, ids: *const u32, count: usize) -> i32 {
+    let run = || -> i32 {
+        if text.is_null() || (ids.is_null() && count > 0) || too_big(count, std::mem::size_of::<u32>()) {
+            return MID_CPU_BAD_ARGUMENT;
+        }
+        // SAFETY: `ids` is readable for `count` values by the contract; a zero count gives an empty slice.
+        let list: Vec<FontId> = if count == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(ids, count) }.iter().map(|&i| FontId(i)).collect() };
+        // SAFETY: `text` is a live handle by the contract.
+        unsafe { &mut *text }.ctx.set_general_fallbacks(&list);
+        MID_CPU_OK
+    };
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or(MID_CPU_PANIC)
+}
+
 /// Empties the glyph cache. The counters in [`MidCpuTextStats`] stay.
 ///
 /// # Safety

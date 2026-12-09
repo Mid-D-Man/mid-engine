@@ -17,7 +17,7 @@ use mid_paint_cpu::paint::{GlyphPos, PaintItem, PaintView, KIND_GLYPHS, KIND_LIN
 use mid_paint_cpu::text::{em_for_height, glyph_mask, lower_text, snap, Snapped, TextContext};
 use mid_paint_cpu::{render, render_with_text};
 use mid_raster::{Canvas, FillRule, Path, Surface};
-use mid_text::{advance_px, layout, scale_for, Font, FontId, Fonts, GlyphId, OutlineSink, Scaled, TextMeasure, TextStyle};
+use mid_text::{advance_px, layout, layout_in, scale_for, Font, FontId, Fonts, GlyphId, OutlineSink, Scaled, TextMeasure, TextStyle};
 
 #[path = "../../mid-text/tests/synth/mod.rs"]
 mod synth;
@@ -707,3 +707,130 @@ fn a_text_scene_has_the_pinned_bytes() {
 }
 
 const PINNED: u64 = 0x8a00c6cb0efa4c91;
+
+// ── Fallback fonts in text items ──────────────────────────────────────────────
+
+// A font with two kanji, 1,000 units to the em and 1,000 wide each: the fallback DejaVu Sans needs for them.
+fn kanji_font() -> Font {
+    let sq = vec![(50i16, -100i16, true), (50, 800, true), (950, 800, true), (950, -100, true)];
+    let spec = Spec::new(
+        vec![glyph(500, 0, Vec::new()), glyph(1000, 50, simple_glyph(std::slice::from_ref(&sq))), glyph(1000, 50, simple_glyph(&[sq]))],
+        vec![(0x4E00, 1), (0x4E8C, 2)],
+    );
+    Font::parse(spec.build()).expect("kanji font")
+}
+
+fn fonts_with_kanji() -> Fonts {
+    let mut f = Fonts::new();
+    let main = f.add(dejavu());
+    let kanji = f.add(kanji_font());
+    f.set_fallbacks(main, &[kanji]);
+    f
+}
+
+#[test]
+fn a_text_that_uses_a_fallback_lowers_to_one_glyph_item_for_each_run_on_one_origin() {
+    let fonts = fonts_with_kanji();
+    let text = "ab\u{4E00}\u{4E8C}cd";
+    let lowered = lower_text(&[text_item(5.0, 7.0, 16.0, INK, 0, text.len() as u32)], text.as_bytes(), &fonts, FontId(0), 0);
+    assert_eq!(lowered.items.len(), 3);
+    let (r0, r1, r2) = (lowered.items[0], lowered.items[1], lowered.items[2]);
+    assert_eq!((r0.c, r1.c, r2.c), (0.0, 1.0, 0.0), "main, kanji, main");
+    assert_eq!((r0.a, r1.a, r2.a), (5.0, 5.0, 5.0));
+    assert_eq!((r0.b, r1.b), (r1.b, r2.b), "one baseline");
+    assert!(r0.extra == r1.extra && r1.extra == r2.extra && r0.extra == em_for_height(&dejavu(), 16.0), "one em for every font");
+    assert_eq!(((r0.text_start, r0.text_len), (r1.text_start, r1.text_len), (r2.text_start, r2.text_len)), ((0, 2), (2, 2), (4, 2)));
+    assert_eq!(lowered.glyphs.len(), 6);
+    assert_eq!(lowered.glyphs[2].glyph, 1);
+    assert_eq!(lowered.glyphs[3].glyph, 2);
+    // The positions go on across the runs: the kanji start where b ends and 'c' where the second kanji ends.
+    let em = em_for_height(&dejavu(), 16.0);
+    let lay = layout_in(&fonts, &TextStyle::new(FontId(0), em), text, f32::INFINITY).unwrap();
+    let mut pen = 0.0f32;
+    for (k, g) in lay.glyphs.iter().enumerate() {
+        assert_eq!(lowered.glyphs[k].x, pen, "glyph {k}");
+        pen += g.x_advance;
+    }
+    assert_eq!(lowered.glyphs[2].x, lay.glyphs[0].x_advance + lay.glyphs[1].x_advance);
+    // A kanji is 1,000 units of a 1,000 unit em: exactly the em.
+    assert_eq!(lay.glyphs[2].x_advance, em);
+}
+
+#[test]
+fn a_text_that_is_all_fallback_is_one_item_in_the_fallback_font_and_one_that_is_all_main_is_one_in_main() {
+    let fonts = fonts_with_kanji();
+    let only = lower_text(&[text_item(0.0, 0.0, 16.0, 1, 0, 6)], "\u{4E00}\u{4E8C}".as_bytes(), &fonts, FontId(0), 0);
+    assert_eq!((only.items.len(), only.items[0].c, only.items[0].text_len), (1, 1.0, 2));
+    let plain = lower_text(&[text_item(0.0, 0.0, 16.0, 1, 0, 3)], b"abc", &fonts, FontId(0), 0);
+    assert_eq!((plain.items.len(), plain.items[0].c), (1, 0.0));
+    // Two text items keep their own runs and the glyph base carries on through all of them: "a", a kanji and "b" in the first, "cd" after.
+    let pool = "a\u{4E00}bcd".as_bytes();
+    let both = lower_text(&[text_item(0.0, 0.0, 16.0, 1, 0, 5), text_item(0.0, 20.0, 16.0, 1, 5, 2)], pool, &fonts, FontId(0), 10);
+    assert_eq!(both.items.len(), 4, "three runs and one");
+    let starts: Vec<(u32, u32)> = both.items.iter().map(|i| (i.text_start, i.text_len)).collect();
+    assert_eq!(starts[0], (10, 1), "the first run of the first text starts at the base");
+    let mut next = 10;
+    for (s, n) in starts {
+        assert_eq!(s, next, "the runs of all items are contiguous");
+        next += n;
+    }
+    assert_eq!(next as usize, 10 + both.glyphs.len());
+}
+
+#[test]
+fn a_text_over_two_fonts_is_drawn_glyph_by_glyph_from_each_fonts_own_outline() {
+    let fonts = fonts_with_kanji();
+    let mut ctx = TextContext::new(fonts.clone());
+    let text = "ab\u{4E00}\u{4E8C}cd";
+    let lowered = lower_text(&[text_item(6.0, 4.0, 16.0, INK, 0, text.len() as u32)], text.as_bytes(), ctx.fonts(), FontId(0), 0);
+    let got = pixels(&mut ctx, &lowered.items, &lowered.glyphs, 90, 30);
+    assert_ne!(got, background(90, 30));
+    let em = em_for_height(&dejavu(), 16.0);
+    let lay = layout_in(&fonts, &TextStyle::new(FontId(0), em), text, f32::INFINITY).unwrap();
+    let main = fonts.get(FontId(0)).unwrap();
+    let baseline = 4.0 + main.ascent() as f32 * scale_for(main, em);
+    let mut s = Surface::new(90, 30);
+    s.as_mut().clear(Color32::from_u32_rgba(BG));
+    {
+        let mut c = Canvas::new(s.as_mut());
+        let mut pen = 0.0f32;
+        for g in &lay.glyphs {
+            let at = snap(6.0 + pen, baseline).unwrap();
+            let font = fonts.get(g.font).unwrap();
+            c.draw_mask(&glyph_mask(font, g.glyph, em, at.step).unwrap(), at.x, at.y, Color32::from_u32_rgba(INK));
+            pen += g.x_advance;
+        }
+    }
+    assert_eq!(got, s.bytes());
+}
+
+#[test]
+fn what_is_drawn_ends_where_the_measure_says_across_a_change_of_font() {
+    let fonts = fonts_with_kanji();
+    let main = dejavu();
+    let kanji = kanji_font();
+    let mut seed = 0x7A3C_91E5_0B2D_4F68u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let alphabet: Vec<char> = "AVWTo.,: iljfr1\u{4E00}\u{4E8C}\u{4E00}".chars().collect();
+    for _ in 0..800 {
+        let n = 1 + (next() % 20) as usize;
+        let text: String = (0..n).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+        let height = [9.0f32, 12.0, 16.5, 24.0][(next() % 4) as usize];
+        let lowered = lower_text(&[text_item(0.0, 0.0, height, 1, 0, text.len() as u32)], text.as_bytes(), &fonts, FontId(0), 0);
+        let em = em_for_height(&main, height);
+        let width = fonts.line_width(&text, &TextStyle::new(FontId(0), em));
+        let lay = layout_in(&fonts, &TextStyle::new(FontId(0), em), &text, f32::INFINITY).unwrap();
+        let (Some(last), Some(lg)) = (lowered.glyphs.last(), lay.glyphs.last()) else {
+            assert_eq!(width, 0.0);
+            continue;
+        };
+        let font = if lg.font == FontId(0) { &main } else { &kanji };
+        let end = last.x + advance_px(font, scale_for(font, em), GlyphId(last.glyph), None);
+        assert_eq!(end.to_bits(), width.to_bits(), "{text:?} at {height}");
+    }
+}

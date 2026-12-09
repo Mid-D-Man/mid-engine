@@ -215,7 +215,7 @@ the lowering pass from text items, with the measure and the drawn glyph position
 39 new tests and 37 mutants [run]. Provisional choices to confirm with the owner: where the lowering lives, the quarter
 pixel step, and the text item's origin at the top of its line box. Since 2026-12-06 the C interface carries it (a text handle, `mid_cpu_render_text`, a text self-test scene whose hash the
 wasm32 build reproduces [run]). Not yet built: the host using it and no longer drawing text itself, the editor on this
-measure, and the probe on the phone. A research document on TextMesh Pro, `docs/research-ui-text-assets.md`, sets out
+measure, and the probe on the phone. Since 2026-12-07 `mid-text` also has the font fallback chain and font definitions (`docs/mid-text.md`). A research document on TextMesh Pro, `docs/research-ui-text-assets.md`, sets out
 what a font asset, a fallback chain, styles and an import command would take from it; its order of work and questions are
 the maintainer's to answer.
 

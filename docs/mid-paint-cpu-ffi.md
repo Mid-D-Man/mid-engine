@@ -29,6 +29,14 @@ been included. How the host draws with it, and what it logs, is in `docs/mid-edi
   version 1 keeps working against a version 2 library, and the new call has its own larger `MidCpuTextReport` (the same
   eight fields first, then `glyphs`, `left_out_glyphs`, `dropped_text`). A new return code, `MID_CPU_BAD_FONT` (4), says
   the bytes of a font could not be read.
+- **Fallback fonts through the handle (2026-12-07).** `mid_cpu_text_set_fallbacks(text, font, ids, count)` sets the fonts to
+  try, in order, for a character `font` lacks, and `mid_cpu_text_set_general_fallbacks(text, ids, count)` sets the general list;
+  a count of zero clears. The search is the one of `docs/mid-text.md` (own list depth first, then the general list, each font
+  once), so a list may name the font itself or a cycle and an id of no font is skipped. `MID_CPU_BAD_ARGUMENT` for a font the
+  handle lacks (the list is unchanged), a NULL handle, NULL ids with a count, or an absurd count. A text drawn after the call is
+  laid out over the chain, and `mid_cpu_text_measure` follows the same chain, so the measure and the drawing still agree. The
+  cache is not cleared: a mask is made for the font a character resolves to and keyed by it. A text over several fonts counts
+  as several items in `drawn` (one per run) and its glyphs in `glyphs`. All fonts of a text are drawn at one em size.
 - **A measure beside the drawing (2026-12-06).** `mid_cpu_text_measure(text, bytes, len, size, font, &width)` gives the
   width of the widest line of the bytes in a font as a text item `size` pixels tall (the same height the render call
   reads, converted to an em the same way), from the same `Fonts::line_width` whose result equals,
@@ -74,7 +82,7 @@ version 2 the text handle (`MidCpuText`, `mid_cpu_text_new`, `_free`, `_add_font
   host can see it was given too little room.
 - Every `unsafe` block has a `SAFETY` comment naming what the caller promised.
 
-**Tests:** `tests/text.rs` (15 tests, since 2026-12-06; the last three are the measure: drawn end and measured width equal to the last bit for 8 texts at 6 sizes through the C calls, kerning in the measure with the edge cases of the header, and bad arguments leaving the output alone): a handle made and freed with NULL allowed; font ids in order
+**Tests:** `tests/text.rs` (19 tests, since 2026-12-06; the last four are the fallbacks: a fallback set through the C calls changing what is drawn and measured and clearing it bringing the old picture back from the same cache, a used handle agreeing with a fresh one set up the same way, the general list serving a font with no list of its own, and the refusals and a cycle; and before them the last three are the measure: drawn end and measured width equal to the last bit for 8 texts at 6 sizes through the C calls, kerning in the measure with the edge cases of the header, and bad arguments leaving the output alone): a handle made and freed with NULL allowed; font ids in order
 and four kinds of bad font (not a font, empty, OpenType with CFF outlines, a truncated file) refused with
 `MID_CPU_BAD_FONT` and no id written, and the bad-argument codes; the text self-test scene drawn through the C calls to
 the pinned hash, with its report (3 drawn, 38 glyphs); a second render with the same handle giving the same pixels; the
@@ -103,7 +111,7 @@ path. The panic path has no test (below).
 
 ## Verification status
 
-Sandbox only, rustc 1.97.1: 30 tests pass in this crate (15 of version 1, 15 of text) [run]; `cargo check -p mid-paint-cpu-ffi --target
+Sandbox only, rustc 1.97.1: 34 tests pass in this crate (15 of version 1, 19 of text) [run]; `cargo check -p mid-paint-cpu-ffi --target
 wasm32-unknown-unknown` and clippy with `--all-targets --no-deps` report nothing. Seven of the 18 mutants of
 `docs/mid-paint-cpu.md` target this crate (the no-clear flag inverted, the linear flag ignored, one slot too few
 written, the slot count capped by the room, a huge buffer length accepted, memory not zeroed, a wrong error code)

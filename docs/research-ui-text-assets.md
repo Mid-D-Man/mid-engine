@@ -277,8 +277,11 @@ loaded**. The loader code (`render/msx-render-gpu/src/shader.rs`) was not read.
 `checksum` are type-checked when present), `using -> { ... }` (open-ended, for a decoder module) and `content -> { ---tag
 ... ---tag }`, where the bytes between the delimiters are taken whole and never pass through UTF-8 validation, so a block
 can hold real binary data or text with any characters in it. Block ids and delimiter tags must be unique across the
-file; several `@RAW` sections may appear. Only `master` (crate version 1.0.0) was read: the repository has no branch for
-2.0.0, so what the maintainer means by "v2.0.0 supports a raw section" is taken from `master`, where it exists.
+file; several `@RAW` sections may appear. **Correction, 2026-12-07:** an earlier version of this paragraph said the remote has
+no branch for v2.0.0. The maintainer's v2.0.0 work is on `master`, the default branch: `Compiler/VersionControl/version_manager.rs`
+has a `VERSION_2_0` for `@CONFIG( version -> "2.0.0" )` (the same language as 1.0.0 without the bzip2 and lzma DLM codecs), and the
+LSP crate's manifest notes that v2.0.0 is in progress and matches on the raw section's token. The crate's own version is still
+1.0.0 in `Cargo.toml`. So the raw section and the sketches here are read and compiled against the v2.0.0 work as it stands on `master` [src, run].
 
 **What that gives a font.** A font def can name its bytes in two ways, as `msx` does for a shader and as the raw section
 allows: `source_ref`, a path to a `.ttf` beside or below the `.mdix` file, or `source_raw`, the id of an `@RAW` block of
@@ -317,35 +320,52 @@ command and merged into the project's defs. A def that cannot be loaded (file mi
 fallbacks and at last to the estimate `mid-text` already uses for an unknown font (half an em a character), with a counted
 event and not a failure, as `msx`'s `fallback_color` does for a shader.
 
-**Where TMP's markup is not wanted.** The maintainer does not like TMP's tag names, so the markup needs its own syntax. What
-the engine's text looks like in practice constrains it: entity names (`Cube_002`), file paths, console lines, numbers and
-code arrive as text that must never be read as markup. So markup is **opt-in per text item** (a rich-text flag on the
-widget or the item), and everything else is plain text, as the editor's labels are today. Three candidates, with the same
-sentence in each:
+**Where TMP's markup is not wanted, and what `.mdix` syntax can do instead (2026-12-07).** The maintainer does not like TMP's tag
+names and asked whether `.mdix` syntax can carry the markup. What the engine's text looks like in practice constrains the
+answer: entity names (`Cube_002`), file paths, console lines, numbers and code arrive as text that must never be read as markup,
+so styling must be opt-in and plain strings must stay plain. Three things were tried against the real compiler (`master`,
+`version -> "2.0.0"`, default features off) [run]:
 
-The sentence to write is: Press **Play**, then fix the red warnings, with a 24 px title.
+1. **A text as a list of spans, each a record, built by QuickFuncs, compiles and resolves.** With one QuickFunc per style,
+   `~key<object>(t<string>) { return { text = t, style = "key" } }`, the line
+   `hint:: plain("Press "), key("Play"), plain(", then fix the "), bad("red"), plain(" warnings")` resolves to a group array
+   of five objects with `text` and `style`. No string is parsed by the engine and nothing needs escaping; the style names are
+   the ids of the styles defined in the same file.
+2. **A group array must hold one type.** `hint:: "Press ", key("Play"), ...` (plain strings next to objects) is refused with
+   "Group array 'hint' contains mixed types: String and Object", which is why the plain pieces above need a `plain(...)`
+   wrapper. That is the cost of this form: wordy for long prose, and it is the language's rule, which the maintainer owns.
+3. **Smaller facts.** An enum value (`Style.KEY`) written inside a QuickFunc body is not visible there ("Undefined variable
+   'Style.PLAIN' in function"), so styles are named by string; passing an enum as an argument was not tried to the end.
+   Interpolated strings (`$"Press {key(who)}, then go"`) compile, so a string with computed parts is possible but is not
+   markup.
 
-- **A. Brace spans with a name,** `{name|text}` or `{name=value|text}`:
-  `Press {b|Play}, then fix the {color=#ff4040|red} warnings, {size=24|title}`
-- **B. Named styles only,** `{style|text}`, every look defined in the `.mdix` styles:
-  `Press {key|Play}, then fix the {bad|red} warnings, {title|title}`
-- **C. Markdown-like marks plus a link form for the rest:**
-  `Press **Play**, then fix the [red](bad) warnings`
+So the options are:
 
-Why B first, with A's one-off form as the same syntax: the styles are defs with ids, which is how `msx` and the DixScript side
-of `mid-ui` already work; one mechanism (`{name|text}`) covers bold, color, font and size because `b`, `i`, `u` are just
-built-in style names; a style change is one edit in the `.mdix`, not a search through strings; and braces are rare in UI
-text and escape as `\{`. C reads best in source and is familiar, but `*` and `_` are common in the strings the editor
-shows (names, paths), so it would need to be opt-in everywhere and still surprise. The raw section holds long marked-up
-text without any escaping of braces, which suits B.
+- **A. Spans as `.mdix` data, nothing parsed at run time (recommended now).** A rich text is a list of `{ text, style, ... }`
+  records. In `.mdix` they are written with per-style QuickFuncs; from code they come from a small builder
+  (`Span::new("Play").style("key")`), so a string built with `format!` is styled without any parsing. Styles are defs with ids
+  in the same file, as `msx` does for shaders and as the font defs above do. It needs no markup parser in the engine, never
+  misreads a plain string, and is DixScript all the way through. Wordy for long marked-up prose; long prose can be several
+  short lists, or case B below.
+- **B. An inline form based on DixScript's own call sigil, later if wanted:** `Press ~key(Play), then fix the ~bad(red) warnings`,
+  parsed by the engine from one string and opt-in per text item. It is shorter to type, and it is the one place the engine would
+  need a markup parser, because `~` and parentheses do occur in paths and ordinary text. Not recommended until A is felt to be
+  too wordy.
+- **C. A literal added to the language** (a typed literal in the family of `r:("...")` and `b:("...")` that allows plain pieces
+  and calls in one list). That is a change to DixScript v2.0.0, which is the maintainer's to make or not; it would remove the
+  `plain(...)` wrapper of A and keep everything as data.
 
 ## What to take, in order
 
-1. **A font asset descriptor and the fallback chain** (the part that makes "different fonts" true). Data: a def with an id,
+1. **A font asset descriptor and the fallback chain** (the part that makes "different fonts" true). **Built 2026-12-07:** the chain
+   (`Fonts::resolve`, `layout_in`, `ShapedGlyph::font`, `docs/mid-text.md`), font defs and a loader that reports what cannot load
+   (`defs.rs`), the lowering of a text over several fonts into one glyph item per run, and the C calls to set the lists
+   (`docs/mid-paint-cpu.md`, `docs/mid-paint-cpu-ffi.md`). Not built: the reader that turns a `fonts::` list of a `.mdix` file into
+   defs, line-metric overrides, and weight and style selection (the bold and italic partners are carried as data only). Data: a def with an id,
    its `.ttf` by `source_ref` path or `source_raw` block, face, metric overrides, weights, fallbacks by id, missing glyph. Code: a chain search with the once-only rule and a run
    split in `shape` and `layout`. Tests: the chain order as a property (a character found in the first font that has it,
    never in a later one), cycles terminate, the measure and the drawing still agree bit for bit across a font change.
-2. **Styled spans and brace markup** (candidate B above, pending the maintainer's choice), with the parser as its own small module, spans lowering to several glyph items and
+2. **Styled spans as data** (option A above): a `Span` list type with a builder and the `.mdix` QuickFunc form, with no markup parser, spans lowering to several glyph items and
    rect items, one-line text and wrapped text both. This is also where weight and style flags enter `TextStyle`, with a
    shear for fake italic.
 3. **Style sheets and the settings value**, as DixScript, with a loader beside `mid-ui-mxui`'s, since the UI side is
@@ -377,22 +397,26 @@ text without any escaping of braces, which suits B.
    unfilled cells and one reads "????") [doc, `FontAssetsCreator.md`, `Sprites.md`].
 4. `4.0.0-pre.2` was not read for what the new Editor-side types do; its source is not in the package.
 5. The license text was not read.
-6. DixScript v2.0.0 was not read: the remote has no branch for it, and `master` is crate version 1.0.0. The raw section is
-   from `master`. `msx`'s shader loader code was not read, only its README and examples.
+6. DixScript's language reference was read from its README, `docs/dixscript/compiler.md`, the raw section parser and analyzer and
+   the version manager; the grammar file `others/midx.ebnf` was not read. The v2.0.0 work is on `master` (see the correction
+   above). `msx`'s shader loader code was not read, only its README and examples.
 
 ## Questions for the maintainer
 
 Answered on 2026-12-06: **a font is a description next to the `.ttf`** (plain `.ttf` files stay as they are; the description is
 a DixScript `.mdix` def loaded like `msx` loads a shader, with the raw section available), and **TMP's tag names are not
-wanted**. Open, in plain words, with the answer assumed if none comes:
+wanted**. Answered on 2026-12-07: **the markup should use `.mdix` syntax**, which led to the options above. Open, in plain words,
+with the answer assumed if none comes:
 
-1. **Which markup should the engine's own text use?** The three above. Assumed: B, named styles in braces, `{name|text}`,
-   with a few built-in names (`b`, `i`, `u`) and `{name=value|text}` for a one-off, opt-in per text item.
+1. **Is option A enough for the markup, spans as `.mdix` data with no parser in the engine?** Each style is one short function in
+   the `.mdix` file (`key("Play")`), and strings built in code get styled through a small builder. The cost is the `plain(...)`
+   wrapper DixScript's one-type lists force; option C would remove it by changing the language. Assumed: A now, the inline form
+   (B) and the language literal (C) left for later.
 2. **For ligatures and mark positioning, should the font's tables be read once at import and flattened (TMP's way, small and
    fast, Latin-class scripts only), or should the engine one day apply the font's own lookups at run time (HarfRust's way,
    large, all scripts)?** Assumed: flattened first, the other left open for the day Arabic or Indic text is needed.
-3. **Does a text with several fonts need to be one paint item or several?** The paint item has one font, so several items on
-   one baseline is the plan. Assumed: several; no change to the contract.
+
+Settled by the build: a text with several fonts is several paint items on one baseline, with no change to the paint contract.
 
 ## Sources
 

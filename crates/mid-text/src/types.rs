@@ -81,8 +81,10 @@ pub struct Run {
 /// One glyph after shaping. Advances and offsets are in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapedGlyph {
-    /// The glyph in the run's font.
+    /// The glyph in `font`.
     pub glyph: GlyphId,
+    /// The font the glyph is in: the text's own font, or the fallback that had the character (see `Fonts::resolve`).
+    pub font: FontId,
     /// The byte offset in the text where the glyph's cluster starts.
     pub cluster: u32,
     /// How far the pen moves right after the glyph.

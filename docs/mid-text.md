@@ -17,10 +17,14 @@ What this slice is, against the A4 text of the roadmap:
   types of the contract; T1 shaping (one glyph per character, kerning); greedy line breaking at spaces with hard
   breaks; the four-method measure; and the oracles in tests: Skrifa for the character map, advances, metrics and
   outlines, fontdue and zeno for coverage, fontdue for kerning.
-- **Not built yet:** glyph masks drawn and cached by a backend, the glyph-run paint kind and the lowering pass from
-  text items (these are the rest of A4), the editor's use of this measure, hinting (A10 and D5), ligatures,
-  GPOS kerning, marks, right-to-left, Indic and CJK shaping, UAX 14 line breaking, font fallback and system fonts.
-  See "Not built yet".
+- **Added 2026-12-07:** font fallback. A font set holds a fallback list for each font and a general list; a text in
+  one font is shaped over the chain, every glyph says which font it is in (`ShapedGlyph::font`), and the layout and
+  the measure follow; and `defs.rs` holds font definitions by id (a path or an embedded raw block, fallbacks by name,
+  bold and italic partners) and a library that loads them, reporting what cannot load. Both are still without a
+  dependency.
+- **Not built yet:** the editor's use of this measure, hinting (A10 and D5), ligatures, GPOS kerning, marks,
+  right-to-left, Indic and CJK shaping, UAX 14 line breaking, system fonts, and reading definitions from a `.mdix`
+  file. See "Not built yet".
 
 ## Decisions
 
@@ -145,7 +149,11 @@ negative y scale to turn the font's upward axis into the screen's downward one, 
 ### `shape.rs`
 
 **What it does:** `shape_line` shapes a string into one `Latin`, left-to-right run of glyphs with advances; `advance_px`,
-`scale_for` and `sum_advances` are the shared arithmetic; `is_ignored` says which characters are left out.
+`scale_for` and `sum_advances` are the shared arithmetic; `is_ignored` says which characters are left out. Since
+2026-12-07 the crate-private `shape_segment_chain` does the same over a font chain: each character takes the first font
+that has it (`Fonts::resolve`), neighbors that take one font form a stretch, and each stretch is shaped in its font at the
+same em size, so pair kerning applies inside a stretch and never across a change of font (the last glyph of a stretch
+has no next glyph). A character no font has is the text font's missing glyph. Control characters do not split a stretch.
 
 **Tests:** `tests/oracle_fontdue.rs` compares the pair kerning with fontdue's for every pair of the 380 or so
 printable characters of U+0020 to U+017E (more than 40,000 pairs, more than 300 of them kerned), and compares glyph
@@ -158,7 +166,11 @@ zero, and that appending a character never narrows a line.
 
 ### `layout.rs`
 
-**What it does:** `layout` shapes each hard line, finds the widest word, clamps the width, and wraps greedily into
+**What it does:** `layout_in(fonts, style, text, width)` (since 2026-12-07) is `layout` over the fallback chain of
+`style.font`: the same wrapping, with the glyphs shaped by the chain, and `None` when the text's font is not in the
+set. The ascent and the line height are those of the text's own font alone, so a line does not change height when a
+fallback glyph with larger metrics appears in it (CSS adds the fallback's inline box; this keeps lines steady, and is
+provisional). With no fallback, or with text the first font covers, it is `layout` bit for bit. `layout` shapes each hard line, finds the widest word, clamps the width, and wraps greedily into
 `Line`s with a width and a baseline; `Layout` also holds the glyphs, the ascent, the line height and the total height.
 Line widths are sums taken left to right over the line's own glyphs, so a line that is the whole text has exactly the
 width of the shaper's sum.
@@ -171,7 +183,14 @@ below the widest word and for NaN.
 ### `measure.rs`
 
 **What it does:** the `TextMeasure` trait with `line_width`, `wrapped_height`, `baselines` and `min_content_width`, and
-`Fonts`, a set of fonts that implements it, plus `vertical_metrics`.
+`Fonts`, a set of fonts that implements it, plus `vertical_metrics`. Since 2026-12-07 `Fonts` also holds fallbacks:
+`set_fallbacks(font, list)`, `fallbacks(font)`, `set_general_fallbacks(list)`, `general_fallbacks()`, `len` and
+`is_empty`, and `resolve(root, c)`, which returns the font and glyph that draw a character for text in `root`. The
+search order is the one of TextMesh Pro's fallback chain (`docs/research-ui-text-assets.md`): the text's font, its
+fallbacks each with their own first (depth first), then the general list in the same way, each font tried once; the
+once-only rule is also what ends a cycle. A list may name the font itself, a font that lists this one, or a font not
+added yet; an id that is never added is skipped. The four measure methods run over the chain through `layout_in`, so
+the width they give is the width of the glyphs a renderer draws from the same chain.
 
 **Tests:** `tests/measure.rs` also holds the contract's rules as properties over DejaVu Sans with random text from an
 alphabet that mixes words, spaces, line breaks, accents, kerned pairs, Greek and Cyrillic, characters the font lacks
@@ -181,24 +200,72 @@ and the baselines are in order (800 texts, 11 widths each); `min_content_width` 
 line is exactly the sum of the advances that are drawn (3,000 strings at six sizes, bit for bit, and the layout draws
 the shaper's glyphs); and measuring twice gives the same bits and every cluster is a character boundary.
 
+### `defs.rs`
+
+**What it does:** `FontDef` (an id, a `FontSource`, fallbacks by id, optional bold and italic partner ids), `FontSource`
+(`Path` to a file, or `Embedded` for the id of a raw block in the same file), `LoadEvent`, and `FontLibrary`.
+`FontLibrary::build(defs, general, bytes)` asks the `bytes` function for the bytes of each definition's source once, in
+order, parses them, and gives fonts ids in the order that load (the first is `FontId(0)`); then it resolves fallbacks,
+partners and the general list by name, so a name may refer to a later definition and two fonts may name each other.
+`id(name)`, `fonts()`, `into_fonts()`, `bold_of`, `italic_of`, `len` and `is_empty` read the result.
+
+**Decisions:**
+- **Plain data, no reader.** The crate keeps no dependency, so it does not read `.mdix`. A definition is what a `fonts::`
+  list in a `.mdix` file says (`docs/research-ui-text-assets.md`, "Loading"); an adapter in a crate that has DixScript
+  produces the definitions, and the host decides how a path is read and where a raw block is kept, through `bytes`.
+- **A definition that cannot load is left out and reported, as `msx` does for a shader.** The events are `DuplicateId`
+  (the first definition wins), `SourceMissing`, `BadFont` (with the `FontError`), `UnknownFallback`, `UnknownPartner` and
+  `UnknownGeneralFallback`, in the order loading, then fallbacks and partners definition by definition, then the general
+  list. Nothing fails the build: the rest load, and a name that did not load is simply not in any list.
+- **Partners are data now.** `bold_of` and `italic_of` say which font would draw bold or italic text. Nothing uses them
+  yet: there is no weight or style in `TextStyle`.
+- **Not built:** line-metric overrides, a face index (a collection still yields its first font), a character set, any
+  generation setting (they belong to baked forms and the GPU backend).
+
+**Tests:** `tests/defs.rs`, 11 tests on fonts written for the test: loading in order with ids by name; the `bytes` function
+asked once per definition with the source as written and not asked for a duplicate id; fallbacks by name, forward
+references and the measure following them; two fonts naming each other; a missing source, a file that is not a font, a
+truncated file, an `OTTO` font and empty bytes, each reported with its reason while the rest load; duplicates; bold and
+italic partners, separately, with unknown names reported; the general list and its place in the order of events; an empty
+library; and every event reading as a sentence that names what it is about. 10 hand-made mutants (duplicate check, the
+missing-source and unknown-name events, the lost reason, fallbacks and the general list not set, bold and italic swapped,
+the id not recorded) are all caught.
+
+**Fallback tests:** `tests/fallback.rs`, 19 tests, on six fonts written for the test with different units per em and
+different vertical metrics: the search order by hand (first font that has the character, depth before breadth, the general
+list after the chain, general and own lists in the order given, cycles, ids not yet added or never added, a root not in the
+set); glyphs naming their font and scaling to one em (advances of 1,000 and 2,000 unit fonts worked out by hand); kerning
+inside a font and never across a change of font, and none against a stand-in glyph at the end of a stretch; the line box
+being the text font's alone when a fallback is taller; a character no font has; controls not splitting a stretch; words
+wrapping across fonts, hard breaks and clusters; the measure following the chain and a longer text never being narrower;
+a text font that is not in the set; **with no use for a fallback, `layout_in` equals `layout` bit for bit on 600 random
+strings** over DejaVu with a second font in its lists; a character DejaVu lacks drawn from the fallback with the Latin
+advances unchanged; and 300 random fallback graphs (cycles, self references, ids out of range) that end and only name
+fonts that have the character. 17 hand-made mutants of the search, the stretches and the layout: 16 caught on the first run
+(one of them a hang, caught by the time limit), and one survivor, the kerning of the last glyph of a stretch, which got a
+test and is caught.
+
 ## Not built yet
 
 - **The rest of A4.** Built since 2026-12-05, in `mid-paint-cpu` and not here (`docs/mid-paint-cpu.md`, section
   `text.rs`): glyph masks drawn through `mid-raster` and cached, the glyph-run paint kind (kind 5) with the glyph pool, and
-  the lowering pass from text items, and, since 2026-12-06, the C interface reading them. Still open: the host no longer drawing text itself;
-  the editor and `mid-ui` using this measure instead of the host's callback; the Latin glyph probe on the phone.
+  the lowering pass from text items, since 2026-12-06 the C interface reading them, and the host drawing and measuring its
+  text through it. Still open: the editor and `mid-ui` using this measure directly (the host's callback follows the CPU
+  backend meanwhile); the Latin glyph probe on the phone.
 - **Hinting.** Off only. D5 and A10 say a vertical-only light step comes first.
 - **Shaping beyond Latin:** GSUB and GPOS (ligatures, contextual kerning, marks), bidirectional text, Indic and
   Southeast Asian shaping, CJK, emoji (tiers T2 to T5 of `docs/research-ui-text.md`).
 - **Line breaking beyond spaces** (UAX 14), and a tab that expands.
 - **Fonts:** CFF outlines, TrueType collections beyond the first font, Apple's `kern` table, `OS/2` metrics, variable
-  fonts, font fallback and system fonts.
+  fonts, system fonts, bold and italic selection (the partners are in `defs.rs`, nothing reads them), line-metric
+  overrides, and reading definitions from a `.mdix` file.
 - **A cache for shaping and layout.** Both are pure functions, so one can be added without a change of interface.
 
 ## Verification status
 
-- **37 tests pass** (sandbox, x86_64, rustc 1.97.1): 4 against Skrifa, 3 against fontdue and zeno, 16 on hand-built
-  fonts, 11 on the measure and 3 on damaged files [run].
+- **67 tests pass** (sandbox, x86_64, rustc 1.97.1): 4 against Skrifa, 3 against fontdue and zeno, 16 on hand-built
+  fonts, 11 on the measure and 3 on damaged files, as at the first slice [run]; since 2026-12-07 also 19 on the fallback
+  chain and 11 on font definitions [run].
 - **Oracles:** everything described in the sections `font.rs` and `glyf.rs` matches Skrifa exactly: units per em, glyph
   count and vertical metrics; the character map for all 1,114,112 code points; all 6,253 advances; all 6,190 outlines.
   Kerning matches fontdue for every Latin pair. Coverage is within 13 of 255 of fontdue and 16 of zeno at any pixel [run].

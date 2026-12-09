@@ -7,7 +7,8 @@
 use core::ops::Range;
 
 use crate::font::Font;
-use crate::shape::{scale_for, shape_segment, sum_advances};
+use crate::measure::Fonts;
+use crate::shape::{scale_for, shape_segment, shape_segment_chain, sum_advances};
 use crate::types::{ShapedGlyph, TextStyle};
 
 /// One line of a laid out text.
@@ -54,9 +55,31 @@ pub fn layout(font: &Font, style: &TextStyle, text: &str, max_width: f32) -> Lay
     let mut base = 0u32;
     let mut hard_lines: Vec<(Vec<ShapedGlyph>, Vec<bool>)> = Vec::new();
     for hard in text.split('\n') {
-        hard_lines.push(shape_segment(font, scale, hard, base));
+        hard_lines.push(shape_segment(font, style.font, scale, hard, base));
         base += hard.len() as u32 + 1;
     }
+    layout_lines(hard_lines, ascent, line_height, max_width)
+}
+
+/// Like [`layout`], but each character takes the first font of the chain of `style.font` that has it (see `Fonts::resolve`), so a text can
+/// use several fonts; every glyph says which in `ShapedGlyph::font`. All fonts are scaled to the same em size, kerning applies inside a
+/// stretch of one font and never across a change of font, and the line's ascent and height are those of `style.font` alone, so a fallback
+/// font with larger metrics does not make a line jump. With no fallbacks the result is the one `layout` gives, bit for bit. `None` when
+/// `style.font` is not in `fonts`.
+pub fn layout_in(fonts: &Fonts, style: &TextStyle, text: &str, max_width: f32) -> Option<Layout> {
+    let font = fonts.get(style.font)?;
+    let (ascent, line_height) = vertical(font, scale_for(font, style.size));
+    let mut base = 0u32;
+    let mut hard_lines: Vec<(Vec<ShapedGlyph>, Vec<bool>)> = Vec::new();
+    for hard in text.split('\n') {
+        hard_lines.push(shape_segment_chain(fonts, style.font, style.size, hard, base));
+        base += hard.len() as u32 + 1;
+    }
+    Some(layout_lines(hard_lines, ascent, line_height, max_width))
+}
+
+// The wrapping and the line boxes, from text already shaped at its hard breaks.
+fn layout_lines(hard_lines: Vec<(Vec<ShapedGlyph>, Vec<bool>)>, ascent: f32, line_height: f32, max_width: f32) -> Layout {
     let widest = hard_lines.iter().fold(0.0f32, |w, (g, sp)| w.max(widest_word(g, sp)));
     let max_width = if max_width.is_nan() { f32::INFINITY } else { max_width.max(widest) };
 
@@ -93,13 +116,13 @@ fn widest_word(glyphs: &[ShapedGlyph], spaces: &[bool]) -> f32 {
     widest
 }
 
-/// The widest word of a text, in the advances the glyphs are drawn with.
-pub(crate) fn min_content_width(font: &Font, style: &TextStyle, text: &str) -> f32 {
-    let scale = scale_for(font, style.size);
-    text.split('\n').fold(0.0f32, |w, hard| {
-        let (shaped, spaces) = shape_segment(font, scale, hard, 0);
+/// The widest word of a text over the font chain of `style.font`, in the advances the glyphs are drawn with; `None` when the font is not in `fonts`.
+pub(crate) fn min_content_width_in(fonts: &Fonts, style: &TextStyle, text: &str) -> Option<f32> {
+    fonts.get(style.font)?;
+    Some(text.split('\n').fold(0.0f32, |w, hard| {
+        let (shaped, spaces) = shape_segment_chain(fonts, style.font, style.size, hard, 0);
         w.max(widest_word(&shaped, &spaces))
-    })
+    }))
 }
 
 /// Greedy first-fit breaking of one hard line into `(start, end)` glyph ranges. Spaces between words stay on the line; the spaces at a soft

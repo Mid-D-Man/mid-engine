@@ -101,9 +101,12 @@ the roadmap, section "Decisions needed from the maintainer".
    holds fonts and the cache (2026-12-06). What is left, in order: the Android host making a handle, adding its font and
    drawing text through `mid_cpu_render_text`, so the CPU path stops drawing text over the texture; the editor and `mid-ui`
    using this measure in place of the host's callback; the Latin glyph probe on the phone, where measure and drawing must
-   agree to the pixel. Beside it, from the maintainer's wish for something like TextMesh Pro: `docs/research-ui-text-assets.md`
-   (2026-12-06) reads that package and proposes font assets, a fallback chain, styled spans and a tag subset, style
-   sheets and an import command, with five questions for the maintainer.
+   agree to the pixel. Beside it, from the maintainer's wish for something like TextMesh Pro (`docs/research-ui-text-assets.md`): since
+   2026-12-07 the font fallback chain is built in `mid-text` (a text over several fonts, the measure following it), with
+   font definitions by id and a loader that reports what cannot load, the lowering of such a text into one glyph item per
+   font run, and C calls to set the fallback lists. Next in that line: the reader from a `.mdix` `fonts::` list to
+   definitions, and styled spans as `.mdix` data (the maintainer asked for `.mdix` syntax rather than inline tags; the
+   research doc sets out what the DixScript compiler accepts and one question).
 2. **A3, the speed of the CPU backend: parked by the owner on 2026-12-03.** The backend is wired into the Android host
    and runs on the phone (the 32-bit ARM build draws its self-test scene to the pinned hash, and its picture is right).
    It is 3 to 7 times slower than raylib's drawing there, about 9 times slower than the sandbox on every part, and the

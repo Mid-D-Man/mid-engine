@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use mid_math::Color32;
 use mid_raster::cover::{self, FillRule, Mask};
 use mid_raster::{Canvas, IRect, Path};
-use mid_text::{layout, scale_for, Font, FontId, Fonts, GlyphId, OutlineSink, Scaled, TextStyle};
+use mid_text::{layout_in, scale_for, Font, FontId, Fonts, GlyphId, OutlineSink, Scaled, TextStyle};
 
 use crate::paint::{GlyphPos, PaintItem, KIND_GLYPHS, KIND_TEXT};
 
@@ -258,6 +258,16 @@ impl TextContext {
         self.fonts.add(font)
     }
 
+    /// Sets the fonts to try for a character `font` lacks (`Fonts::set_fallbacks`). `false` when `font` is not in the set.
+    pub fn set_fallbacks(&mut self, font: FontId, list: &[FontId]) -> bool {
+        self.fonts.set_fallbacks(font, list)
+    }
+
+    /// Sets the general fallbacks (`Fonts::set_general_fallbacks`).
+    pub fn set_general_fallbacks(&mut self, list: &[FontId]) {
+        self.fonts.set_general_fallbacks(list);
+    }
+
     /// The cache.
     pub fn cache(&self) -> &GlyphCache {
         &self.cache
@@ -345,14 +355,18 @@ fn text_of<'a>(item: &PaintItem, pool: &'a [u8]) -> Option<&'a str> {
 ///
 /// A text item has its top left corner at `(a, b)` and is `extra` pixels tall,
 /// from the top of the font's ascent to the bottom of its descent (see
-/// [`em_for_height`]). It is shaped and laid out in `font` with no width limit,
-/// so only hard breaks split it into lines. The glyph item that replaces it has
-/// the baseline origin of the first line, the same color, the em size that
-/// height comes to in its `extra`, and one glyph
-/// entry per drawn glyph; the entries of later lines carry their distance
-/// below the first baseline in `y`. The glyph item's range starts at
-/// `glyph_base`, which is the length of the glyph pool the new entries will
-/// be appended to. Empty text, and text with nothing to draw, adds nothing.
+/// [`em_for_height`]). It is shaped and laid out in `font` and its fallbacks
+/// (`Fonts::resolve`) with no width limit, so only hard breaks split it into
+/// lines. The glyph item that replaces it has the baseline origin of the first
+/// line, the same color, the em size that height comes to in its `extra`, and
+/// one glyph entry per drawn glyph; the entries of later lines carry their
+/// distance below the first baseline in `y`. A text whose characters come from
+/// more than one font is replaced by one glyph item for each run of neighbors
+/// that come from the same font, all with the same origin, the entries of a run
+/// carrying their positions from that origin, so the runs stand side by side on
+/// the baseline. Each item's range starts at
+/// `glyph_base` (plus the entries before it), the length of the glyph pool the
+/// new entries will be appended to. Empty text, and text with nothing to draw, adds nothing.
 /// Items of every other kind pass through unchanged. A text item whose bytes
 /// are not UTF-8, whose range is outside the pool, whose size or origin is not
 /// finite and positive, or whose font is not in `fonts` is dropped and counted.
@@ -380,32 +394,42 @@ pub fn lower_text(items: &[PaintItem], pool: &[u8], fonts: &Fonts, font: FontId,
             continue;
         }
         let em = em_for_height(f, size);
-        let lay = layout(f, &TextStyle::new(font, em), text, f32::INFINITY);
+        let Some(lay) = layout_in(fonts, &TextStyle::new(font, em), text, f32::INFINITY) else {
+            out.dropped += 1;
+            continue;
+        };
         let first = out.glyphs.len();
+        let mut owners: Vec<FontId> = Vec::new();
         let base = lay.lines.first().map_or(0.0, |l| l.baseline);
         for line in &lay.lines {
             // The pen is the sum of the advances so far, left to right, the sum the measure takes.
             let mut pen = 0.0f32;
             for g in &lay.glyphs[line.glyphs.clone()] {
                 out.glyphs.push(GlyphPos { glyph: g.glyph.0, x: pen + g.x_offset, y: line.baseline - base + g.y_offset });
+                owners.push(g.font);
                 pen += g.x_advance;
             }
         }
         let n = out.glyphs.len() - first;
-        if n == 0 {
-            continue;
+        // One glyph item for each run of glyphs from one font.
+        let mut start = 0usize;
+        for k in 1..=n {
+            if k < n && owners[k] == owners[start] {
+                continue;
+            }
+            out.items.push(PaintItem {
+                kind: KIND_GLYPHS,
+                color: it.color,
+                a: it.a,
+                b: it.b + base,
+                c: owners[start].0 as f32,
+                d: 0.0,
+                extra: em,
+                text_start: (glyph_base + first + start) as u32,
+                text_len: (k - start) as u32,
+            });
+            start = k;
         }
-        out.items.push(PaintItem {
-            kind: KIND_GLYPHS,
-            color: it.color,
-            a: it.a,
-            b: it.b + base,
-            c: font.0 as f32,
-            d: 0.0,
-            extra: em,
-            text_start: (glyph_base + first) as u32,
-            text_len: n as u32,
-        });
     }
     out
 }

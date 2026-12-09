@@ -134,6 +134,14 @@ void mid_cpu_text_free(MidCpuText *text);                  /* NULL is allowed */
  * MID_CPU_BAD_FONT when the bytes are not a font; OpenType with CFF outlines is not accepted. A collection gives its first font. */
 int32_t mid_cpu_text_add_font(MidCpuText *text, const uint8_t *bytes, size_t len, uint32_t *out_id);
 
+/* Sets the fonts to try, in order, for a character `font` lacks: `count` ids of fonts added with mid_cpu_text_add_font (0 clears the list).
+ * A font's own fallbacks are tried before the next one, each font once, so a list may name the font itself or a font that names this one.
+ * An id of no font is skipped when the search meets it, so a fallback may be named before it is added. MID_CPU_BAD_ARGUMENT if `font` is
+ * not a font of the handle. All fonts of a text are drawn at one em size; a text's line height is that of its own font. */
+int32_t mid_cpu_text_set_fallbacks(MidCpuText *text, uint32_t font, const uint32_t *ids, size_t count);
+/* The general fallbacks: tried after a text's font and its own fallbacks, for any character still missing (0 clears them). */
+int32_t mid_cpu_text_set_general_fallbacks(MidCpuText *text, const uint32_t *ids, size_t count);
+
 int32_t mid_cpu_text_clear_cache(MidCpuText *text);
 int32_t mid_cpu_text_stats(const MidCpuText *text, MidCpuTextStats *out);
 

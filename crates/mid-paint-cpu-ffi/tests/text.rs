@@ -359,3 +359,132 @@ fn the_measure_refuses_bad_arguments_and_leaves_the_output_alone() {
         mid_cpu_text_free(t);
     }
 }
+
+// ── Fallback fonts ────────────────────────────────────────────────────────────
+
+#[path = "../../mid-text/tests/synth/mod.rs"]
+mod synth;
+
+// A font with one or two kanji, 1,000 units to the em, each 1,000 wide.
+fn kanji_bytes(chars: &[u32]) -> Vec<u8> {
+    let sq = vec![(50i16, -100i16, true), (50, 800, true), (950, 800, true), (950, -100, true)];
+    let mut glyphs = vec![synth::glyph(500, 0, Vec::new())];
+    let mut cmap = Vec::new();
+    for (i, &c) in chars.iter().enumerate() {
+        glyphs.push(synth::glyph(1000, 50, synth::simple_glyph(std::slice::from_ref(&sq))));
+        cmap.push((c, i as u16 + 1));
+    }
+    synth::Spec::new(glyphs, cmap).build()
+}
+
+fn add(t: *mut MidCpuText, bytes: &[u8]) -> u32 {
+    let mut id = 99u32;
+    assert_eq!(unsafe { mid_cpu_text_add_font(t, bytes.as_ptr(), bytes.len(), &mut id) }, MID_CPU_OK);
+    id
+}
+
+fn draw_text(t: *mut MidCpuText, text: &str, size: f32) -> (Vec<u8>, MidCpuTextReport) {
+    let items = [text_item(4.0, 3.0, size, 0xFFFFFFFF, 0, text.len() as u32)];
+    let mut px = vec![0u8; 60 * 30 * 4];
+    let (code, r) = render_text(t, &items, text.as_bytes(), 0, &[], 60, 30, &mut px, &mut []);
+    assert_eq!(code, MID_CPU_OK);
+    (px, r)
+}
+
+#[test]
+fn a_fallback_set_through_the_c_calls_changes_what_is_drawn_and_measured() {
+    let t = handle();
+    let kanji = add(t, &kanji_bytes(&[0x4E00]));
+    assert_eq!(kanji, 1);
+    let one = "\u{4E00}";
+    let (before_px, before) = draw_text(t, one, 16.0);
+    let (_, w_before) = measure(t, one, 16.0, 0);
+    assert_eq!(before.glyphs, 1, "DejaVu has no such character: its missing glyph");
+    assert_eq!(unsafe { mid_cpu_text_set_fallbacks(t, 0, &kanji, 1) }, MID_CPU_OK);
+    let (after_px, after) = draw_text(t, one, 16.0);
+    let (_, w_after) = measure(t, one, 16.0, 0);
+    assert_eq!(after.glyphs, 1);
+    assert_ne!(before_px, after_px, "the kanji's box is drawn in place of DejaVu's missing glyph");
+    // The kanji is 1,000 units of a 1,000 unit em: as wide as the em that 16 pixels tall comes to in DejaVu.
+    let em = mid_paint_cpu::em_for_height(&mid_text::Font::parse(DEJAVU.to_vec()).unwrap(), 16.0);
+    assert_eq!(w_after, em);
+    assert_ne!(w_before, w_after);
+    // A third character that is in no font is still the missing glyph and measures as before.
+    let (px_a, _) = draw_text(t, "\u{4E8C}", 16.0);
+    let (px_b, _) = draw_text(t, "\u{4E8C}", 16.0);
+    assert_eq!(px_a, px_b);
+    // Clearing the list brings the old picture back, from the same cache.
+    assert_eq!(unsafe { mid_cpu_text_set_fallbacks(t, 0, null(), 0) }, MID_CPU_OK);
+    let (back_px, _) = draw_text(t, one, 16.0);
+    assert_eq!(back_px, before_px);
+    unsafe { mid_cpu_text_free(t) };
+}
+
+#[test]
+fn the_picture_with_a_fallback_equals_a_fresh_handle_set_up_the_same_way() {
+    // The cache is shared between fonts by key, so a handle that drew before the fallback was set must agree with one that never did.
+    let used = handle();
+    let fresh = handle();
+    for t in [used, fresh] {
+        add(t, &kanji_bytes(&[0x4E00, 0x4E8C]));
+    }
+    let text = "ab\u{4E00}\u{4E8C}cd";
+    let _ = draw_text(used, text, 14.0);
+    let _ = draw_text(used, "ab", 14.0);
+    let one = 1u32;
+    for t in [used, fresh] {
+        assert_eq!(unsafe { mid_cpu_text_set_fallbacks(t, 0, &one, 1) }, MID_CPU_OK);
+    }
+    let (a, ra) = draw_text(used, text, 14.0);
+    let (b, rb) = draw_text(fresh, text, 14.0);
+    assert_eq!(a, b);
+    assert_eq!((ra.glyphs, ra.drawn), (6, 3), "three runs: main, kanji, main");
+    assert_eq!((rb.glyphs, rb.drawn), (6, 3));
+    unsafe {
+        mid_cpu_text_free(used);
+        mid_cpu_text_free(fresh);
+    }
+}
+
+#[test]
+fn general_fallbacks_serve_a_font_with_no_list_of_its_own() {
+    let t = handle();
+    let k = add(t, &kanji_bytes(&[0x4E8C]));
+    let (before, w0) = (draw_text(t, "\u{4E8C}", 16.0).0, measure(t, "\u{4E8C}", 16.0, 0).1);
+    assert_eq!(unsafe { mid_cpu_text_set_general_fallbacks(t, &k, 1) }, MID_CPU_OK);
+    let (after, w1) = (draw_text(t, "\u{4E8C}", 16.0).0, measure(t, "\u{4E8C}", 16.0, 0).1);
+    assert_ne!(before, after);
+    assert_ne!(w0, w1);
+    assert_eq!(unsafe { mid_cpu_text_set_general_fallbacks(t, null(), 0) }, MID_CPU_OK);
+    assert_eq!(draw_text(t, "\u{4E8C}", 16.0).0, before);
+    unsafe { mid_cpu_text_free(t) };
+}
+
+#[test]
+fn the_fallback_calls_refuse_bad_arguments_and_a_font_the_handle_lacks() {
+    let t = handle();
+    let id = 0u32;
+    unsafe {
+        assert_eq!(mid_cpu_text_set_fallbacks(null_mut(), 0, &id, 1), MID_CPU_BAD_ARGUMENT);
+        assert_eq!(mid_cpu_text_set_fallbacks(t, 0, null(), 3), MID_CPU_BAD_ARGUMENT, "NULL ids with a count");
+        assert_eq!(mid_cpu_text_set_fallbacks(t, 0, &id, usize::MAX), MID_CPU_BAD_ARGUMENT, "an absurd count");
+        assert_eq!(mid_cpu_text_set_fallbacks(t, 7, &id, 1), MID_CPU_BAD_ARGUMENT, "font 7 is not one of the handle's");
+        assert_eq!(mid_cpu_text_set_fallbacks(t, 0, &id, 1), MID_CPU_OK, "a font may list itself");
+        assert_eq!(mid_cpu_text_set_fallbacks(t, 0, &9999u32, 1), MID_CPU_OK, "an id of no font is skipped when met");
+        assert_eq!(mid_cpu_text_set_general_fallbacks(null_mut(), &id, 1), MID_CPU_BAD_ARGUMENT);
+        assert_eq!(mid_cpu_text_set_general_fallbacks(t, null(), 2), MID_CPU_BAD_ARGUMENT);
+        assert_eq!(mid_cpu_text_set_general_fallbacks(t, &id, usize::MAX), MID_CPU_BAD_ARGUMENT);
+        mid_cpu_text_free(t);
+    }
+    // A cycle through the C calls ends.
+    let t = handle();
+    let b = add(t, &kanji_bytes(&[0x4E00]));
+    unsafe {
+        assert_eq!(mid_cpu_text_set_fallbacks(t, 0, &b, 1), MID_CPU_OK);
+        let zero = 0u32;
+        assert_eq!(mid_cpu_text_set_fallbacks(t, b, &zero, 1), MID_CPU_OK);
+    }
+    let (_, r) = draw_text(t, "\u{4E8C}z", 16.0);
+    assert_eq!(r.glyphs, 2);
+    unsafe { mid_cpu_text_free(t) };
+}

@@ -142,6 +142,16 @@ into glyph items with their glyph entries.
 **Decisions:** as in the list above. Beyond those:
 - **`em_for_height(font, height)`** converts a text item's height to the em size glyph items carry; the C measure uses the
   same function, so layout and drawing cannot disagree on a size. 7 hand-made mutants of it and of the measure were caught.
+- **A text over several fonts is several glyph items (2026-12-07).** `lower_text` lays a text out over the fallback chain of
+  its font (`mid_text::layout_in`) and emits one glyph item for each run of neighbors drawn from the same font: the same
+  origin, the same color and em, the font index of the run in `c`, and the entries of each run carrying their positions
+  from that origin, so the runs stand side by side on the baseline and the pen is one sum across them. A text from one font
+  is one item as before. This needs no change to the paint list or the backend: a glyph item always had one font. The report
+  counts each run as an item drawn. The line box and baseline are the text font's alone (`docs/mid-text.md`, `layout.rs`).
+  Tests: one item per run on one origin with `c` of 0, 1, 0 and contiguous ranges; all-fallback and all-main texts as one
+  item; the glyph base carried through two text items; a text over two fonts drawn equal to the mask of each glyph from its
+  own font's outline; and 800 random strings over DejaVu and a kanji font whose last glyph ends exactly at the measure's
+  width, bit for bit. 9 hand-made mutants of the run splitting and of the setters were caught.
 - **Glyph positions are sums in the measure's order.** The pen starts at 0 on each line and adds each glyph's advance
   (the kerned `advance_px` the shaper stores) left to right in `f32`, the sum `mid-text` takes for a line's width, so
   the last glyph's position plus its own advance is `Fonts::line_width` of the text bit for bit (contract rule 6; tested
@@ -151,7 +161,7 @@ into glyph items with their glyph entries.
   a text item with a font, which is a contract change not made here.
 - **No unsafe code, no new dependency beyond `mid-text`.** The crate stays free of `unsafe`.
 
-**Tests:** `tests/text.rs`, 31 tests. Snapping by hand: halves, negative positions, the limits, non-finite input. The
+**Tests:** `tests/text.rs`, 35 tests. Snapping by hand: halves, negative positions, the limits, non-finite input. The
 mask: it lies above the baseline and a space has none; four quarter steps move the ink a quarter pixel each (on a 120
 px stem, within 0.03) and keep its amount (within 1 percent); unusable and oversize inputs give none. Drawing: a run
 equals the mask blended at five hand-snapped positions in five sizes; glyph offsets add to the origin before snapping;
@@ -183,8 +193,8 @@ are in; the ones that do not are not built.
 
 Sandbox only, rustc 1.97.1:
 
-- **Since 2026-12-05 (text, A4 second slice):** `mid-paint-cpu` has 31 more tests in `tests/text.rs` and `mid-raster` 9
-  more in `tests/mask_blit.rs`; with them 53 in `mid-paint-cpu` and 92 in `mid-raster`, and `mid-paint-cpu-ffi`'s 15
+- **Since 2026-12-05 (text, A4 second slice):** `mid-paint-cpu` has 35 more tests in `tests/text.rs` (31 before the font chain and 4 for it) and `mid-raster` 9
+  more in `tests/mask_blit.rs`; with them 57 in `mid-paint-cpu` and 92 in `mid-raster`, and `mid-paint-cpu-ffi`'s 15
   unchanged, all pass on x86_64 with rustc 1.97.1 [run]. 37 hand-made mutants of `text.rs` and `render.rs` (the
   snapping, the mask's flip and shift and limits, the cache's budget and each part of its key, each term of a glyph's
   position, the font index checks, the lowering's baseline, pen, line offset, glyph base and counts, the report

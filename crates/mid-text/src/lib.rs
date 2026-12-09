@@ -12,6 +12,7 @@
 
 #![deny(missing_docs)]
 
+mod defs;
 mod font;
 mod glyf;
 mod layout;
@@ -21,8 +22,9 @@ mod reader;
 mod shape;
 mod types;
 
+pub use defs::{FontDef, FontLibrary, FontSource, LoadEvent};
 pub use font::{Font, FontError};
-pub use layout::{layout, Layout, Line};
+pub use layout::{layout, layout_in, Layout, Line};
 pub use measure::{Fonts, TextMeasure};
 pub use outline::{OutlineSink, PathCmd, Scaled};
 pub use shape::{advance_px, is_ignored, scale_for, shape_line, sum_advances};
