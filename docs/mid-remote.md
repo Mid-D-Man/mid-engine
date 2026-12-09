@@ -50,6 +50,15 @@ Asked of the maintainer on 2026-12-04:
 | Path syntax (question 2, for gap 4) | `/` as the separator, and an array form (`["Player","Arm"]`). Built in `mid-name` |
 | Duplicate sibling names (`mid-nodes` N3) | Allowed; the first match wins |
 
+Asked of the maintainer on 2026-12-08, for gap 7 (the rest is in `docs/mid-ecs-reflect.md`, "Entity
+remapping and cloning"):
+
+| Question | Answer |
+|---|---|
+| Entry points | The Rust API, two C functions, and one method here: `world.clone_entity` |
+| What it copies by default | One entity, no children, no parent. `subtree: true` adds everything below; `parent` makes the copy the last child of that entity |
+| What it does with components it cannot copy | Copies the rest and reports what was left out, in `skipped` |
+
 Asked of the maintainer on 2026-12-06, for gap 4 (the rest is in `docs/mid-name.md`):
 
 | Question | Answer |
@@ -133,6 +142,7 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `world.spawn_entity` | `components?: {name: value}` | `{entity}` |
 | `world.despawn_entity` | `entity` | `null` |
 | `world.reparent_entities` | `entities: [entity]`, `parent?` | `null`. Without `parent` the entities are detached |
+| `world.clone_entity` | `entity`, `subtree?`, `parent?` | `{entity, copies: [{from, to}], skipped: [..]}` |
 | `world.resolve_path` | `path` | `{entity}`. `path` is a string or a list of names; `-32010` when nothing is there |
 | `world.entity_path` | `entity` | The names from the root down, as a list, or `null` when the entity or an ancestor has no name |
 | `world.list_resources` | none | Every registered resource name, present or not |
@@ -176,6 +186,17 @@ Notes by method:
   the whole value. The path must already exist.
 - **`world.despawn_entity`** takes the children too when the hierarchy is on.
 - **`world.reparent_entities`** checks all entities and the parent before moving any.
+- **`world.clone_entity`** copies through the registry (`docs/mid-ecs-reflect.md`, "Entity
+  remapping and cloning"): every registered component, with the entity handles inside the copy
+  pointed at the copies, `ChildOf` and `Children` rebuilt. `entity` and `parent` are numbers or
+  paths; `subtree` and `parent` may be `null` for not given. `entity` in the result is the copy of
+  the entity asked for, `copies` is every `from` and `to` in the order copied (just the one pair
+  unless `subtree`), and `skipped` is what was left out, each with the `entity` it concerns, a
+  `kind` (`unregistered` with a `count`, `not_in_destination` with a `component`, which one world
+  cannot produce, or `failed` with a `component`) and a `message`. A dead `entity` or `parent` is
+  `-32001` and a world with no registry `-32007`; nothing changes then. A handle that points at an
+  entity outside the copied set is kept (the copy stays in the same world). A copy of a named
+  entity has the same name.
 - **`world.resolve_path` and `world.entity_path`.** `resolve_path` follows `docs/mid-name.md`:
   roots first, lowest index among equal names, then children in order, first match, no
   backtracking. `entity_path` of an entity that is not alive is `-32001`. With twin names the path
@@ -344,7 +365,10 @@ apply, and maps the reflection errors to protocol errors.
 - **`ErrorKind::Unsupported` is `REFUSED`, not `BAD_VALUE`:** it marks a type that cannot be built
   from any value (`Children`).
 
-**Tests:** `tests/components.rs`, `tests/resources.rs`.
+- **`clone_error` maps `CloneError`:** `NoRegistry` to `NO_REGISTRY`, a dead source or parent to
+  `ENTITY_NOT_ALIVE`.
+
+**Tests:** `tests/components.rs`, `tests/resources.rs`, `tests/clone.rs`.
 
 ### `methods/`
 
@@ -365,7 +389,7 @@ an entry.
   `limit` and the values of the returned rows only. `with_path` is added to the finished rows.
 
 **Tests:** `tests/components.rs`, `tests/names.rs`, `tests/resources.rs`, `tests/watching.rs`,
-`tests/serving.rs`.
+`tests/serving.rs`, `tests/clone.rs`.
 
 ### `watch.rs`
 
@@ -463,7 +487,11 @@ registration that refuses, an unregistered type, two resources, `mid_name::Name`
 spawns a named entity under a parent). `names.rs` covers paths as entity parameters in every method,
 `world.resolve_path`, `world.entity_path`, `Name` as a component over the wire, the `name` filter
 (including a seeded test that compares it with the plain query filtered and paged by hand) and
-`with_path`.
+`with_path`. `clone.rs` covers `world.clone_entity`: the copy and the result's shape, the default,
+`subtree` and the order of the pairs, a parent given as a number or a path (the copy last under
+it), a clone inside its own tree, a link inside and outside the set, components that are not
+registered or that refuse a write (reported, the rest copied), `null` for `subtree` and `parent`,
+and every refusal leaving the world as it was.
 
 ## Known limits
 
@@ -568,6 +596,30 @@ Sandbox, Linux x86_64, rustc 1.97.0. No CI run yet.
   callgrind. The protocol was not benchmarked.
 - **Clippy** reports nothing in `mid-remote`, with and without `app`. `rustfmt` is clean.
 - **Not verified:** `wasm32` and i686, macOS, Windows, Android. The two workflows were not run.
+
+### Entity cloning, 2026-12-08
+
+Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
+
+| | before | after |
+|---|---|---|
+| `mid-remote` lib tests, no features | 108 | 121 |
+| `mid-remote` lib tests, `--features app` | 117 | 130 |
+| `tests/clone.rs` (part of the above) | | 13 |
+
+- **Mutation testing.** 13 hand-made mutants of `world.clone_entity` and `clone_error`: `subtree`
+  on by default, the parent dropped (in the options and in reading the parameter), each skipped
+  `kind` swapped, the `count` and `component` fields and the `message` removed or blanked, `from`
+  and `to` swapped, `copies` emptied, the copy replaced by the dead handle, and each of the two
+  error mappings changed. 12 were caught. One survives and is not reachable: a `not_in_destination`
+  skip can only arise when copying between two worlds with different registries, which the
+  method, working on one world, cannot do.
+- **Random requests.** A temporary test, not committed, sent 36,000 random `world.clone_entity`
+  requests to 3,000 random worlds. 16,685 were accepted (6,614 with `subtree`, 4,602 with a
+  parent) and 19,315 refused. A model checked every outcome; see `docs/mid-ecs-reflect.md`,
+  "Entity remapping and cloning, 2026-12-08". Nothing found in the method.
+- **Clippy** reports nothing in `mid-remote`; `rustfmt` is clean on the new test file.
+- **Not verified:** `wasm32` and i686, macOS, Windows, Android; no workflow was run.
 
 ## CI and Workflows
 

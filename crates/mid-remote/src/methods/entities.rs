@@ -2,8 +2,9 @@
 // NOTICE: Full documentation, design decisions, and fix history for this file
 // live in docs/mid-remote.md, section "methods/"
 // ============================================================================
-//! Whole entities: spawn, despawn and reparent.
+//! Whole entities: spawn, despawn, reparent and clone.
 
+use mid_ecs::{CloneOptions, CloneReport, Entity, SkipReason};
 use mid_reflect::Value;
 
 use crate::bridge;
@@ -28,6 +29,12 @@ pub(super) const METHODS: &[Method] = &[
         summary: "Gives entities a parent, or detaches them when there is none.",
         params: &[required("entities"), optional("parent")],
         run: reparent,
+    },
+    Method {
+        name: "world.clone_entity",
+        summary: "Copies an entity, and with `subtree` everything below it, pointing handles between the copies at the copies.",
+        params: &[required("entity"), optional("subtree"), optional("parent")],
+        run: clone_entity,
     },
 ];
 
@@ -82,4 +89,59 @@ fn reparent(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcErro
         }
     }
     Ok(Value::Null)
+}
+
+fn clone_entity(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
+    let source = params.entity(context.world, "entity")?;
+    let subtree = params.bool_or("subtree", false)?;
+    let parent = match params.optional("parent") {
+        Some(_) => Some(params.entity(context.world, "parent")?),
+        None => None,
+    };
+    let options = CloneOptions { subtree, parent };
+    let report = context
+        .world
+        .clone_entity(source, &options)
+        .map_err(bridge::clone_error)?;
+    Ok(clone_report(source, &report))
+}
+
+/// `entity` is the copy of the entity asked for, `copies` is every `from` and
+/// `to` in the order they were copied, and `skipped` is what was left out.
+fn clone_report(source: Entity, report: &CloneReport) -> Value {
+    let copy = report.copy_of(source).unwrap_or_else(Entity::dead);
+    let copies = report.map.iter().map(|(from, to)| {
+        Value::map([
+            ("from", Value::from_u64(from.as_ffi())),
+            ("to", Value::from_u64(to.as_ffi())),
+        ])
+    });
+    let skipped = report.skipped.iter().map(|s| {
+        let mut entries = vec![
+            ("entity", Value::from_u64(s.source.as_ffi())),
+            (
+                "kind",
+                Value::from(match s.reason {
+                    SkipReason::Unregistered { .. } => "unregistered",
+                    SkipReason::NotInDestination { .. } => "not_in_destination",
+                    SkipReason::Failed { .. } => "failed",
+                }),
+            ),
+        ];
+        match &s.reason {
+            SkipReason::Unregistered { count } => {
+                entries.push(("count", Value::from_u64(*count as u64)));
+            }
+            SkipReason::NotInDestination { component } | SkipReason::Failed { component, .. } => {
+                entries.push(("component", Value::from(component.as_str())));
+            }
+        }
+        entries.push(("message", Value::from(s.reason.to_string())));
+        Value::map(entries)
+    });
+    Value::map([
+        ("entity", Value::from_u64(copy.as_ffi())),
+        ("copies", Value::List(copies.collect())),
+        ("skipped", Value::List(skipped.collect())),
+    ])
 }

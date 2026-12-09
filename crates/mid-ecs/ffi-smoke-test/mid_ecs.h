@@ -390,6 +390,49 @@ int32_t mid_ecs_world_static_component_name(const MidEcsWorld *world, uint32_t c
 // world is never changed.
 int32_t mid_ecs_world_query_json(const MidEcsWorld *world, const char *spec, char *out_buf, size_t out_buf_capacity, char *err_buf, size_t err_buf_capacity);
 
+// --- Copying entities (a build with the `reflect` feature) ---
+//
+// Copies entities through the world's type registry (installed from Rust):
+// every registered component, with the entity handles in them pointed at the
+// copies where they pointed at the originals. A component that is not
+// registered is left out and counted. ChildOf/Children are not copied as
+// components: the hierarchy between the copied entities is rebuilt in the
+// originals' child order. A handle to an entity that was not copied is kept
+// when the copy is in the same world, and becomes a handle that is not alive
+// when it goes to another world. By default one entity is copied, with no
+// children and no parent. See docs/mid-ecs-reflect.md, "Entity remapping and
+// cloning".
+
+// flags: also copy everything below each source entity.
+#define MID_ECS_CLONE_SUBTREE 1u
+
+// Copies `source` inside `world`. `flags` is 0 or MID_ECS_CLONE_SUBTREE (any
+// other bit is MID_ECS_INVALID_ARGUMENT). `parent` is the entity the copy
+// becomes the last child of, or 0 for none. On success *out_copy (optional) is
+// the copy of `source`, *out_skipped (optional) is how many parts were left
+// out, and err_buf (optional, always NUL-terminated, cut to fit) says which:
+// empty when nothing was. On any other status err_buf holds a message for a
+// person. Do not parse the text; the status is the contract.
+//
+// Returns MID_ECS_OK; MID_ECS_NULL_POINTER (NULL world);
+// MID_ECS_INVALID_ARGUMENT (unknown flag bits); MID_ECS_NOT_ALIVE (source or
+// parent); MID_ECS_NOT_FOUND (no registry in the world). Nothing changes on an
+// error.
+int32_t mid_ecs_world_clone_entity(MidEcsWorld *world, uint64_t source, uint32_t flags, uint64_t parent, uint64_t *out_copy, uint32_t *out_skipped, char *err_buf, size_t err_buf_capacity);
+
+// Copies `count` entities of `src` into `dst`, two different worlds, each
+// through its own registry. A component is matched by its registered name, so
+// dst's registry decides what a copy can hold. `parent` is an entity of dst.
+// out_copies (optional) is an array of `count` entities: element i is the copy
+// of sources[i]. `src` is not changed. Flags and reports are as above.
+//
+// Returns MID_ECS_OK; MID_ECS_NULL_POINTER (dst, src, or sources with count >
+// 0); MID_ECS_INVALID_ARGUMENT (unknown flag bits, or dst == src: use
+// mid_ecs_world_clone_entity); MID_ECS_NOT_ALIVE (a source in src, or parent
+// in dst); MID_ECS_NOT_FOUND (either world has no registry). Nothing changes
+// on an error.
+int32_t mid_ecs_world_copy_entities(MidEcsWorld *dst, const MidEcsWorld *src, const uint64_t *sources, size_t count, uint32_t flags, uint64_t parent, uint64_t *out_copies, uint32_t *out_skipped, char *err_buf, size_t err_buf_capacity);
+
 // --- Resources ---
 //
 // A resource is at most one value of a Rust type, owned by the world and
@@ -867,6 +910,15 @@ MidEcsWorld *mid_ecs_test_write_fixture_world_new(void);
 // Health 10}, e2 {Static 200, Health 20}, e3 {Static 300}, e4 {Health 40},
 // e5 {}. Never returns NULL.
 MidEcsWorld *mid_ecs_test_reflect_fixture_world_new(void);
+
+// NOT a real part of the public API (and only in a `reflect` build). A world
+// for exercising mid_ecs_world_clone_entity and mid_ecs_world_copy_entities: a
+// registry holding "FfiHealthStatic" (`{"hp": <uint32>}`) and "FfiLink" (an
+// entity handle, as a number), both in the Archetype Core, and three entities:
+// a {Static 1, Link to b}, b {Static 2, and one component that is not
+// registered}, c {}. Find them by what they hold (mid_ecs_world_query_json), not
+// by the order a listing returns them in. Never returns NULL.
+MidEcsWorld *mid_ecs_test_clone_fixture_world_new(void);
 
 #ifdef __cplusplus
 }

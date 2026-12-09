@@ -1703,6 +1703,137 @@ int main(void) {
         mid_ecs_world_free(bare);
         mid_ecs_world_free(qw);
     }
+
+    // --- Copying entities (a build with the `reflect` feature) ---
+    {
+        char out[2048];
+        char err[256];
+        char needle[96];
+        MidEcsWorld *cw = mid_ecs_test_clone_fixture_world_new();
+
+        // Find a, b and c by what they hold: a has the link, to b.
+        int32_t n = mid_ecs_world_query_json(cw, "{\"with\":[\"FfiLink\"],\"select\":[\"FfiLink\"]}", out, sizeof out, NULL, 0);
+        CHECK(n > 0, "clone fixture: the link holder is found");
+        uint64_t a = nth_entity(out, 0);
+        const char *link = strstr(out, "\"FfiLink\":");
+        uint64_t b = link != NULL ? strtoull(link + strlen("\"FfiLink\":"), NULL, 10) : 0;
+        n = mid_ecs_world_query_json(cw, "{\"without\":[\"FfiHealthStatic\"]}", out, sizeof out, NULL, 0);
+        uint64_t c = nth_entity(out, 0);
+        CHECK(mid_ecs_world_is_alive(cw, a) && mid_ecs_world_is_alive(cw, b) && mid_ecs_world_is_alive(cw, c)
+                  && a != b && b != c && a != c,
+              "clone fixture: a, b and c are three live entities");
+
+        // One entity, defaults: no parent, no children, a different entity.
+        uint64_t copy = 0;
+        uint32_t skipped = 99;
+        size_t before = mid_ecs_world_entity_count(cw);
+        CHECK(mid_ecs_world_clone_entity(cw, a, 0, 0, &copy, &skipped, err, sizeof err) == MID_ECS_OK
+                  && copy != 0 && copy != a && mid_ecs_world_is_alive(cw, copy)
+                  && mid_ecs_world_entity_count(cw) == before + 1,
+              "clone_entity: copies one live entity into the same world");
+        CHECK(skipped == 0 && err[0] == '\0', "clone_entity: nothing was left out, so the count is 0 and the message empty");
+        uint64_t parent_of_copy = 0;
+        CHECK(mid_ecs_world_parent(cw, copy, &parent_of_copy) == MID_ECS_NOT_FOUND,
+              "clone_entity: the copy has no parent by default");
+        n = mid_ecs_world_query_json(cw, "{\"with\":[\"FfiHealthStatic\"],\"select\":[\"FfiHealthStatic\"]}", out, sizeof out, NULL, 0);
+        CHECK(strstr(out, "\"total\":3") != NULL, "clone_entity: the copy has the registered component too");
+        snprintf(needle, sizeof needle, "\"FfiLink\":%llu", (unsigned long long)b);
+        n = mid_ecs_world_query_json(cw, "{\"with\":[\"FfiLink\"],\"select\":[\"FfiLink\"]}", out, sizeof out, NULL, 0);
+        const char *first_hit = strstr(out, needle);
+        CHECK(strstr(out, "\"total\":2") != NULL && first_hit != NULL && strstr(first_hit + 1, needle) != NULL,
+              "clone_entity: a handle to an entity that was not copied is kept in the same world");
+
+        // A component nobody registered is left out and counted.
+        CHECK(mid_ecs_world_clone_entity(cw, b, 0, 0, &copy, &skipped, err, sizeof err) == MID_ECS_OK
+                  && skipped == 1 && strstr(err, "not registered") != NULL,
+              "clone_entity: an unregistered component is left out, counted, and said so");
+
+        // A parent, and the subtree.
+        CHECK(mid_ecs_world_set_parent(cw, c, a) == MID_ECS_OK, "clone fixture: c goes under a");
+        uint64_t kids[4];
+        CHECK(mid_ecs_world_clone_entity(cw, a, 0, 0, &copy, NULL, NULL, 0) == MID_ECS_OK
+                  && mid_ecs_world_children(cw, copy, kids, 4) == 0,
+              "clone_entity: children are not copied by default");
+        CHECK(mid_ecs_world_clone_entity(cw, a, MID_ECS_CLONE_SUBTREE, 0, &copy, NULL, NULL, 0) == MID_ECS_OK
+                  && mid_ecs_world_children(cw, copy, kids, 4) == 1 && kids[0] != c && mid_ecs_world_is_alive(cw, kids[0]),
+              "clone_entity: MID_ECS_CLONE_SUBTREE copies the children, as new entities");
+        uint64_t under = 0;
+        CHECK(mid_ecs_world_clone_entity(cw, b, 0, a, &under, NULL, NULL, 0) == MID_ECS_OK
+                  && mid_ecs_world_parent(cw, under, &parent_of_copy) == MID_ECS_OK && parent_of_copy == a
+                  && mid_ecs_world_children(cw, a, kids, 4) == 2 && kids[1] == under,
+              "clone_entity: a parent makes the copy its last child");
+
+        // Refusals change nothing.
+        before = mid_ecs_world_entity_count(cw);
+        CHECK(mid_ecs_world_clone_entity(NULL, a, 0, 0, NULL, NULL, NULL, 0) == MID_ECS_NULL_POINTER
+                  && mid_ecs_world_clone_entity(cw, a, 2u, 0, NULL, NULL, err, sizeof err) == MID_ECS_INVALID_ARGUMENT && err[0] != '\0'
+                  && mid_ecs_world_clone_entity(cw, 0, 0, 0, NULL, NULL, NULL, 0) == MID_ECS_NOT_ALIVE
+                  && mid_ecs_world_clone_entity(cw, a, 0, 0xdeadbeefULL, NULL, NULL, NULL, 0) == MID_ECS_NOT_ALIVE
+                  && mid_ecs_world_entity_count(cw) == before,
+              "clone_entity: NULL world, unknown flag bits, a dead source and a dead parent are refused, and nothing changed");
+        MidEcsWorld *bare = mid_ecs_world_new();
+        uint64_t bare_e = mid_ecs_world_spawn(bare);
+        CHECK(mid_ecs_world_clone_entity(bare, bare_e, 0, 0, NULL, NULL, err, sizeof err) == MID_ECS_NOT_FOUND && err[0] != '\0'
+                  && mid_ecs_world_entity_count(bare) == 1,
+              "clone_entity: a world with no type registry is NOT_FOUND");
+
+        // Between two worlds.
+        MidEcsWorld *dw = mid_ecs_test_clone_fixture_world_new();
+        uint64_t pair[2] = {a, b};
+        uint64_t copies[2] = {0, 0};
+        size_t dbefore = mid_ecs_world_entity_count(dw);
+        size_t sbefore = mid_ecs_world_entity_count(cw);
+        CHECK(mid_ecs_world_copy_entities(dw, cw, pair, 2, 0, 0, copies, &skipped, err, sizeof err) == MID_ECS_OK
+                  && copies[0] != 0 && copies[1] != 0 && copies[0] != copies[1]
+                  && mid_ecs_world_is_alive(dw, copies[0]) && mid_ecs_world_is_alive(dw, copies[1])
+                  && mid_ecs_world_entity_count(dw) == dbefore + 2 && mid_ecs_world_entity_count(cw) == sbefore,
+              "copy_entities: two entities go into the other world and the source world is untouched");
+        CHECK(skipped == 1 && strstr(err, "not registered") != NULL,
+              "copy_entities: the unregistered component is counted here too");
+        snprintf(needle, sizeof needle, "\"FfiLink\":%llu", (unsigned long long)copies[1]);
+        n = mid_ecs_world_query_json(dw, "{\"with\":[\"FfiLink\"],\"select\":[\"FfiLink\"]}", out, sizeof out, NULL, 0);
+        first_hit = strstr(out, needle);
+        CHECK(first_hit != NULL && strstr(first_hit + 1, needle) == NULL,
+              "copy_entities: the copy of a links to the copy of b, and nothing else does");
+
+        // A link to something that was not copied is dead, not aimed at whatever sits at that handle here.
+        MidEcsWorld *dw2 = mid_ecs_test_clone_fixture_world_new();
+        CHECK(mid_ecs_world_copy_entities(dw2, cw, &a, 1, 0, 0, copies, NULL, NULL, 0) == MID_ECS_OK,
+              "copy_entities: one entity goes alone");
+        snprintf(needle, sizeof needle, "\"entity\":%llu,\"components\":{\"FfiLink\":0}", (unsigned long long)copies[0]);
+        n = mid_ecs_world_query_json(dw2, "{\"with\":[\"FfiLink\"],\"select\":[\"FfiLink\"]}", out, sizeof out, NULL, 0);
+        CHECK(strstr(out, needle) != NULL && !mid_ecs_world_is_alive(dw2, 0),
+              "copy_entities: a handle to an entity that was not copied becomes a handle that is not alive");
+
+        // Subtree and parent between worlds.
+        uint64_t home = mid_ecs_world_spawn(dw2);
+        CHECK(mid_ecs_world_copy_entities(dw2, cw, &a, 1, MID_ECS_CLONE_SUBTREE, home, copies, NULL, NULL, 0) == MID_ECS_OK
+                  && mid_ecs_world_children(dw2, home, kids, 4) == 1 && kids[0] == copies[0]
+                  && mid_ecs_world_children(dw2, copies[0], kids, 4) == 2,
+              "copy_entities: the subtree (a's two children by now) goes under a parent of the destination");
+
+        // Refusals.
+        size_t dw_before = mid_ecs_world_entity_count(dw);
+        CHECK(mid_ecs_world_copy_entities(cw, cw, pair, 2, 0, 0, NULL, NULL, err, sizeof err) == MID_ECS_INVALID_ARGUMENT && err[0] != '\0'
+                  && mid_ecs_world_copy_entities(NULL, cw, pair, 2, 0, 0, NULL, NULL, NULL, 0) == MID_ECS_NULL_POINTER
+                  && mid_ecs_world_copy_entities(dw, NULL, pair, 2, 0, 0, NULL, NULL, NULL, 0) == MID_ECS_NULL_POINTER
+                  && mid_ecs_world_copy_entities(dw, cw, NULL, 2, 0, 0, NULL, NULL, NULL, 0) == MID_ECS_NULL_POINTER
+                  && mid_ecs_world_copy_entities(dw, cw, NULL, 0, 0, 0, NULL, NULL, NULL, 0) == MID_ECS_OK
+                  && mid_ecs_world_copy_entities(dw, cw, pair, 2, 4u, 0, NULL, NULL, NULL, 0) == MID_ECS_INVALID_ARGUMENT,
+              "copy_entities: the same world twice, NULLs and unknown flag bits are refused; no list needs no pointer");
+        uint64_t dead_one = 0;
+        CHECK(mid_ecs_world_copy_entities(dw, cw, &dead_one, 1, 0, 0, NULL, NULL, NULL, 0) == MID_ECS_NOT_ALIVE
+                  && mid_ecs_world_copy_entities(dw, cw, pair, 2, 0, 0xdeadbeefULL, NULL, NULL, NULL, 0) == MID_ECS_NOT_ALIVE
+                  && mid_ecs_world_copy_entities(bare, cw, pair, 2, 0, 0, NULL, NULL, NULL, 0) == MID_ECS_NOT_FOUND
+                  && mid_ecs_world_copy_entities(dw, bare, &bare_e, 1, 0, 0, NULL, NULL, NULL, 0) == MID_ECS_NOT_FOUND
+                  && mid_ecs_world_entity_count(dw) == dw_before,
+              "copy_entities: a dead source or parent and a world with no registry are refused, and nothing changed");
+
+        mid_ecs_world_free(dw2);
+        mid_ecs_world_free(dw);
+        mid_ecs_world_free(bare);
+        mid_ecs_world_free(cw);
+    }
 #endif
 
     printf("\n=== %d check(s) failed ===\n", failures);

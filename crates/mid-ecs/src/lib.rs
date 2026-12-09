@@ -19,6 +19,7 @@ pub mod component;
 pub mod data_filter;
 pub mod dyn_query;
 mod entity_alloc;
+pub mod entity_map;
 pub mod ffi;
 pub mod filter;
 mod hash;
@@ -31,6 +32,8 @@ pub mod query;
 pub mod query_data;
 #[cfg(feature = "reflect")]
 pub mod reflect;
+#[cfg(feature = "reflect")]
+pub mod reflect_clone;
 #[cfg(feature = "reflect")]
 pub mod reflect_query;
 #[cfg(feature = "reflect")]
@@ -66,6 +69,7 @@ pub use component::{ComponentId, SparseShell};
 pub use data_filter::DataFilter;
 pub use dyn_query::{DynQuery, DynQueryError, DynResult, DynRow, DynTerm, Storage};
 pub use entity_alloc::{RemoteAllocator, ReservedEntity};
+pub use entity_map::{EntityMap, EntityMapper, MapEntities, Outside};
 pub use filter::{Or, QueryFilter, With, Without};
 pub use hierarchy::{Ancestors, ChildOf, Children, Descendants, HierarchyError};
 pub use hooks::{ComponentHook, ComponentHooks, DeferredWorld, HookContext};
@@ -76,6 +80,11 @@ pub use query_data::{
 };
 #[cfg(feature = "reflect")]
 pub use reflect::{ComponentReflectError, EntityReflection, ReflectComponent};
+#[cfg(feature = "reflect")]
+pub use reflect_clone::{
+    register_map_entities, CloneError, CloneOptions, ClonePlan, CloneReport, EntitySchema,
+    ReflectMapEntities, SkipReason, Skipped,
+};
 #[cfg(feature = "reflect")]
 pub use reflect_query::{QueryError, QueryResponse, QueryRow, ReflectQuery};
 #[cfg(feature = "reflect")]

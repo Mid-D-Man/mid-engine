@@ -225,7 +225,7 @@ fn error_messages_name_what_was_wrong() {
     assert!(missing.data.is_none());
 }
 
-const BASE_METHODS: [&str; 22] = [
+const BASE_METHODS: [&str; 23] = [
     "rpc.discover",
     "registry.schema",
     "world.stats",
@@ -238,6 +238,7 @@ const BASE_METHODS: [&str; 22] = [
     "world.spawn_entity",
     "world.despawn_entity",
     "world.reparent_entities",
+    "world.clone_entity",
     "world.resolve_path",
     "world.entity_path",
     "world.list_resources",

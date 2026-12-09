@@ -78,6 +78,16 @@ impl Entity {
 }
 
 impl Entity {
+    /// A handle that is not alive in any world, and never will be. Generation
+    /// 0 is never issued: a slot's generation starts at 1 and only grows by
+    /// 2 (see `mid_collections::GenerationalIndex`). What a reference
+    /// becomes when it points at an entity that was not copied to another
+    /// world, and a value to put in a field that points at nothing.
+    #[inline]
+    pub fn dead() -> Self {
+        Self::from_ffi(0)
+    }
+
     /// The raw slot index. Not meaningful alone — two different
     /// generations of the same slot share this value; use
     /// `World::is_alive` to check validity, not this in isolation.
@@ -891,7 +901,7 @@ impl World {
     }
 
     /// Every component type `entity` has, in either storage.
-    fn entity_type_ids(&self, entity: Entity) -> Vec<TypeId> {
+    pub(crate) fn entity_type_ids(&self, entity: Entity) -> Vec<TypeId> {
         let mut types = self.types_of_ids(self.archetypes.components_of(entity));
         self.components.type_ids_of(entity, &mut types);
         types

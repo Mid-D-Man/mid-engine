@@ -334,7 +334,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 | 4 | Names and paths (**built 2026-12-07**) | Flecs; Bevy has `Name` only | Addressing in the protocol, the inspector title, scenes (also `mid-nodes` N3) | M |
 | 5 | Reserved entity ids in `Commands` (**built 2026-11-30**) | Bevy; flecs | Handing a new id on within one system, spawning from other threads | M |
 | 6 | Disabling an entity | Bevy; flecs | The explorer's Disable button, Unity-style active toggles | S to M |
-| 7 | Entity remapping and cloning | Bevy `map_entities`, `clone_entities` | Scene files, restoring a despawned entity after play, undo | M |
+| 7 | Entity remapping and cloning (**built 2026-12-08**) | Bevy `map_entities`, `clone_entities` | Scene files, restoring a despawned entity after play, undo | M |
 | 8 | A `Relationship` trait over the hooks (**built 2026-12-01**) | Bevy | Custom relations next to `ChildOf`, `linked_spawn` cleanup | M |
 | 9 | Required components or templates | Bevy `#[require]`; flecs prefabs | Add Component, spawning a configured object, a scene format | M to L |
 | 10 | Queries across both storages (**typed `With`/`Without` built 2026-12-01**) | Bevy and flecs | "Every entity with X" regardless of storage | L |
@@ -425,6 +425,18 @@ that stood here before.
    a list in any `entity` parameter is a path; `world.resolve_path`, `world.entity_path`, `with_path`
    and a `name` term in `world.query` were added (`docs/mid-remote.md`). Five C functions. The editor's
    own `Name` is replaced by it. The order from here is 7, 6.
+   Gap 7 (built 2026-12-08): `EntityMapper` and `MapEntities` with `EntityMap` and an `Outside` rule
+   (`entity_map.rs`), and, behind `reflect`, `EntitySchema`, which finds entity handles from the
+   reflected type of each component, with `register_map_entities` as an explicit override
+   (`reflect_clone.rs`). `World::clone_entity`, `clone_entities` and `copy_entities_from` copy through
+   the registry. The default is one entity, no children, no parent; `with_subtree` and `under(parent)`
+   change that. A handle outside the copied set is kept inside one world and becomes a dead handle
+   in another. A component with no registration is left out and reported in a `CloneReport`. Entry
+   points: the Rust API, two C functions (`mid_ecs_world_clone_entity`,
+   `mid_ecs_world_copy_entities`) and the JSON-RPC method `world.clone_entity`. The editor now brings
+   back entities that play despawned, under new handles, with links, the hierarchy and the selection
+   following (`docs/mid-ecs-reflect.md`, "Entity remapping and cloning"; `docs/mid-editor.md`;
+   `docs/mid-remote.md`). The order from here is 6.
 
 
 ## Addendum: blaze-ecs (2026-11-25)

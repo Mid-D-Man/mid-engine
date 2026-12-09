@@ -9,8 +9,8 @@
 use std::any::TypeId;
 
 use mid_ecs::{
-    ChildOf, ComponentReflectError, DynTerm, Entity, HierarchyError, QueryError, ReflectComponent,
-    ReflectResource, ResourceReflectError, Storage, World,
+    ChildOf, CloneError, ComponentReflectError, DynTerm, Entity, HierarchyError, QueryError,
+    ReflectComponent, ReflectResource, ResourceReflectError, Storage, World,
 };
 use mid_name::EntityPath;
 use mid_reflect::{ErrorKind, ReflectError, Registration, TypeRegistry, Value};
@@ -171,6 +171,15 @@ pub(crate) fn component_error(error: ComponentReflectError) -> RpcError {
         ComponentReflectError::Refused { .. } => RpcError::new(code::REFUSED, message),
         ComponentReflectError::Value(e) => value_error(e),
         ComponentReflectError::Hierarchy(e) => hierarchy_error(e),
+    }
+}
+
+pub(crate) fn clone_error(error: CloneError) -> RpcError {
+    match error {
+        CloneError::NoRegistry => RpcError::new(code::NO_REGISTRY, error.to_string()),
+        CloneError::SourceNotAlive(entity) | CloneError::ParentNotAlive(entity) => {
+            not_alive(entity)
+        }
     }
 }
 

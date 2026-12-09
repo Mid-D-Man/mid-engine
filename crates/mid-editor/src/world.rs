@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use mid_app::mid_time::Clock;
 use mid_app::{App, TransformPlugin, Update};
-use mid_ecs::{Entity, GlobalTransform, LocalTransform, Mut, ReflectComponent, World};
+use mid_ecs::{
+    Entity, EntityMap, EntitySchema, GlobalTransform, GlobalTransformLWC, LocalTransform, Mut,
+    Outside, ReflectComponent, World,
+};
 use mid_math::{Affine3, Quat, Vec3};
 use mid_name::{Name, WorldNames};
 use mid_reflect::{TypeRegistry, Value};
@@ -117,21 +120,53 @@ pub struct HierarchyRow {
 }
 
 /// What putting the world back after play changed.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RestoreReport {
-    /// Entities that were in the snapshot and still alive, now restored.
+    /// Entities that were in the snapshot, now alive and as they were. This
+    /// includes the entities in `revived`.
     pub restored: usize,
     /// Entities spawned during play, now despawned.
     pub removed: usize,
-    /// Entities that were in the snapshot but were despawned during play.
-    /// They are not brought back.
-    pub lost: usize,
+    /// Entities that play despawned and the restore spawned again, as
+    /// `(handle in the snapshot, handle now)`. The old handle is dead for good
+    /// (a handle names one entity only), so every reference to the entity,
+    /// inside the world and outside it, has to follow to the new one: the
+    /// restore does that for the components it puts back, and
+    /// [`Self::new_id_of`] is for what it cannot reach, such as a selection.
+    pub revived: Vec<(Entity, Entity)>,
     /// Components that could not be put back.
     pub failed: usize,
 }
 
+impl RestoreReport {
+    /// The entity that stands in for `old` now: `Some` if `old` was despawned
+    /// during play and has been revived, `None` for any other handle.
+    pub fn new_id_of(&self, old: Entity) -> Option<Entity> {
+        self.revived
+            .iter()
+            .find(|(from, _)| *from == old)
+            .map(|(_, to)| *to)
+    }
+}
+
+/// One entity as the snapshot keeps it.
+struct Saved {
+    entity: Entity,
+    components: Vec<(String, Value)>,
+    /// Whether it had the derived transforms. Their values are recomputed
+    /// after a restore, so only the fact is kept, for an entity that has to
+    /// be spawned again.
+    had_global: bool,
+    had_global_lwc: bool,
+    /// Components whose handles could not be remapped. The restore leaves
+    /// them as they are now, instead of writing a value that still names
+    /// entities that no longer exist. (They stay in `components`, so they are
+    /// not taken off as if play had added them.)
+    left_alone: Vec<String>,
+}
+
 struct Snapshot {
-    entities: Vec<(Entity, Vec<(String, Value)>)>,
+    entities: Vec<Saved>,
 }
 
 /// The editor's world.
@@ -245,7 +280,10 @@ impl EditorWorld {
         self.roots.clear();
         self.roots
             .extend(world.entities().filter(|e| world.parent(*e).is_none()));
-        self.roots.sort_by_key(|e| e.as_ffi());
+        // By slot, as `propagate_transforms` and the name lookup order roots.
+        // The handle as a whole would put a revived entity after every older
+        // one, because its generation is higher.
+        self.roots.sort_by_key(|e| e.index());
         // Every entity is under some root, so the rows are the entities.
         self.rows = world.entity_count();
     }
@@ -266,7 +304,7 @@ impl EditorWorld {
     }
 
     /// The hierarchy rows from row `first` on, at most `count` of them, in
-    /// tree order: roots by age, each followed by its children in order.
+    /// tree order: roots by entity index, each followed by its children in order.
     pub fn hierarchy_rows(&self, first: usize, count: usize, out: &mut Vec<HierarchyRow>) {
         out.clear();
         if count == 0 {
@@ -382,7 +420,13 @@ impl EditorWorld {
                     components.push((name.to_string(), value));
                 }
             }
-            entities.push((entity, components));
+            entities.push(Saved {
+                entity,
+                components,
+                had_global: world.has_static::<GlobalTransform>(entity),
+                had_global_lwc: world.has_static::<GlobalTransformLWC>(entity),
+                left_alone: Vec::new(),
+            });
         }
         Snapshot { entities }
     }
@@ -394,70 +438,133 @@ impl EditorWorld {
             .map(|(n, d)| (n.to_string(), d.clone()))
             .collect();
         let find = |name: &str| capturable.iter().find(|(n, _)| n == name).map(|(_, d)| d);
+        let schema = EntitySchema::new(&self.registry);
         let world = &mut self.app.world;
         let mut report = RestoreReport::default();
+        let mut entities = snapshot.entities;
 
-        // Entities spawned during play go.
-        let kept: HashSet<Entity> = snapshot.entities.iter().map(|(e, _)| *e).collect();
+        // What play spawned is listed now and despawned after the revived
+        // entities exist, so that no handle below can be mistaken for one.
+        let kept: HashSet<Entity> = entities.iter().map(|s| s.entity).collect();
         let extras: Vec<Entity> = world.entities().filter(|e| !kept.contains(e)).collect();
+
+        // Entities play despawned come back, under new handles. Despawning
+        // takes the whole subtree, so a child can be among them without
+        // having been despawned itself. Nothing is put on them yet.
+        //
+        // The hierarchy lists roots by entity index, so the new handles are
+        // matched to the old ones in index order: a root that was first stays
+        // first among them. Slots are reused most recently freed first, so
+        // when play spawned nothing of its own the new handles take exactly
+        // the old slots and the whole order is as it was.
+        let lost: Vec<Entity> = entities
+            .iter()
+            .map(|s| s.entity)
+            .filter(|e| !world.is_alive(*e))
+            .collect();
+        let mut fresh: Vec<Entity> = lost.iter().map(|_| world.spawn()).collect();
+        fresh.sort_by_key(|e| e.index());
+        let mut old_in_order = lost;
+        old_in_order.sort_by_key(|e| e.index());
+        let mut moved = EntityMap::new(Outside::Keep);
+        for (old, new) in old_in_order.into_iter().zip(fresh) {
+            moved.insert(old, new);
+        }
+        report.revived = moved.iter().collect();
+
         for entity in extras {
             if world.despawn(entity) {
                 report.removed += 1;
             }
         }
 
+        // Every handle in the snapshot that names a revived entity is out of
+        // date, in the revived entities' own components and in the ones that
+        // are still alive (a link to the entity, the hierarchy's `ChildOf` and
+        // `Children`). A handle to any other entity is as it was.
+        if !moved.is_empty() {
+            for saved in &mut entities {
+                for (name, value) in &mut saved.components {
+                    if !schema.holds_entities(name) {
+                        continue;
+                    }
+                    // On an error the value may be half changed, so the
+                    // change is made on a copy.
+                    let mut mapped = value.clone();
+                    match schema.map_named(name, &mut mapped, &mut moved) {
+                        Ok(()) => *value = mapped,
+                        Err(_) => {
+                            report.failed += 1;
+                            saved.left_alone.push(name.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let now = |old: Entity| moved.get(old).unwrap_or(old);
+
         // Detach everything first: parents are put back one at a time below,
         // and a half-restored hierarchy could otherwise look like a cycle.
-        for (entity, _) in &snapshot.entities {
-            world.remove_parent(*entity);
+        for saved in &entities {
+            world.remove_parent(now(saved.entity));
         }
 
         // Everything else goes back to its value, and what play added goes.
-        for (entity, components) in &snapshot.entities {
-            if !world.is_alive(*entity) {
-                report.lost += 1;
-                continue;
-            }
+        for saved in &entities {
+            let entity = now(saved.entity);
             report.restored += 1;
+            if moved.contains(saved.entity) {
+                if saved.had_global {
+                    world.insert_static(entity, GlobalTransform::IDENTITY);
+                }
+                if saved.had_global_lwc {
+                    world.insert_static(entity, GlobalTransformLWC::IDENTITY);
+                }
+            }
             for (name, data) in &capturable {
                 if name == CHILD_OF || name == CHILDREN {
                     continue;
                 }
-                if !components.iter().any(|(n, _)| n == name) && data.contains(world, *entity) {
-                    match data.remove(world, *entity) {
+                if !saved.components.iter().any(|(n, _)| n == name) && data.contains(world, entity)
+                {
+                    match data.remove(world, entity) {
                         Ok(_) => {}
                         Err(_) => report.failed += 1,
                     }
                 }
             }
-            for (name, value) in components {
-                if name == CHILD_OF || name == CHILDREN {
+            for (name, value) in &saved.components {
+                if name == CHILD_OF || name == CHILDREN || saved.left_alone.contains(name) {
                     continue;
                 }
                 let Some(data) = find(name) else {
                     continue;
                 };
-                if data.insert(world, *entity, value).is_err() {
+                if data.insert(world, entity, value).is_err() {
                     report.failed += 1;
                 }
             }
         }
 
-        // Parents, child by child in each parent's own order.
+        // Parents, child by child in each parent's own order. The values are
+        // the remapped ones, so they name the entities as they are now.
         if let Some(child_of) = find(CHILD_OF) {
-            for (parent, components) in &snapshot.entities {
+            for saved in &entities {
                 let Some((_, Value::List(children))) =
-                    components.iter().find(|(n, _)| n == CHILDREN)
+                    saved.components.iter().find(|(n, _)| n == CHILDREN)
                 else {
                     continue;
                 };
+                // `saved.entity` is the old handle; the parent value is the
+                // handle it has now.
+                let parent = now(saved.entity);
                 let parent_value = Value::from_u64(parent.as_ffi());
                 for child in children {
                     let alive = child
                         .as_u64()
                         .map(Entity::from_ffi)
                         .is_some_and(|c| world.is_alive(c));
-                    if !alive || !world.is_alive(*parent) {
+                    if !alive || !world.is_alive(parent) {
                         report.failed += 1;
                         continue;
                     }
@@ -475,6 +582,39 @@ impl EditorWorld {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mid_ecs::reflect::register_component;
+    use mid_reflect::impl_reflect_newtype;
+
+    /// A component that holds an entity, to see what the restore does to a
+    /// reference to an entity that was despawned.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Link(Entity);
+    impl_reflect_newtype!("test::Link" => Link(Entity));
+
+    fn world_with_links(count: usize) -> EditorWorld {
+        let mut w = EditorWorld::demo(count);
+        register_component::<Link>(&mut w.registry).unwrap();
+        w
+    }
+
+    /// Every entity's name, composed position and parent's name, in name
+    /// order, so that two worlds compare equal when they hold the same scene
+    /// under different handles.
+    fn by_name(w: &EditorWorld) -> Vec<(String, Option<[f32; 3]>, Option<String>)> {
+        let mut all: Vec<_> = w
+            .world()
+            .entities()
+            .map(|e| {
+                (
+                    w.name_of(e),
+                    w.position_of(e),
+                    w.world().parent(e).map(|p| w.name_of(p)),
+                )
+            })
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
 
     fn names(w: &EditorWorld, first: usize, count: usize) -> Vec<(String, usize)> {
         let mut rows = Vec::new();
@@ -525,6 +665,23 @@ mod tests {
                 ("Cube.004".to_string(), 0),
                 ("Cube.005".to_string(), 0),
             ]
+        );
+    }
+
+    #[test]
+    fn roots_are_listed_by_slot_so_a_reused_slot_keeps_its_place() {
+        let mut w = EditorWorld::demo(6);
+        let four = w.find("Cube.004").unwrap();
+        w.world_mut().despawn(four);
+        let fresh = w.world_mut().spawn();
+        assert_eq!(fresh.index(), four.index(), "the freed slot is reused");
+        assert_ne!(fresh, four);
+        w.world_mut().set_name(fresh, "Fresh").unwrap();
+        w.refresh();
+        let rows: Vec<String> = names(&w, 0, 10).into_iter().map(|r| r.0).collect();
+        assert_eq!(
+            rows,
+            ["Cube", "Cube.001", "Cube.002", "Cube.003", "Fresh", "Cube.005"]
         );
     }
 
@@ -678,7 +835,10 @@ mod tests {
         }
         let report = w.exit_play().unwrap();
         assert_eq!(report.restored, 8);
-        assert_eq!((report.removed, report.lost, report.failed), (0, 0, 0));
+        assert_eq!(
+            (report.removed, report.revived.len(), report.failed),
+            (0, 0, 0)
+        );
         assert!(!w.is_playing());
         assert_eq!(w.play_time(), 0.0);
         let mut after = w.drawables().to_vec();
@@ -794,16 +954,325 @@ mod tests {
     }
 
     #[test]
-    fn a_child_despawned_during_play_is_counted_as_lost_not_resurrected() {
+    fn a_child_despawned_during_play_is_revived_under_a_new_handle() {
         let mut w = EditorWorld::demo(4);
+        let before = by_name(&w);
         let three = w.find("Cube.003").unwrap();
         w.enter_play();
         w.world_mut().despawn(three);
         let report = w.exit_play().unwrap();
-        assert_eq!(report.lost, 1);
-        assert_eq!(report.restored, 3);
-        assert_eq!(w.box_count(), 3);
-        assert_eq!(w.row_count(), 3);
+        assert_eq!(report.restored, 4);
+        assert_eq!((report.removed, report.failed), (0, 0));
+        assert_eq!(report.revived.len(), 1);
+        let (old, new) = report.revived[0];
+        assert_eq!(old, three);
+        assert_ne!(new, three, "a handle names one entity only");
+        assert!(!w.world().is_alive(three));
+        assert!(w.world().is_alive(new));
+        assert_eq!(report.new_id_of(three), Some(new));
+        assert_eq!(w.find("Cube.003"), Some(new));
+        assert_eq!(
+            by_name(&w),
+            before,
+            "name, place and parent are as they were"
+        );
+        assert_eq!(w.box_count(), 4);
+        assert_eq!(w.row_count(), 4);
+    }
+
+    #[test]
+    fn new_id_of_knows_only_the_revived() {
+        let mut w = EditorWorld::demo(4);
+        let three = w.find("Cube.003").unwrap();
+        let one = w.find("Cube.001").unwrap();
+        w.enter_play();
+        w.world_mut().despawn(three);
+        let report = w.exit_play().unwrap();
+        assert!(report.new_id_of(three).is_some());
+        assert_eq!(report.new_id_of(one), None, "alive all along");
+        assert_eq!(report.new_id_of(Entity::dead()), None);
+    }
+
+    #[test]
+    fn a_despawned_subtree_comes_back_whole_and_in_child_order() {
+        let mut w = EditorWorld::demo(6);
+        let before = by_name(&w);
+        let rows_before = names(&w, 0, 10);
+        let root = w.find("Cube").unwrap();
+        w.enter_play();
+        // Cube has Cube.001 and Cube.002, which has Cube.003: four entities.
+        w.world_mut().despawn(root);
+        assert_eq!(w.world().entity_count(), 2);
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.restored, 6);
+        assert_eq!(report.revived.len(), 4);
+        assert_eq!((report.removed, report.failed), (0, 0));
+        assert_eq!(by_name(&w), before);
+        assert_eq!(
+            names(&w, 0, 10),
+            rows_before,
+            "same rows, same depths, same order"
+        );
+    }
+
+    #[test]
+    fn the_children_of_a_revived_parent_are_under_the_new_handle() {
+        let mut w = EditorWorld::demo(4);
+        let root = w.find("Cube").unwrap();
+        w.enter_play();
+        w.world_mut().despawn(root);
+        let report = w.exit_play().unwrap();
+        let new_root = report.new_id_of(root).unwrap();
+        let kids: Vec<String> = w
+            .world()
+            .children(new_root)
+            .iter()
+            .map(|c| w.name_of(*c))
+            .collect();
+        assert_eq!(kids, ["Cube.001", "Cube.002"]);
+        for c in w.world().children(new_root) {
+            assert_eq!(w.world().parent(*c), Some(new_root));
+        }
+    }
+
+    #[test]
+    fn a_link_from_a_live_entity_to_a_revived_one_follows_it() {
+        let mut w = world_with_links(4);
+        let holder = w.find("Cube.001").unwrap();
+        let target = w.find("Cube.003").unwrap();
+        w.world_mut().insert_static(holder, Link(target));
+        w.enter_play();
+        w.world_mut().despawn(target);
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.failed, 0);
+        let new = report.new_id_of(target).unwrap();
+        assert_eq!(w.world().get_static::<Link>(holder), Some(&Link(new)));
+    }
+
+    #[test]
+    fn links_among_revived_entities_point_at_each_other() {
+        let mut w = world_with_links(4);
+        let two = w.find("Cube.002").unwrap();
+        let three = w.find("Cube.003").unwrap();
+        w.world_mut().insert_static(two, Link(three));
+        w.world_mut().insert_static(three, Link(two));
+        w.enter_play();
+        w.world_mut().despawn(two); // takes Cube.003 with it
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.failed, 0);
+        assert_eq!(report.revived.len(), 2);
+        let (new_two, new_three) = (
+            report.new_id_of(two).unwrap(),
+            report.new_id_of(three).unwrap(),
+        );
+        assert_eq!(
+            w.world().get_static::<Link>(new_two),
+            Some(&Link(new_three))
+        );
+        assert_eq!(
+            w.world().get_static::<Link>(new_three),
+            Some(&Link(new_two))
+        );
+    }
+
+    #[test]
+    fn a_link_from_a_revived_entity_to_one_that_never_died_is_unchanged() {
+        let mut w = world_with_links(4);
+        let one = w.find("Cube.001").unwrap();
+        let three = w.find("Cube.003").unwrap();
+        w.world_mut().insert_static(three, Link(one));
+        w.enter_play();
+        w.world_mut().despawn(three);
+        let report = w.exit_play().unwrap();
+        let new = report.new_id_of(three).unwrap();
+        assert_eq!(w.world().get_static::<Link>(new), Some(&Link(one)));
+    }
+
+    #[test]
+    fn a_snapshot_child_taken_down_with_a_spawned_parent_is_revived() {
+        let mut w = EditorWorld::demo(4);
+        let before = by_name(&w);
+        let two = w.find("Cube.002").unwrap();
+        w.enter_play();
+        {
+            // Play hangs Cube.002 (and so Cube.003) under a new entity and
+            // then despawns that entity: the despawn takes both with it.
+            let world = w.world_mut();
+            let extra = world.spawn();
+            world.set_parent(two, extra).unwrap();
+            world.despawn(extra);
+        }
+        assert_eq!(w.world().entity_count(), 2);
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.revived.len(), 2);
+        assert_eq!(report.restored, 4);
+        assert_eq!(report.failed, 0);
+        assert_eq!(
+            by_name(&w),
+            before,
+            "back under Cube, not under the spawned entity"
+        );
+    }
+
+    #[test]
+    fn spawned_entities_go_and_despawned_ones_return_in_the_same_restore() {
+        let mut w = EditorWorld::demo(3);
+        let victim = w.find("Cube.001").unwrap();
+        w.enter_play();
+        w.world_mut().despawn(victim);
+        // The next spawn is free to reuse the victim's slot.
+        let extra = w.world_mut().spawn();
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.removed, 1);
+        assert_eq!(report.revived.len(), 1);
+        assert!(!w.world().is_alive(extra));
+        let new = report.new_id_of(victim).unwrap();
+        assert!(
+            w.world().is_alive(new),
+            "the revived entity is not swept up as an extra"
+        );
+        assert_eq!(w.world().entity_count(), 3);
+    }
+
+    #[test]
+    fn a_revived_entity_has_the_derived_transforms_it_had_and_no_others() {
+        let mut w = EditorWorld::demo(4);
+        let plain = w.find("Cube.001").unwrap();
+        let wide = w.find("Cube.002").unwrap();
+        w.world_mut().remove_static::<GlobalTransform>(plain);
+        w.world_mut()
+            .insert_static(wide, GlobalTransformLWC::IDENTITY);
+        w.enter_play();
+        w.world_mut().despawn(plain);
+        w.world_mut().despawn(wide);
+        let report = w.exit_play().unwrap();
+        let plain = report.new_id_of(plain).unwrap();
+        let wide = report.new_id_of(wide).unwrap();
+        assert!(!w.world().has_static::<GlobalTransform>(plain));
+        assert!(!w.world().has_static::<GlobalTransformLWC>(plain));
+        assert!(w.world().has_static::<GlobalTransform>(wide));
+        assert!(w.world().has_static::<GlobalTransformLWC>(wide));
+    }
+
+    #[test]
+    fn a_component_whose_handles_cannot_be_remapped_is_left_as_play_left_it() {
+        let mut w = world_with_links(4);
+        let holder = w.find("Cube.001").unwrap();
+        let target = w.find("Cube.003").unwrap();
+        w.world_mut().insert_static(holder, Link(target));
+        w.enter_play();
+        // A value that is not an entity handle, as a damaged snapshot would
+        // hold.
+        let saved = w
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .entities
+            .iter_mut()
+            .find(|s| s.entity == holder)
+            .unwrap();
+        let link = saved
+            .components
+            .iter_mut()
+            .find(|(n, _)| n == "test::Link")
+            .unwrap();
+        link.1 = Value::Str("not a handle".to_string());
+        w.world_mut().despawn(target);
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.failed, 1);
+        assert_eq!(report.revived.len(), 1);
+        assert_eq!(
+            w.world().get_static::<Link>(holder),
+            Some(&Link(target)),
+            "still there, and not taken off as if play had added it"
+        );
+    }
+
+    #[test]
+    fn a_component_that_cannot_be_remapped_is_left_off_a_revived_entity() {
+        let mut w = world_with_links(4);
+        let target = w.find("Cube.003").unwrap();
+        w.world_mut().insert_static(target, Link(target));
+        w.enter_play();
+        let saved = w
+            .snapshot
+            .as_mut()
+            .unwrap()
+            .entities
+            .iter_mut()
+            .find(|s| s.entity == target)
+            .unwrap();
+        saved
+            .components
+            .iter_mut()
+            .find(|(n, _)| n == "test::Link")
+            .unwrap()
+            .1 = Value::Str("not a handle".to_string());
+        w.world_mut().despawn(target);
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.failed, 1);
+        let new = report.new_id_of(target).unwrap();
+        assert!(!w.world().has_static::<Link>(new));
+        assert!(
+            w.world().has_static::<BoxShape>(new),
+            "the rest of the entity is back"
+        );
+    }
+
+    #[test]
+    fn a_live_entity_without_derived_transforms_does_not_gain_them() {
+        let mut w = EditorWorld::demo(4);
+        let plain = w.find("Cube.001").unwrap();
+        let other = w.find("Cube.003").unwrap();
+        w.world_mut().remove_static::<GlobalTransform>(plain);
+        w.enter_play();
+        w.world_mut().despawn(other);
+        w.exit_play().unwrap();
+        assert!(!w.world().has_static::<GlobalTransform>(plain));
+    }
+
+    #[test]
+    fn roots_despawned_one_after_the_other_keep_their_order() {
+        let mut w = EditorWorld::demo(6);
+        let rows_before = names(&w, 0, 10);
+        let four = w.find("Cube.004").unwrap();
+        let five = w.find("Cube.005").unwrap();
+        w.enter_play();
+        // Freed in this order, the slots are handed out the other way round.
+        w.world_mut().despawn(four);
+        w.world_mut().despawn(five);
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.revived.len(), 2);
+        assert_eq!(names(&w, 0, 10), rows_before);
+    }
+
+    #[test]
+    fn the_order_does_not_depend_on_the_order_the_snapshot_was_taken_in() {
+        let mut w = EditorWorld::demo(6);
+        let rows_before = names(&w, 0, 10);
+        let four = w.find("Cube.004").unwrap();
+        let five = w.find("Cube.005").unwrap();
+        w.enter_play();
+        w.world_mut().despawn(four);
+        w.world_mut().despawn(five);
+        // `entities()` makes no promise about its order.
+        w.snapshot.as_mut().unwrap().entities.reverse();
+        w.exit_play().unwrap();
+        assert_eq!(names(&w, 0, 10), rows_before);
+    }
+
+    #[test]
+    fn revived_entities_are_drawn_where_they_were() {
+        let mut w = EditorWorld::demo(4);
+        let at = w.position_of(w.find("Cube.003").unwrap()).unwrap();
+        let three = w.find("Cube.003").unwrap();
+        w.enter_play();
+        w.world_mut().despawn(three);
+        let report = w.exit_play().unwrap();
+        let new = report.new_id_of(three).unwrap();
+        let drawn = w.drawables().iter().find(|d| d.entity == new).unwrap();
+        let t = drawn.xf.translation;
+        assert_eq!([t.x, t.y, t.z], at);
     }
 
     #[test]

@@ -104,8 +104,27 @@ All proposals, for the maintainer to confirm or change.
   of every entity except the two transform results (recomputed afterwards). Leaving play puts back
   each value, removes components play added, despawns entities play spawned, then re-attaches
   parents child by child in each parent's original order, after detaching every parent first so a
-  half-restored tree cannot look like a cycle. An entity despawned during play is counted as lost
-  and not brought back: that needs entity remapping (`docs/mid-ecs-reflect.md`, "Not built yet").
+  half-restored tree cannot look like a cycle.
+- **An entity that play despawned comes back under a new handle** (gap 7,
+  `docs/mid-ecs-reflect.md`, "Entity remapping and cloning"). Despawning takes the whole subtree,
+  so a snapshot entity can be lost without play having despawned it itself (play hung it under an
+  entity it then despawned); all of them come back. The restore spawns a replacement for each, with
+  the old handle mapped to the new in an `EntityMap` (`Outside::Keep`), then remaps every entity
+  handle in the snapshot's values (`EntitySchema` finds them: `ChildOf`, `Children`, a link from a
+  live entity to a revived one, a link between revived ones) before writing any value. An entity
+  that had the derived transforms gets them back (their values are recomputed by the next
+  refresh). The new handles are matched to the old in index order, so the hierarchy panel's root
+  order is kept whenever the freed slots are reused. `RestoreReport::revived` lists
+  `(old, new)` and `new_id_of(old)` reads it.
+- **A component whose handles cannot be remapped is left alone.** It keeps the value play left it
+  and is counted as failed; it is neither written from the snapshot nor taken off as if play had
+  added it.
+- **The selection follows.** While playing, a selection whose entity died is kept (Edit mode still
+  clears it at the next frame); leaving play moves it to the revived entity. A selection on
+  something play spawned has nothing to follow and is cleared by the next frame.
+- **Roots are listed by entity index,** not by the whole handle. The generation is in the high
+  bits, so an entity brought back after play would otherwise land after every older root. This is
+  also how `propagate_transforms` and the path lookup order roots.
 - **Design direction.** The maintainer sent a screenshot of the flecs explorer and asked for that
   combined with the Unity editor. What it shows, and where this editor stands:
 
@@ -213,16 +232,22 @@ boxes to draw, the hierarchy rows and the play-mode snapshot.
   of a 5000-entity scene is cheap to ask for.
 - `enter_play`, `step(dt)` and `exit_play` run play mode. `step` runs one `App` update, which moves
   every `Bob` entity and composes transforms. `exit_play` returns a `RestoreReport` (restored,
-  removed, lost, failed).
+  removed, revived as `(old, new)` pairs, failed).
 - `inspect(entity)` gives the inspector rows.
 
 **Decisions:** those under "Decisions" above. Also: a mismatch of handles is possible because every
 `World` allocates entity numbers from zero, so an `Entity` from one world can equal one in another;
 nothing here mixes worlds, and the viewport tests use handles with a number the demo does not use.
 
-**Tests:** 21 unit tests: rows, paging, tree order, drawables and their scale, play, restore in each
-of its cases (values, spawned entities, added and removed components, a reparented tree, a despawned
-child), the snapshot being taken once, and the inspector's rows.
+**Tests:** 37 unit tests: rows, paging, tree order, drawables and their scale, play, restore in each
+of its cases (values, spawned entities, added and removed components, a reparented tree), the
+snapshot being taken once, and the inspector's rows. For the revived entities (gap 7): a child, a
+whole subtree in child order, the children under the new parent handle, a link from a live entity,
+links among revived ones, a link to an entity that never died, a child taken down with a spawned
+parent, spawned entities going while despawned ones return, the derived transforms an entity had
+and no others, a revived entity drawn where it was, roots despawned one after the other and a
+snapshot taken in another order, roots listed by slot, `new_id_of`, and a component that cannot be
+remapped for a live and for a revived entity.
 
 ### `inspect.rs`
 
@@ -297,8 +322,11 @@ to Edit restores it and logs what was restored.
   scroll back at the top. A tap on a row after scrolling selects that row.
 - Changing the cube count while playing builds the new world already playing, so Edit still
   restores it.
+- A selection whose entity died is cleared at the next frame in Edit mode only. In Play it is kept,
+  so that leaving play can move it to the entity's replacement (`world.rs`). The log line after a
+  restore adds `(N revived, N removed, N failed)` only when one of them is not zero.
 
-**Tests:** `tests/editor.rs`, 33 tests through the public interface: the layouts, every tab,
+**Tests:** 8 unit tests (5 for the selection and the log line across a restore), and `tests/editor.rs`, 33 tests through the public interface: the layouts, every tab,
 selection from the hierarchy and from the viewport, orbit, pinch, 2D, play and edit, the cube-count
 chips, the statistics, text that must fit the screen at several sizes, indentation, scrolling to the
 end and back, selecting after a scroll, the inspector's components and scroll, play and restore with
@@ -458,6 +486,20 @@ Sandbox, rustc 1.97.1, x86_64.
 - `mid-editor`: 127 tests (94 unit, 33 integration), `mid-editor-ffi` 8 and `mid-ui` 62, all passing
   with the default and the scalar `mid-math` backend. `mid-ecs` passes 1,240 tests (1,276 with
   `reflect`, including the two new `World::entities` tests), `mid-app` 49.
+- **Entity restore, 2026-12-08 (gap 7).** `mid-editor` 148 tests (115 unit, 33 integration), all
+  passing; before, 94 unit. Mutation testing of the restore, the selection and the root order: 25
+  hand-made mutants (the two index sorts, the remap skipped or its result discarded, a failed remap
+  not counted or not left alone, the extras list inverted, the lost list inverted, the restored
+  count, the derived transforms put on every entity or on none, the parent and entity read through
+  the old handle, the selection not following, a dead selection cleared in Play, the log line, roots
+  sorted by the whole handle). 19 were caught by the first tests; two more (the two index sorts)
+  needed a test where slots are handed back in the other order and a snapshot taken in another
+  order; one (a check in the removal pass) was redundant and was removed. Three still survive and
+  are equivalent: `remove_parent` on a handle that is already dead, writing the identity
+  derived transform onto an entity that is refreshed straight after, and skipping the
+  "does this component hold handles" test (it only saves a copy). Clippy is clean for the crate.
+  Exit play was not timed again: the remap runs only when an entity was revived, but the snapshot
+  now also records two flags per entity.
 - Mutation checks over the new code: 20 hand-made mutants (restore skipping its detach pass, extras
   not despawned, added components kept, paging that never counts, children reversed, extents
   ignoring scale, corners ignoring the transform, play entered twice, the panel not scrolling, scroll
@@ -561,7 +603,6 @@ Sandbox, rustc 1.97.1, x86_64.
   bar's area is not drawn) and the navigation bar covering the bottom of the console (the host needs
   a bottom inset or immersive mode). Only the Console tab was seen on the phone; the others have not
   been. Portrait only, because raylib 6.0's Android backend ignores a configuration change.
-- Restoring an entity that play despawned (needs entity remapping in the ECS bridge).
 - Components for something other than cubes.
 - Scenes and project files; the project panel is a placeholder.
 - Rotation (a patch to raylib's Android backend, or a different native glue).

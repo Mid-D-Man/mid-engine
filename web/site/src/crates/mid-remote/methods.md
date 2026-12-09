@@ -13,6 +13,7 @@ The operations a client can ask for.
 | `world.get_components`, `world.list_components` | Read an entity |
 | `world.insert_components`, `world.remove_components`, `world.mutate_components` | Change an entity |
 | `world.spawn_entity`, `world.despawn_entity`, `world.reparent_entities` | Create, destroy and move entities |
+| `world.clone_entity` | Copy an entity, optionally with everything below it and under a new parent; the answer lists each original and its copy and anything left out |
 | `world.resolve_path`, `world.entity_path` | The entity at a path, and the path of an entity |
 | `world.list_resources`, `world.get_resources`, `world.insert_resources`, `world.remove_resources`, `world.mutate_resources` | Resources |
 | `world.get_components+watch`, `world.query+watch`, `world.unwatch` | Change notifications |
@@ -30,6 +31,7 @@ value before changing anything.
 {"jsonrpc":"2.0","id":3,"method":"world.mutate_components","params":{"entity":4294967296,"component":"demo::Health","path":"current","value":3}}
 {"jsonrpc":"2.0","id":4,"method":"world.resolve_path","params":{"path":"Player/Arm"}}
 {"jsonrpc":"2.0","id":5,"method":"world.get_components","params":{"entity":["Player","Arm"],"components":["demo::Health"]}}
+{"jsonrpc":"2.0","id":6,"method":"world.clone_entity","params":{"entity":["Player"],"subtree":true}}
 ```
 
 ## Status

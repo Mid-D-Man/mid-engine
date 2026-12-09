@@ -4,6 +4,7 @@
 // ============================================================================
 //! The protocol driven as a client would: JSON text in, JSON text out.
 
+mod clone;
 mod components;
 mod framing;
 mod names;

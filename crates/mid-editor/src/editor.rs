@@ -467,11 +467,17 @@ impl Editor {
                     Mode::Play => self.world.enter_play(),
                     Mode::Edit => {
                         if let Some(report) = self.world.exit_play() {
+                            // An entity play despawned is back under a new
+                            // handle, and the selection follows it.
+                            if let Some(now) = self.selected.and_then(|e| report.new_id_of(e)) {
+                                self.selected = Some(now);
+                            }
+                            let revived = report.revived.len();
                             let mut line = format!("restored {} entities", report.restored);
-                            if report.removed + report.lost + report.failed > 0 {
+                            if revived + report.removed + report.failed > 0 {
                                 line.push_str(&format!(
-                                    " ({} removed, {} lost, {} failed)",
-                                    report.removed, report.lost, report.failed
+                                    " ({} revived, {} removed, {} failed)",
+                                    revived, report.removed, report.failed
                                 ));
                             }
                             self.log(line);
@@ -520,9 +526,13 @@ impl Editor {
         } else {
             self.world.refresh();
         }
-        if self
-            .selected
-            .is_some_and(|e| !self.world.world().is_alive(e))
+        // While playing, a selection whose entity died is kept: leaving play
+        // brings the entity back under a new handle and the selection follows
+        // it. Edit mode has nothing to bring back, so the selection goes.
+        if self.mode == Mode::Edit
+            && self
+                .selected
+                .is_some_and(|e| !self.world.world().is_alive(e))
         {
             self.selected = None;
         }
@@ -941,6 +951,81 @@ mod tests {
         e.world.world_mut().despawn(victim);
         e.frame(0.016);
         assert_eq!(e.selected, None);
+    }
+
+    #[test]
+    fn a_selection_follows_an_entity_play_despawned_and_exit_brought_back() {
+        let mut e = editor();
+        let victim = e.world.find("Cube.003").unwrap();
+        e.perform(Action::SetMode(Mode::Play));
+        e.perform(Action::Select(victim));
+        e.world.world_mut().despawn(victim);
+        e.frame(0.016);
+        assert_eq!(
+            e.selected,
+            Some(victim),
+            "kept while playing, so that leaving play can move it"
+        );
+        e.perform(Action::SetMode(Mode::Edit));
+        let now = e.world.find("Cube.003").unwrap();
+        assert_ne!(now, victim);
+        assert_eq!(e.selected, Some(now));
+        e.frame(0.016);
+        assert_eq!(e.selected, Some(now), "and it stays");
+        assert!(e
+            .log
+            .iter()
+            .any(|l| l.contains("1 revived, 0 removed, 0 failed")));
+    }
+
+    #[test]
+    fn a_selection_that_play_never_touched_is_left_alone_by_exit() {
+        let mut e = editor();
+        let keep = e.world.find("Cube.001").unwrap();
+        let victim = e.world.find("Cube.003").unwrap();
+        e.perform(Action::SetMode(Mode::Play));
+        e.perform(Action::Select(keep));
+        e.world.world_mut().despawn(victim);
+        e.perform(Action::SetMode(Mode::Edit));
+        assert_eq!(e.selected, Some(keep));
+    }
+
+    #[test]
+    fn a_selection_on_something_play_spawned_is_cleared_after_play() {
+        let mut e = editor();
+        e.perform(Action::SetMode(Mode::Play));
+        let extra = e.world.world_mut().spawn();
+        e.perform(Action::Select(extra));
+        assert_eq!(e.selected, Some(extra));
+        e.perform(Action::SetMode(Mode::Edit));
+        e.frame(0.016);
+        assert_eq!(e.selected, None, "nothing was revived for it to follow");
+    }
+
+    #[test]
+    fn a_dead_selection_kept_during_play_shows_as_nothing_selected() {
+        let mut e = editor();
+        let victim = e.world.find("Cube.002").unwrap();
+        e.perform(Action::SetMode(Mode::Play));
+        e.perform(Action::Select(victim));
+        e.perform(Action::SetTab(Tab::Inspector));
+        e.world.world_mut().despawn(victim);
+        e.frame(0.016);
+        assert_eq!(e.selected, Some(victim));
+        let p = e.paint();
+        assert!(p
+            .items
+            .iter()
+            .any(|i| p.text_of(i) == Some("Nothing selected.")));
+    }
+
+    #[test]
+    fn a_log_line_with_nothing_to_report_stays_short() {
+        let mut e = editor();
+        e.perform(Action::SetMode(Mode::Play));
+        e.perform(Action::SetMode(Mode::Edit));
+        let line = e.log.iter().find(|l| l.starts_with("restored")).unwrap();
+        assert!(!line.contains('('), "{line}");
     }
 
     #[test]

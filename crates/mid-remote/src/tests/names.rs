@@ -423,12 +423,11 @@ fn a_name_is_set_read_and_removed_by_the_component_methods() {
 fn an_empty_name_is_refused_and_changes_nothing() {
     let mut f = Fixture::new();
     let e = f.named("Keep", None);
-    for call in [format!(
+    let call = format!(
         r#"{{"entity":{},"components":{{"{NAME}":{{"name":""}}}}}}"#,
         id(e)
-    )] {
-        assert_eq!(f.code("world.insert_components", &call), code::BAD_VALUE);
-    }
+    );
+    assert_eq!(f.code("world.insert_components", &call), code::BAD_VALUE);
     assert_eq!(
         f.code(
             "world.mutate_components",

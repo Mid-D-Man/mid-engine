@@ -264,10 +264,8 @@ mod tests {
 
         fn parent(&self, child: u64, parent: u64) {
             // SAFETY: the handle is live.
-            assert_eq!(
-                unsafe { mid_ecs_world_set_parent(self.0, child, parent) },
-                OK
-            );
+            let code = unsafe { mid_ecs_world_set_parent(self.0, child, parent) };
+            assert_eq!(code, OK);
         }
 
         fn set(&self, entity: u64, name: &str) -> i32 {
@@ -337,6 +335,7 @@ mod tests {
         assert_eq!(h.get(e).unwrap(), "Leg");
         // SAFETY: a live handle.
         assert_eq!(unsafe { mid_name_remove(h.0, e) }, OK);
+        // SAFETY: a live handle.
         assert_eq!(unsafe { mid_name_remove(h.0, e) }, NOT_FOUND);
         assert_eq!(h.get(e), Err(NOT_FOUND));
     }
@@ -369,6 +368,7 @@ mod tests {
         assert_eq!(unsafe { mid_ecs_world_despawn(h.0, e) }, OK);
         assert_eq!(h.set(e, "x"), NOT_ALIVE);
         assert_eq!(h.get(e), Err(NOT_ALIVE));
+        // SAFETY: a live handle, and an entity that is gone.
         assert_eq!(unsafe { mid_name_remove(h.0, e) }, NOT_ALIVE);
         assert_eq!(h.path_of(e), Err(NOT_ALIVE));
         assert_eq!(h.resolve("Arm"), Err(NOT_FOUND), "the name went with it");
@@ -381,12 +381,12 @@ mod tests {
         assert_eq!(h.set(e, "Arm"), OK);
         let mut out = [b'#' as c_char; 4];
         // SAFETY: a live handle and `out` valid for 3 bytes.
-        assert_eq!(
-            unsafe { mid_name_get(h.0, e, out.as_mut_ptr(), 3) },
-            TOO_SMALL
-        );
+        let code = unsafe { mid_name_get(h.0, e, out.as_mut_ptr(), 3) };
+        assert_eq!(code, TOO_SMALL);
         assert!(out.iter().all(|&b| b == b'#' as c_char), "nothing written");
+        // SAFETY: a live handle and `out` valid for 4 bytes.
         assert_eq!(unsafe { mid_name_get(h.0, e, out.as_mut_ptr(), 4) }, 3);
+        // SAFETY: a live handle; a null buffer of length 0 only measures.
         assert_eq!(unsafe { mid_name_get(h.0, e, ptr::null_mut(), 0) }, 3);
     }
 

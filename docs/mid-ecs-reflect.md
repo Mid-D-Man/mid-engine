@@ -10,7 +10,8 @@ and the remote protocol need.
 Source: `crates/mid-ecs/src/reflect.rs` and `reflect_query.rs`, behind the `reflect` feature of
 `mid-ecs`, plus `World::static_component_types` in `world.rs`, which is always compiled.
 `reflect_query.rs` (gap 1) adds run-time queries by name that return entities and values, a JSON
-form of them, and one C function; see its section below. The shape follows Bevy's
+form of them, and one C function; see its section below. `entity_map.rs` and `reflect_clone.rs`
+(gap 7) add entity remapping and copying; see "Entity remapping and cloning". The shape follows Bevy's
 `ReflectComponent` (read from the `Mid-D-Man/bevy` fork, `bevy_ecs/src/reflect/component.rs`): a
 table of function pointers per component type, attached to the type's registration as type data,
 with a constructor for hand-written tables. The differences are listed under "Decisions".
@@ -101,6 +102,10 @@ with a constructor for hand-written tables. The differences are listed under "De
 | `ReflectResource::{of, new}`, `register_resource`, `register_resource_with` | Type data that reaches a resource by name (see below) |
 | `World::{reflect_resource, insert_reflected_resource, apply_reflected_resource, remove_reflected_resource, set_reflected_resource_path}` | Resource operations by registered name |
 | `ResourceReflectError` | `UnknownType`, `NotAResource`, `Missing`, `Refused`, `Value` |
+| `EntityMapper`, `MapEntities`, `EntityMap`, `Outside` | Entity remapping (always compiled; see "Entity remapping and cloning") |
+| `World::{clone_entity, clone_entities, copy_entities_from}` and the `_with` forms | Copy entities inside a world or into another one (feature `reflect`) |
+| `CloneOptions`, `CloneReport`, `CloneError`, `SkipReason`, `ClonePlan`, `EntitySchema`, `ReflectMapEntities`, `register_map_entities` | What a copy is asked for, what it reports, and how the handles in it are found |
+| `mid_ecs_world_clone_entity(...)`, `mid_ecs_world_copy_entities(...)` | The C functions (feature `reflect`) |
 
 ## Modules
 
@@ -302,12 +307,107 @@ module's doctest. With them `mid-ecs` has 1,428 lib tests with `--features refle
 all features (1,346 by default), and 45 doctests with `reflect` (42 without). The
 module's mutants ran with the `mid-remote` ones (`docs/mid-remote.md`, "Verification").
 
+## Entity remapping and cloning
+
+Gap 7 of `docs/research-ecs-comparison.md`. Source: `crates/mid-ecs/src/entity_map.rs` (always
+compiled, no dependency on reflection) and `reflect_clone.rs` (feature `reflect`). The shape follows
+Bevy's `MapEntities` and `EntityMapper`, with the copying done through the registry because
+`mid-ecs` has no per-column clone.
+
+An `Entity` names one entity of one world. Copy an entity and every component that holds a handle
+to a copied entity has to point at the copy, or the copy would act on the original. That is
+remapping. Copying is what needed it: cloning an entity, copying entities from one world into
+another (a scene, a prefab), and the editor bringing back an entity that play despawned.
+
+### Decisions
+
+All of these were chosen by the maintainer on 2026-12-08.
+
+- **Scope.** Remap, clone inside a world, copy between two worlds, and the editor restoring
+  entities that play despawned (`docs/mid-editor.md`).
+- **Handles are found two ways.** Automatically, by walking the reflected type of each component
+  (`EntitySchema`: a field of type `mid_ecs::Entity` at any depth, in options, lists, arrays,
+  structs and newtypes, including types that contain themselves or each other), and by an explicit
+  override: a type that implements `MapEntities` and is registered with `register_map_entities`
+  is mapped by its own code instead, wherever it appears. The override is for a handle stored as a
+  bare number, or for a type where only some handles should move.
+- **The default copy is one entity, no children, no parent.** `CloneOptions::with_subtree()` adds
+  everything below each source, with the hierarchy between the copies. `CloneOptions::under(p)`
+  makes the roots of the copy the last children of `p`. Without it a copy has no parent, whatever
+  the original had.
+- **A handle to an entity that was not copied** is kept as it is when the copy stays in the same
+  world (`Outside::Keep`), and becomes `Entity::dead()` when it goes into another world
+  (`Outside::Dead`): a handle into the other world would name an unrelated entity there, or a dead
+  one by luck. Generation 0 is never issued, so the dead handle is never alive in any world, and
+  its packed value is 0.
+- **A component with no `ReflectComponent` is left out and reported,** not an error. The copy of
+  the rest is made.
+- **Entry points:** the Rust API, two C functions (clone inside a world, copy between two worlds),
+  and the JSON-RPC method `world.clone_entity` (`docs/mid-remote.md`).
+
+### What a copy contains
+
+- Every registered component of the original, read as a `Value`, with the handles remapped, and
+  inserted into the copy. A component is matched to its copy by registered name, so between two
+  worlds the destination's registry decides what the copy can hold; a name it lacks is a
+  `NotInDestination` skip.
+- `ChildOf` and `Children` are not copied as components. The hierarchy inside the copied set is
+  rebuilt with `set_parent`, in each parent's own child order, which also fixes `Children`.
+- A source listed twice, or listed and also below another source with `with_subtree`, is copied
+  once. Sources come first in the copy order, then what is below each, depth first.
+- Every copy exists before any value is remapped, so a handle to an entity later in the order
+  already has its copy.
+- A copy of a named entity has the same name as the original (`docs/mid-name.md` allows twins).
+
+### What comes back
+
+`CloneReport { map, skipped }`. `map` is an `EntityMap` of original to copy in the order copied
+(`copy_of(e)` reads it), and `skipped` lists what was left out, each as `Skipped { source, reason }`:
+
+| `SkipReason` | Meaning |
+|---|---|
+| `Unregistered { count }` | The entity holds `count` components the registry has no `ReflectComponent` for. They are counted, not named: the Archetype Core and the Sparse Shell can say how many types an entity holds, not which one a registry does not know |
+| `NotInDestination { component }` | Copying between worlds, and the destination's registry has no component of that name |
+| `Failed { component, error }` | The value was refused: a write the component's bridge does not allow, a value that did not fit, or `set_parent` failing |
+
+`is_complete()` is true when `skipped` is empty. `CloneError` (`NoRegistry`, `SourceNotAlive`,
+`ParentNotAlive`) is returned when nothing was copied; nothing changes then. Both worlds of a
+`copy_entities_from` need a registry.
+
+`ClonePlan::new(&registry)` (or `of_world`) does the per-registry work once; the `_with` forms take
+a plan, for many copies.
+
+### The C functions
+
+Both are declared in `crates/mid-ecs/ffi-smoke-test/mid_ecs.h` and exist in a build with the
+`reflect` feature.
+`flags` is `MID_ECS_CLONE_SUBTREE` (1) or 0; any other bit is `InvalidArgument`. `parent` is an
+entity of the destination world, 0 for none. On success `err_buf` holds what was left out (empty
+for nothing), `*out_skipped` how many parts. `NotAlive` is a dead source or parent, `NotFound` a
+world with no registry (`World::set_type_registry` can only be called from Rust). `dst` equal to
+`src` is `InvalidArgument`: use `mid_ecs_world_clone_entity`. The test fixture
+`mid_ecs_test_clone_fixture_world_new()` builds a world with a link between two entities and one
+unregistered component.
+
+### Tests
+
+46 in `reflect_clone::tests`, 7 in `entity_map::tests`, 3 in `ffi::clone_tests`, and 22 new
+checks in `test.c` (run when it is compiled with `-DMID_ECS_REFLECT`). They cover: what a clone contains and that it is a different entity; the
+default (one entity, no parent); handles inside the set, outside it (kept in one world, dead in
+another), to the entity itself, in options, lists, arrays, nested structs, a type that contains
+itself and two that contain each other; a handle stored as a number, with and without the override
+and the override replacing the search; a registration for an unregistered type doing nothing; the
+shape of a wrong value (a bad handle in a list is reported as `buddies[1]`); subtree order and the
+hierarchy kept or cut; every root of a set going under the parent in the order given; a clone of
+a child going under a new parent and leaving the old one; a clone going under something inside the
+tree it was copied from; a dead source or parent changing nothing; a world with no registry;
+unregistered components counted; components a registry does not know in the destination; the
+reported text with two skipped parts.
+
 ## Not built yet
 
-- **Entity remapping.** Bevy's `ReflectComponent::map_entities` rewrites the entity references in a
-  component when a scene is loaded into another world. `ChildOf` holds one. Needed before scenes.
-- **`take` and `copy`.** Removing a component and returning its value, and copying one between
-  entities or worlds. Bevy has both.
+- **`take` and per-component `copy`.** Removing a component and returning its value, and copying
+  one component between entities. Bevy has both. Whole-entity copying exists (above).
 - **Events when a reflected edit happens.** The editor's undo (E1) will want a before and after
   value; `apply` does not return the old one yet.
 - **Reflection for the rest of the engine's components,** as they appear (`mid-nodes` names, the
@@ -349,6 +449,54 @@ failing on its `wasm32` check, which the fix below addresses.
 - Not run in the sandbox: the C smoke test (no C surface changed) and the three benchmark crates
   (nothing they use changed).
 
+### Entity remapping and cloning, 2026-12-08
+
+Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
+
+| | before | after |
+|---|---|---|
+| `mid-ecs` lib tests, default features | 1,346 | 1,353 (7 in `entity_map`) |
+| `mid-ecs` lib tests, `--features reflect` | 1,428 | 1,484 (46 in `reflect_clone`, 7 in `entity_map`, 3 in `ffi::clone_tests`) |
+| `mid-ecs` doctests with `reflect` | 45 | 45 |
+| C smoke test (`.so`, `.a`, valgrind) | | 0 checks failed, no leaks, gcc `-Wall -Wextra` silent |
+
+- **Mutation testing.** 97 hand-made mutants over `entity_map.rs`, `reflect_clone.rs`, the two C
+  functions, the JSON-RPC method and the editor restore (see `docs/mid-editor.md` and
+  `docs/mid-remote.md` for those two). For `mid-ecs`: 59 mutants (the type search and its fixpoint,
+  the custom mapping taking precedence, the mapping of each container, the two outside rules, the
+  parent check in both entry points, the order of children, every root going under the parent, the
+  unregistered count, `Children` and `ChildOf` left out of the plan, the dead handle's value, the
+  status codes and flags of the C functions, where each copy goes in `out_copies`, the text of
+  the skipped list). Seven survived the first tests and each got a test: a bad handle inside a
+  list not reporting its index, a clone of a child not going under the new parent (the roots
+  were taken as "no parent at all"), only the first root of a set going under the parent, the
+  array case of `MapEntities`, the dead handle's value, a skipped-parts list joined without its
+  separator, and an unreachable guard in `map_ty` that was removed instead. Two C-function
+  mutants (the empty write to `err_buf` at the start of each call) still survive: they only
+  matter if a panic is caught by `ffi_guard`, which no test can cause.
+- **Random inputs.** Two temporary tests, not committed. One built random types nested to depth 3
+  (a type that contains itself, and two that contain each other), random maps under both outside
+  rules, and compared the mapped value with a separate model: 30,000 rounds, all equal. It then
+  damaged a random node of each value 60,000 times (null, a string, a negative number, a list):
+  no panic, 59,154 errors and 846 values that were still valid. The other sent 36,000 random
+  `world.clone_entity` requests to random worlds (twin names, links to dead entities, hierarchies,
+  garbage parameters, extra keys, entities and parents given as numbers, dead handles, paths and
+  `null`), and checked each answer against a model: a refused call changes nothing and has an
+  allowed code; an accepted one adds exactly the entities it lists, copies every `Health` and
+  `Link` as the rules say (inside the set to the copy, outside kept), keeps the child order, puts
+  the copy last under the parent when one was given, and leaves every original as it was apart
+  from the parent's gained child. Nothing was found. It failed twice at first because the model
+  was wrong (a subtree count taken after the copy had been added to the tree, and `null` as
+  "parent asked").
+- **Cost on existing paths.** The only changes to existing `mid-ecs` code are `Entity::dead()`
+  (new), `entity_type_ids` made `pub(crate)`, and the new modules' declarations and re-exports.
+  No existing function body changed, so no Callgrind comparison was made.
+- **Clippy** (`-D warnings`) reports nothing in `mid-ecs`, `mid-editor` or `mid-remote`; it stops
+  on existing findings in other workspace crates. `rustfmt` is clean on the new files; `ffi.rs` and
+  `world.rs` carry the same differences as on main (67 and 4).
+- **Not verified:** `wasm32`, i686, macOS, Windows, Android; the new workflow
+  (`mid-remap-test.yml`) was not run.
+
 ## CI and Workflows
 
 - `mid-ecs-test.yml`: the unit-test step now runs with `--features mid-ecs/reflect`, so it covers
@@ -360,6 +508,21 @@ failing on its `wasm32` check, which the fix below addresses.
   runs on a manual dispatch or on a commit or pull request title with `--mid-ecs-32bit` or
   `--mid-all`. It is separate from the editor workflow on purpose: a 32-bit failure in the ECS
   should not stop an APK build.
+- `.github/workflows/mid-remap-test.yml` (new, gap 7): manual dispatch only. Tests `mid-ecs` with
+  and without `reflect`, `mid-remote` (with and without `app`) and `mid-editor` with `mid-editor-ffi`
+  and `mid-paint-cpu`, whose golden images draw the hierarchy whose root order changed. Builds
+  `libmid_ecs` with `reflect`, compiles `ffi-smoke-test/test.c` with `-DMID_ECS_REFLECT` against
+  the shared and the static library and runs it, runs it under valgrind, checks
+  `wasm32-unknown-unknown` (`mid-ecs` with and without `reflect`, `mid-remote`) and tests `mid-ecs`,
+  `mid-editor` and `mid-remote` on i686. Every check runs; the last step fails the run if one
+  failed. `rustfmt` and clippy are reported and do not fail the run, and clippy reports only what
+  it finds in `mid-ecs`, `mid-remote` and `mid-editor`. It reuses `scripts/parse_test_results.py`
+  and `scripts/mid_ecs_ffi_results.py`.
+- **Not run yet.** The result parsing and summary code was run here on real local logs (all suites
+  passing, 365 C checks, valgrind clean) and the workflow file was read back as YAML; the workflow
+  itself has not been dispatched, and `wasm32` and i686 could not be installed in this sandbox. The
+  parser's per-suite counts come from the `test ... ok` lines and ran about 90 lower than
+  cargo's own totals for `mid-ecs` here; the totals in this document are cargo's.
 
 ## Fixes and Problems
 
@@ -376,3 +539,20 @@ the main `[dependencies]` table, and the `wasm32` checks above were run before d
 The first mutation run printed "compile error" for eight of ten mutants. The detector matched
 cargo's `error: test failed` line, which is what a killed mutant produces. Only the two mutants
 that passed were real survivors, and they were the two that got new tests.
+
+### The editor's restore dropped a component it could not remap
+In the first version of the editor restore, a component whose entity handles could not be
+remapped was taken out of the snapshot. The next step removes whatever play added by looking for
+components that the snapshot lacks, so a live entity lost the component outright. Found while
+writing the mutants for that step. The entry now stays in the snapshot and the component is
+listed as left alone: it keeps the value play left it, is counted as failed, and is not written or
+removed. Two tests corrupt a snapshot value on purpose, one for a live entity and one for a
+revived one.
+
+### Roots in the editor's hierarchy were ordered by the whole handle
+`rebuild_structure` sorted roots by `Entity::as_ffi`, whose high bits are the generation. An entity
+brought back after play always has a higher generation, so it went to the bottom of the root
+list. Roots are now ordered by slot (`Entity::index`), as `propagate_transforms` and the path
+lookup (`docs/mid-name.md`) already order them. The restore also matches the new handles to the
+old ones in index order, so when play only despawned things the slots come back exactly and the
+panel reads as it did.

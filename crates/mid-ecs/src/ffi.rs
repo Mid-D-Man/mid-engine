@@ -3470,6 +3470,208 @@ pub unsafe extern "C" fn mid_ecs_world_query_json(
     })
 }
 
+/// Flag for [`mid_ecs_world_clone_entity`] and [`mid_ecs_world_copy_entities`]:
+/// also copy everything below each source entity, with the hierarchy between
+/// them.
+#[cfg(feature = "reflect")]
+pub const MID_ECS_CLONE_SUBTREE: u32 = 1;
+
+/// The status a refused copy is reported as.
+#[cfg(feature = "reflect")]
+fn clone_status(error: &crate::reflect_clone::CloneError) -> MidEcsStatus {
+    use crate::reflect_clone::CloneError;
+    match error {
+        CloneError::NoRegistry => MidEcsStatus::NotFound,
+        CloneError::SourceNotAlive(_) | CloneError::ParentNotAlive(_) => MidEcsStatus::NotAlive,
+    }
+}
+
+/// What the flags and the parent of a C call ask for. `parent` 0 is no
+/// parent: handle 0 has generation 0, which is never alive.
+#[cfg(feature = "reflect")]
+fn clone_options_from(flags: u32, parent: u64) -> Option<crate::reflect_clone::CloneOptions> {
+    if flags & !MID_ECS_CLONE_SUBTREE != 0 {
+        return None;
+    }
+    Some(crate::reflect_clone::CloneOptions {
+        subtree: flags & MID_ECS_CLONE_SUBTREE != 0,
+        parent: (parent != 0).then(|| Entity::from_ffi(parent)),
+    })
+}
+
+/// Reports what a finished copy left out: the count to `out_skipped` and the
+/// reasons to `err_buf`.
+///
+/// # Safety
+/// `out_skipped` is null or valid for one `u32`; `err_buf` is null or valid
+/// for `err_buf_capacity` bytes.
+#[cfg(feature = "reflect")]
+unsafe fn write_skipped(
+    report: &crate::reflect_clone::CloneReport,
+    out_skipped: *mut u32,
+    err_buf: *mut c_char,
+    err_buf_capacity: usize,
+) {
+    if !out_skipped.is_null() {
+        unsafe { *out_skipped = u32::try_from(report.skipped.len()).unwrap_or(u32::MAX) };
+    }
+    let text = report
+        .skipped
+        .iter()
+        .map(|s| format!("{}: {}", s.source, s.reason))
+        .collect::<Vec<_>>()
+        .join("; ");
+    unsafe { write_message(err_buf, err_buf_capacity, &text) };
+}
+
+/// Copies `source` inside `world`, through the world's `TypeRegistry`
+/// (`World::set_type_registry`, which only Rust can fill): every registered
+/// component, with the handles in them pointed at the copy where they pointed
+/// at the original. One entity, no children and no parent, unless asked
+/// otherwise. A component that is not registered is left out and counted. See
+/// `docs/mid-ecs-reflect.md`, "Entity remapping and cloning".
+///
+/// `flags`: `MID_ECS_CLONE_SUBTREE` (1) also copies everything below `source`.
+/// Any other bit is `InvalidArgument`. `parent`: the entity the copy becomes
+/// the last child of, or 0 for no parent.
+///
+/// On success `*out_copy` (optional) is the copy of `source`, `*out_skipped`
+/// (optional) is how many parts were left out, and `err_buf` (optional)
+/// receives what they were, NUL-terminated and cut to fit: empty when nothing
+/// was left out. On any other status `err_buf` receives a message for a
+/// person. Do not parse the text; the status is the contract.
+///
+/// Returns `MidEcsStatus::Ok`, or `NullPointer` (null `world`),
+/// `InvalidArgument` (unknown flag bits), `NotAlive` (`source` or `parent`),
+/// `NotFound` (no registry installed in the world). Nothing changes on an
+/// error.
+///
+/// # Safety
+/// `world` must be a valid, non-null handle from `mid_ecs_world_new`.
+/// `out_copy` and `out_skipped`, if non-null, must be valid for one value
+/// each, and `err_buf` for `err_buf_capacity` `char` elements.
+#[cfg(feature = "reflect")]
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_clone_entity(
+    world: *mut MidEcsWorld,
+    source: u64,
+    flags: u32,
+    parent: u64,
+    out_copy: *mut u64,
+    out_skipped: *mut u32,
+    err_buf: *mut c_char,
+    err_buf_capacity: usize,
+) -> i32 {
+    ffi_guard(|| {
+        let fail = |status: MidEcsStatus, text: &str| -> i32 {
+            unsafe { write_message(err_buf, err_buf_capacity, text) };
+            status as i32
+        };
+        unsafe { write_message(err_buf, err_buf_capacity, "") };
+        if world.is_null() {
+            return fail(MidEcsStatus::NullPointer, "world must not be NULL");
+        }
+        let Some(options) = clone_options_from(flags, parent) else {
+            return fail(MidEcsStatus::InvalidArgument, "unknown flag bits");
+        };
+        let world = unsafe { &mut *world };
+        let source = Entity::from_ffi(source);
+        match world.0.clone_entity(source, &options) {
+            Ok(report) => {
+                if !out_copy.is_null() {
+                    let copy = report.copy_of(source).unwrap_or_else(Entity::dead);
+                    unsafe { *out_copy = copy.as_ffi() };
+                }
+                unsafe { write_skipped(&report, out_skipped, err_buf, err_buf_capacity) };
+                MidEcsStatus::Ok as i32
+            }
+            Err(error) => fail(clone_status(&error), &error.to_string()),
+        }
+    })
+}
+
+/// Copies `count` entities of `src` into `dst`, two different worlds, each
+/// through its own `TypeRegistry`. A component is matched by the name it is
+/// registered under, so `dst`'s registry decides what a copy can hold; one
+/// `dst` has no name for is left out and counted. A handle inside a
+/// component that points at an entity that was not copied becomes a handle
+/// that is not alive in `dst`. Flags, `parent` and the reports are as for
+/// [`mid_ecs_world_clone_entity`], except that `parent` is an entity of `dst`
+/// and `out_copies` (optional) is an array of `count` entities, where element
+/// `i` is the copy of `sources[i]` (a source listed twice has the same copy
+/// both times). `src` is not changed.
+///
+/// Returns `MidEcsStatus::Ok`, or `NullPointer` (null `dst`, `src`, or
+/// `sources` with a `count` above 0), `InvalidArgument` (unknown flag bits,
+/// or `dst` and `src` are the same world: use `mid_ecs_world_clone_entity`),
+/// `NotAlive` (a source is not alive in `src`, or `parent` in `dst`),
+/// `NotFound` (either world has no registry). Nothing changes on an error.
+///
+/// # Safety
+/// `dst` and `src` must be valid, non-null handles from `mid_ecs_world_new`.
+/// `sources` must be valid for `count` `uint64_t` elements, `out_copies` (if
+/// non-null) for `count` of them, `out_skipped` (if non-null) for one `u32`
+/// and `err_buf` for `err_buf_capacity` `char` elements.
+#[cfg(feature = "reflect")]
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_copy_entities(
+    dst: *mut MidEcsWorld,
+    src: *const MidEcsWorld,
+    sources: *const u64,
+    count: usize,
+    flags: u32,
+    parent: u64,
+    out_copies: *mut u64,
+    out_skipped: *mut u32,
+    err_buf: *mut c_char,
+    err_buf_capacity: usize,
+) -> i32 {
+    ffi_guard(|| {
+        let fail = |status: MidEcsStatus, text: &str| -> i32 {
+            unsafe { write_message(err_buf, err_buf_capacity, text) };
+            status as i32
+        };
+        unsafe { write_message(err_buf, err_buf_capacity, "") };
+        if dst.is_null() || src.is_null() || (sources.is_null() && count > 0) {
+            return fail(
+                MidEcsStatus::NullPointer,
+                "dst, src and sources must not be NULL",
+            );
+        }
+        if std::ptr::eq(dst.cast_const(), src) {
+            return fail(
+                MidEcsStatus::InvalidArgument,
+                "dst and src are the same world; use mid_ecs_world_clone_entity",
+            );
+        }
+        let Some(options) = clone_options_from(flags, parent) else {
+            return fail(MidEcsStatus::InvalidArgument, "unknown flag bits");
+        };
+        let sources: Vec<Entity> = if count == 0 {
+            Vec::new()
+        } else {
+            unsafe { slice::from_raw_parts(sources, count) }
+                .iter()
+                .map(|&e| Entity::from_ffi(e))
+                .collect()
+        };
+        let (dst, src) = unsafe { (&mut *dst, &*src) };
+        match dst.0.copy_entities_from(&src.0, &sources, &options) {
+            Ok(report) => {
+                if !out_copies.is_null() {
+                    for (i, source) in sources.iter().enumerate() {
+                        let copy = report.copy_of(*source).unwrap_or_else(Entity::dead);
+                        unsafe { *out_copies.add(i) = copy.as_ffi() };
+                    }
+                }
+                unsafe { write_skipped(&report, out_skipped, err_buf, err_buf_capacity) };
+                MidEcsStatus::Ok as i32
+            }
+            Err(error) => fail(clone_status(&error), &error.to_string()),
+        }
+    })
+}
+
 #[cfg(feature = "reflect")]
 mid_reflect::impl_reflect_struct!("FfiHealth" => MidEcsTestHealth { hp: u32 });
 #[cfg(feature = "reflect")]
@@ -3509,6 +3711,49 @@ pub extern "C" fn mid_ecs_test_reflect_fixture_world_new() -> *mut MidEcsWorld {
     world.insert(e2, MidEcsTestHealth { hp: 20 });
     world.insert_static(e3, MidEcsTestHealthStatic { hp: 300 });
     world.insert(e4, MidEcsTestHealth { hp: 40 });
+    world.set_type_registry(registry);
+    Box::into_raw(Box::new(MidEcsWorld(world)))
+}
+
+/// A component that holds an entity, for [`mid_ecs_test_clone_fixture_world_new`].
+#[cfg(feature = "reflect")]
+pub struct MidEcsTestLink(pub Entity);
+#[cfg(feature = "reflect")]
+mid_reflect::impl_reflect_newtype!("FfiLink" => MidEcsTestLink(Entity));
+
+/// A component the fixture's registry does not know.
+#[cfg(feature = "reflect")]
+pub struct MidEcsTestHidden(pub u8);
+
+/// **Test-fixture only, like [`mid_ecs_test_reflect_fixture_world_new`].** A
+/// world for exercising [`mid_ecs_world_clone_entity`] and
+/// [`mid_ecs_world_copy_entities`] from a pure C program. Its registry has two
+/// Archetype Core components: `"FfiHealthStatic"` (`{ "hp": <u32> }`) and
+/// `"FfiLink"` (an entity handle, as a number). Three entities (find them by
+/// what they hold, not by the order a listing returns them in):
+///
+/// - a: `FfiHealthStatic` 1, `FfiLink` to b
+/// - b: `FfiHealthStatic` 2, and a component that is not registered
+/// - c: nothing
+///
+/// Never returns NULL.
+#[cfg(feature = "reflect")]
+#[no_mangle]
+pub extern "C" fn mid_ecs_test_clone_fixture_world_new() -> *mut MidEcsWorld {
+    let mut registry = mid_reflect::TypeRegistry::new();
+    crate::reflect::register_component::<MidEcsTestHealthStatic>(&mut registry)
+        .expect("fixture type registers");
+    crate::reflect::register_component::<MidEcsTestLink>(&mut registry)
+        .expect("fixture type registers");
+
+    let mut world = World::new();
+    let a = world.spawn();
+    let b = world.spawn();
+    let _c = world.spawn();
+    world.insert_static(a, MidEcsTestHealthStatic { hp: 1 });
+    world.insert_static(a, MidEcsTestLink(b));
+    world.insert_static(b, MidEcsTestHealthStatic { hp: 2 });
+    world.insert_static(b, MidEcsTestHidden(7));
     world.set_type_registry(registry);
     Box::into_raw(Box::new(MidEcsWorld(world)))
 }
@@ -9707,6 +9952,170 @@ mod tests {
                 assert!(unsafe { mid_ecs_world_is_alive(world, id) });
             }
             free(world);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "reflect"))]
+mod clone_tests {
+    use super::*;
+
+    fn entities(world: *mut MidEcsWorld) -> Vec<u64> {
+        // SAFETY: a live handle.
+        let w = unsafe { &*world };
+        w.0.entities().map(|e| e.as_ffi()).collect()
+    }
+
+    #[test]
+    fn several_skipped_parts_are_listed_in_order_and_counted() {
+        use crate::entity_map::{EntityMap, Outside};
+        use crate::reflect_clone::{CloneReport, SkipReason, Skipped};
+        let mut w = crate::world::World::new();
+        let (a, b) = (w.spawn(), w.spawn());
+        let report = CloneReport {
+            map: EntityMap::new(Outside::Keep),
+            skipped: vec![
+                Skipped {
+                    source: a,
+                    reason: SkipReason::Unregistered { count: 2 },
+                },
+                Skipped {
+                    source: b,
+                    reason: SkipReason::NotInDestination {
+                        component: "Gone".to_string(),
+                    },
+                },
+            ],
+        };
+        let mut count = 0u32;
+        let mut buf = [0 as c_char; 256];
+        // SAFETY: `count` and `buf` are valid for what is passed.
+        unsafe { write_skipped(&report, &mut count, buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(count, 2);
+        // SAFETY: `buf` was filled with a NUL-terminated message.
+        let text = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
+        let (first, second) = text.split_once("; ").expect(text);
+        assert!(
+            first.contains("2") && first.contains("not registered"),
+            "{text}"
+        );
+        assert!(second.contains("Gone"), "{text}");
+    }
+
+    #[test]
+    fn clone_entity_copies_and_reports_through_the_c_functions() {
+        let world = mid_ecs_test_clone_fixture_world_new();
+        // The order `entities` lists them in is not the order they were
+        // spawned in, so find them by what they hold: a has the link, to b.
+        let (a, b) = {
+            // SAFETY: a live handle.
+            let w = unsafe { &*world };
+            let a =
+                w.0.entities()
+                    .find(|e| w.0.has_static::<MidEcsTestLink>(*e))
+                    .unwrap();
+            (
+                a.as_ffi(),
+                w.0.get_static::<MidEcsTestLink>(a).unwrap().0.as_ffi(),
+            )
+        };
+        let mut copy = 0u64;
+        let mut skipped = 99u32;
+        let mut err = [0 as c_char; 128];
+        // SAFETY: a live handle and valid out pointers.
+        let code = unsafe {
+            mid_ecs_world_clone_entity(
+                world,
+                b,
+                0,
+                0,
+                &mut copy,
+                &mut skipped,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        assert_eq!(code, MidEcsStatus::Ok as i32);
+        assert_ne!(copy, 0);
+        assert_ne!(copy, b);
+        assert_eq!(skipped, 1, "b holds one component nobody registered");
+        // SAFETY: `err` was filled with a NUL-terminated message.
+        let text = unsafe { CStr::from_ptr(err.as_ptr()) }.to_str().unwrap();
+        assert!(text.contains("not registered"), "{text}");
+        let w = unsafe { &*world };
+        assert!(w.0.is_alive(Entity::from_ffi(copy)));
+        assert!(w.0.is_alive(Entity::from_ffi(a)));
+        // SAFETY: the handle came from the fixture.
+        unsafe { mid_ecs_world_free(world) };
+    }
+
+    #[test]
+    fn the_c_functions_refuse_what_they_must_and_change_nothing() {
+        let world = mid_ecs_test_clone_fixture_world_new();
+        let other = mid_ecs_test_clone_fixture_world_new();
+        let a = entities(world)[0];
+        let before = entities(world).len();
+        let call = |flags: u32, parent: u64, w: *mut MidEcsWorld, e: u64| unsafe {
+            // SAFETY: `w` is null or a live handle; the outs are null.
+            mid_ecs_world_clone_entity(
+                w,
+                e,
+                flags,
+                parent,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        assert_eq!(
+            call(0, 0, std::ptr::null_mut(), a),
+            MidEcsStatus::NullPointer as i32
+        );
+        assert_eq!(call(2, 0, world, a), MidEcsStatus::InvalidArgument as i32);
+        assert_eq!(call(0, 0, world, 0), MidEcsStatus::NotAlive as i32);
+        assert_eq!(call(0, 12345, world, a), MidEcsStatus::NotAlive as i32);
+        assert_eq!(entities(world).len(), before);
+
+        let sources = [a];
+        let copy_call =
+            |dst: *mut MidEcsWorld, src: *const MidEcsWorld, s: *const u64, n: usize| unsafe {
+                // SAFETY: handles are null or live; `s` is valid for `n`.
+                mid_ecs_world_copy_entities(
+                    dst,
+                    src,
+                    s,
+                    n,
+                    0,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            };
+        assert_eq!(
+            copy_call(world, world, sources.as_ptr(), 1),
+            MidEcsStatus::InvalidArgument as i32,
+            "the same world on both sides"
+        );
+        assert_eq!(
+            copy_call(std::ptr::null_mut(), other, sources.as_ptr(), 1),
+            MidEcsStatus::NullPointer as i32
+        );
+        assert_eq!(
+            copy_call(world, other, std::ptr::null(), 1),
+            MidEcsStatus::NullPointer as i32
+        );
+        assert_eq!(
+            copy_call(world, other, std::ptr::null(), 0),
+            MidEcsStatus::Ok as i32,
+            "nothing to copy needs no list"
+        );
+        // SAFETY: the handles came from the fixture.
+        unsafe {
+            mid_ecs_world_free(world);
+            mid_ecs_world_free(other);
         }
     }
 }
