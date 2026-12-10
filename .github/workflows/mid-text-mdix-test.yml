@@ -1,0 +1,127 @@
+# .github/workflows/mid-text-mdix-test.yml
+#
+# workflow_dispatch only, per docs/RUST_AND_CRATE_GUIDELINES.md section 7.
+# Cache keys are scoped to this crate and the runner OS, and ~/.cargo/bin/ is
+# not cached (same failure documented there for mid-ptr-test.yml).
+
+name: mid-text-mdix — Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The published dixscript 1.0.0 needs rustc 1.85, past the workspace's
+      # rustc-1.75 floor. @stable is always past that.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Toolchain check
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-text-mdix-${{ runner.os }}-${{ hashFiles('crates/mid-text-mdix/Cargo.toml', 'crates/mid-text/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-text-mdix-${{ runner.os }}-
+
+      - name: Check formatting
+        run: cargo fmt -p mid-text-mdix --check
+        continue-on-error: true
+
+      - name: Clippy
+        run: cargo clippy -p mid-text-mdix --all-targets --no-deps -- -D warnings
+        continue-on-error: true
+
+      - name: Build
+        run: cargo build -p mid-text-mdix
+
+      - name: Run unit, integration and doc tests
+        run: |
+          set -o pipefail
+          cargo test -p mid-text-mdix --color=never --no-fail-fast 2>&1 | tee mid-text-mdix-test-raw.txt
+
+      - name: Run the tests without the dixscript feature
+        run: |
+          set -o pipefail
+          cargo test -p mid-text-mdix --no-default-features --color=never --no-fail-fast 2>&1 | tee -a mid-text-mdix-test-raw.txt
+
+      - name: Summary
+        if: always()
+        run: |
+          read passed failed < <(awk '/^test result:/ { p += $4; f += $6 } END { print p + 0, f + 0 }' mid-text-mdix-test-raw.txt)
+          {
+            echo "## mid-text-mdix tests"
+            echo ""
+            echo "- Toolchain: $(rustc --version)"
+            echo "- Passed (both feature sets): ${passed}"
+            echo "- Failed: ${failed}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The phone is 32-bit ARM. No 32-bit run of the crate has been seen yet, so
+  # this job is informational: drop continue-on-error once it has passed.
+  tests-32-bit:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust (stable, with the 32-bit x86 target)
+        run: |
+          rustup toolchain install stable --profile minimal --target i686-unknown-linux-gnu
+          rustup default stable
+
+      - name: Install the 32-bit C toolchain
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gcc-multilib
+
+      - name: Tests on 32-bit x86
+        run: cargo test -p mid-text-mdix --target i686-unknown-linux-gnu --color=never --no-fail-fast
+
+  wasm32-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-text-mdix-wasm-${{ runner.os }}-${{ hashFiles('crates/mid-text-mdix/Cargo.toml', 'crates/mid-text/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-text-mdix-wasm-${{ runner.os }}-
+
+      - name: Check wasm32 build without the dixscript feature
+        run: cargo check -p mid-text-mdix --no-default-features --target wasm32-unknown-unknown
+
+      - name: Check wasm32 build with the dixscript feature
+        run: cargo check -p mid-text-mdix --target wasm32-unknown-unknown
