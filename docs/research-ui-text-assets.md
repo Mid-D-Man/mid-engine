@@ -360,8 +360,13 @@ So the options are:
 1. **A font asset descriptor and the fallback chain** (the part that makes "different fonts" true). **Built 2026-12-07:** the chain
    (`Fonts::resolve`, `layout_in`, `ShapedGlyph::font`, `docs/mid-text.md`), font defs and a loader that reports what cannot load
    (`defs.rs`), the lowering of a text over several fonts into one glyph item per run, and the C calls to set the lists
-   (`docs/mid-paint-cpu.md`, `docs/mid-paint-cpu-ffi.md`). Not built: the reader that turns a `fonts::` list of a `.mdix` file into
-   defs, line-metric overrides, and weight and style selection (the bold and italic partners are carried as data only). Data: a def with an id,
+   (`docs/mid-paint-cpu.md`, `docs/mid-paint-cpu-ffi.md`). **Built 2026-12-09:** the reader that turns a `fonts::` list of a `.mdix` file into
+   defs, as the crate `mid-text-mdix` (`docs/mid-text-mdix.md`; the sketch above reads except `face`, `metrics` and `missing_glyph`, which
+   are reported as unused). Findings from the real compiler [run]: published DixScript 1.0.0 has no `@RAW` section and refuses a file
+   with one; on `master` the raw payload is a byte range of the file that includes the line break before the closing tag, with
+   `size` not enforced, and only a file path (not a string) can carry a non-UTF-8 payload; a plain key after a group array, an
+   unterminated data section and an unterminated string all give an empty data set without an error, so plain keys go before
+   `fonts::`. Not built: the adapter for embedded raw blocks, line-metric overrides, and weight and style selection (the bold and italic partners are carried as data only). Data: a def with an id,
    its `.ttf` by `source_ref` path or `source_raw` block, face, metric overrides, weights, fallbacks by id, missing glyph. Code: a chain search with the once-only rule and a run
    split in `shape` and `layout`. Tests: the chain order as a property (a character found in the first font that has it,
    never in a later one), cycles terminate, the measure and the drawing still agree bit for bit across a font change.

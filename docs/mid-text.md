@@ -23,8 +23,8 @@ What this slice is, against the A4 text of the roadmap:
   bold and italic partners) and a library that loads them, reporting what cannot load. Both are still without a
   dependency.
 - **Not built yet:** the editor's use of this measure, hinting (A10 and D5), ligatures, GPOS kerning, marks,
-  right-to-left, Indic and CJK shaping, UAX 14 line breaking, system fonts, and reading definitions from a `.mdix`
-  file. See "Not built yet".
+  right-to-left, Indic and CJK shaping, UAX 14 line breaking and system fonts. See "Not built yet". Since 2026-12-09 the
+  reader from a `.mdix` `fonts::` list to definitions is the crate `mid-text-mdix` (`docs/mid-text-mdix.md`).
 
 ## Decisions
 
@@ -211,8 +211,9 @@ partners and the general list by name, so a name may refer to a later definition
 
 **Decisions:**
 - **Plain data, no reader.** The crate keeps no dependency, so it does not read `.mdix`. A definition is what a `fonts::`
-  list in a `.mdix` file says (`docs/research-ui-text-assets.md`, "Loading"); an adapter in a crate that has DixScript
-  produces the definitions, and the host decides how a path is read and where a raw block is kept, through `bytes`.
+  list in a `.mdix` file says (`docs/research-ui-text-assets.md`, "Loading"); since 2026-12-09 the crate `mid-text-mdix`
+  (`docs/mid-text-mdix.md`) produces the definitions and loads them, and the host decides how a path is read and where a
+  raw block is kept, through `bytes`.
 - **A definition that cannot load is left out and reported, as `msx` does for a shader.** The events are `DuplicateId`
   (the first definition wins), `SourceMissing`, `BadFont` (with the `FontError`), `UnknownFallback`, `UnknownPartner` and
   `UnknownGeneralFallback`, in the order loading, then fallbacks and partners definition by definition, then the general
@@ -258,7 +259,8 @@ test and is caught.
 - **Line breaking beyond spaces** (UAX 14), and a tab that expands.
 - **Fonts:** CFF outlines, TrueType collections beyond the first font, Apple's `kern` table, `OS/2` metrics, variable
   fonts, system fonts, bold and italic selection (the partners are in `defs.rs`, nothing reads them), line-metric
-  overrides, and reading definitions from a `.mdix` file.
+  overrides. Reading definitions from a `.mdix` file is built in `mid-text-mdix` (`docs/mid-text-mdix.md`), without
+  `face`, `metrics` and `missing_glyph`.
 - **A cache for shaping and layout.** Both are pure functions, so one can be added without a change of interface.
 
 ## Verification status

@@ -1,0 +1,20 @@
+[package]
+name        = "mid-text-mdix"
+version     = "0.1.0"
+edition     = "2021"
+description = "Reads the fonts:: list of a .mdix file into mid-text font definitions and loads them. The schema reader is source-neutral; the DixScript adapter is an optional feature."
+
+[lib]
+name = "mid_text_mdix"
+crate-type = ["lib"]
+
+[features]
+default   = ["dixscript"]
+dixscript = ["dep:dixscript"]
+
+[dependencies]
+mid-text  = { path = "../mid-text" }
+dixscript = { version = "1.0.0", default-features = false, optional = true }
+
+[lints]
+workspace = true
