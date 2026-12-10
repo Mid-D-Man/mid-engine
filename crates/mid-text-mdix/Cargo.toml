@@ -2,7 +2,7 @@
 name        = "mid-text-mdix"
 version     = "0.1.0"
 edition     = "2021"
-description = "Reads the fonts:: list of a .mdix file into mid-text font definitions and loads them. The schema reader is source-neutral; the DixScript adapter is an optional feature."
+description = "Reads the fonts:: list, the styles:: list and lists of styled spans of a .mdix file into mid-text data, and loads the fonts. The schema reader is source-neutral; the DixScript adapter is an optional feature."
 
 [lib]
 name = "mid_text_mdix"

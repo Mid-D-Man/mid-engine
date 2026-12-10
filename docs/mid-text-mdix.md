@@ -7,6 +7,10 @@ Reads the `fonts::` list of a `.mdix` file into the font definitions of `mid-tex
 definition that cannot be read, or whose bytes cannot be found or are not a font, is left out and reported as an event;
 it never stops the others, as `msx` treats a shader it cannot load.
 
+Since 2026-12-10 it also reads the `styles::` list and lists of `{ text, style }` records into the styled-span data of
+`mid-text` (`SpanDef`, `StyleDef`; `docs/mid-text.md`, sections `styles.rs` and `rich.rs`), which is option A of the markup
+question in `docs/research-ui-text-assets.md`: styled text is data, with nothing parsed at run time.
+
 Written 2026-12-09 as the first step after the font fallback chain. It answers the maintainer's wish of 2026-12-06 that
 fonts are plain `.ttf` files described in DixScript and loaded the way `msx` loads shaders (`docs/research-ui-text-assets.md`).
 
@@ -62,6 +66,19 @@ fonts are plain `.ttf` files described in DixScript and loaded the way `msx` loa
 - **Fallback, partner and general names are not checked here.** Whether a name is a loaded font is known only after loading,
   so `FontLibrary::build` decides and reports it (`UnknownFallback`, `UnknownPartner`, `UnknownGeneralFallback`).
 
+- **Styled spans are read here too (2026-12-10).** The `styles::` list and a list of `{ text, style }` records (option A of
+  `docs/research-ui-text-assets.md`, confirmed by the maintainer) become `mid_text::StyleDef` and `SpanDef`, with the same
+  rules as the fonts: nothing fails as a whole, a record that cannot be used is left out and says why in an event. The
+  spans of `.mdix` are written with one QuickFunc for each style, `~key<object>(t<string>) { return { text = t, style = "key" } }`,
+  and a `plain(...)` wrapper for the unstyled pieces, because a DixScript group array holds one type. Checked on the
+  published 1.0.0, which has `@QUICKFUNCS` [run]. A `#rrggbb` or `#rrggbbaa` literal arrives as a hex color string and is read as
+  `0xRRGGBBAA` (`parse_color`). A color may also be written as a string.
+- **A missing `styles` list is not an event, a missing spans list is.** A text may use no styles, so an empty sheet is a normal
+  file (`fonts` is what tells a file that DixScript emptied). The caller names the key of a span list, and a key that is not
+  there is `NoSpansList` for that key.
+- **A bad span `style` keeps the text.** A span whose `style` has the wrong type is kept with the text's own style and reported,
+  so text is never lost for a styling mistake; a span with no `text` string is left out.
+
 ## The fonts schema
 
 ```
@@ -87,6 +104,36 @@ Plain keys come first. Both keys are read from the top of the data section.
 | `face`, `metrics`, `missing_glyph` | in the design, not read yet (`UnusedField`) |
 
 `general_fallbacks` is a list of font ids tried after a font's own fallbacks, for every text.
+
+## The styles and spans schema
+
+```
+@CONFIG( version -> "1.0.0" )
+@QUICKFUNCS(
+  ~plain<object>(t<string>) { return { text = t } }
+  ~key<object>(t<string>) { return { text = t, style = "key" } }
+  ~bad<object>(t<string>) { return { text = t, style = "bad" } }
+)
+@DATA(
+  styles::
+    { id = "key", color = #ffc040, bold = true, underline = true },
+    { id = "bad", color = #ff4040cc, highlight = #00000080, scale = 1.5 }
+  hint:: plain("Press "), key("Play"), plain(", then fix the "), bad("red"), plain(" warnings")
+)
+```
+
+| Style field | Meaning |
+|---|---|
+| `id` | required, non-empty string; the name spans use |
+| `font` | the id of a font; left out keeps the text's font |
+| `size` | an em size in pixels; beats `scale` |
+| `scale` | a multiple of the text's size |
+| `color`, `highlight` | `#rrggbb` or `#rrggbbaa` |
+| `bold`, `italic` | the font's bold or italic partner (a `bold` and an `italic` in the fonts list) |
+| `underline`, `strike` | a line under or through the span |
+
+A span record has `text` (a string, which may be empty) and `style` (a style id, optional). The key of a span list is the
+caller's (`hint` above).
 
 ## Modules
 
@@ -143,17 +190,42 @@ embedded blocks, a block not given, a missing file, a directory, six paths that 
 up from below, a bare `..`, an absolute path, `.` and `./`), no base directory, bytes that are not a font, an unknown
 fallback, a repeated id, the order of `messages`, and every source event as a sentence.
 
+### `rich.rs`
+
+**What it does:** `read_styles(&Value) -> StylesRead` (the `styles` list into `StyleDef`s), `read_spans(&Value, key) ->
+SpansRead` (a list of `{ text, style }` records into `SpanDef`s), `parse_color`, and the events `StyleReadEvent` and
+`SpanReadEvent`. The key constant is `STYLES_KEY`.
+
+**Decisions:** see "Styled spans are read here too" above. Numbers may be integers or floats (`size = 18`, `scale = 1.25`). A
+null field is not given. A name that is not in the schema is an event and has no effect; there is no list of fields that
+are "not used yet" for styles, since every field of the schema is used.
+
+**Tests:** `tests/rich.rs`, 16 tests on hand-built trees: colors in both lengths and both cases and eleven strings that are
+not colors; a style with only an id and one with every field; false flags and nulls; the order of the list; no `styles` list
+as an empty sheet; a `styles` that is not a list; items that are not records and records with no usable id; every bad field
+with its type; an empty font and an unreadable color; names not in the schema; spans in order with their styles; a missing
+or wrong span list by key; bad span records by place; a bad style name keeping the text; and every event as a sentence.
+
 ### `dix.rs` (feature `dixscript`)
 
 **What it does:** `from_dix` (a `DixValue` to a `Value`; fields of a record sorted by name because DixScript gives a hash map; a
 date, timestamp, blob, regex or color becomes a string and an enum value the name of its variant), `root_value` (the two
 entries the reader takes, when the file has them), `fonts_from_str`, `fonts_from_file` (the file's directory becomes the base
-of every `source_ref`) and `load_fonts_file`. `DixError` is `Io` or `Source`.
+of every `source_ref`) and `load_fonts_file`. Since 2026-12-10 also `root_value_of(data, keys)` (the fixed two keys of `root_value` made general),
+`rich_from_str(source, span_keys)` and `rich_from_file(path, span_keys)`, which load the source once and give a `RichRead`
+(the `styles` list and one `SpansRead` for each key asked). `DixError` is `Io` or `Source`.
 
 **Decisions:** a file is read to a string and passed to `load_from_str`, the entry `mid-ui-mxui` uses; there is no `@IMPORTS`
 here.
 
-**Tests:** `tests/dixscript_e2e.rs`, 12 tests through the published crate: a real file read into definitions (the `face`
+**Tests:** `tests/dixscript_rich_e2e.rs`, 8 tests through the published crate with real QuickFuncs: a file read into styles and
+spans (colors, flags, `scale`, five spans in order); a span key the file lacks as an event for that key only; a file with
+no styles list; a bad color reported and the style kept; source DixScript refuses and a file that is not there; a file read
+from disk; **fonts, styles and spans of one file loaded, resolved against the loaded fonts and laid out** (the bold span in
+the partner font, orange and underlined, the 1.5 times span at 15 pixels with its highlight, the advances of all 37 glyphs
+and the line box worked out by hand); and a span read from a file equal to one built in code.
+
+`tests/dixscript_e2e.rs`, 12 tests through the published crate: a real file read into definitions (the `face`
 field reported as unused), the root the adapter builds and its sorted fields, the empty data set that a plain key after the
 list produces, a file with no general list, five sources that DixScript refuses with their messages, the two sources that it
 reads as empty data, the `@RAW` section that 1.0.0 refuses (pinned: the test is replaced when the dependency moves), a
@@ -165,6 +237,7 @@ through `from_dix`, and the bundled DejaVu loading through a `source_ref`.
 - **The raw adapter**: reading `@RAW` blocks of format `ttf` from a `.mdix` file into `FontFile::with_raw`, which waits for a
   published DixScript that has the section and, ideally, a public entry that takes bytes.
 - **`face`, `metrics`, `missing_glyph`**: no field in `FontDef` yet (`docs/mid-text.md`, section `defs.rs`, "Not built").
+- **Spans on screen.** The lowering of resolved spans to paint items is the next slice (`docs/mid-text.md`, "Not built yet").
 - **A host that uses it.** The Android host and the editor still load one font by path in C. The next step is for them to read
   a `.mdix` file, which also needs a second font on the CPU path and a way to get the file and fonts into the Android package.
 - **The import command** (`mid font import`, reading a `.ttf` and writing its `.mdix` definition) and the per-asset `.mdix`
@@ -173,8 +246,8 @@ through `from_dix`, and the bundled DejaVu loading through a `source_ref`.
 
 ## Verification status
 
-- **Tests:** 51 pass on x86_64, rustc 1.97.1 (12 end to end, 14 load, 5 payload, 20 read); the crate also builds and tests with
-  `--no-default-features`. [run]
+- **Tests:** 75 pass on x86_64, rustc 1.97.1 (12 and 8 end to end, 14 load, 5 payload, 20 read of fonts, 16 read of styles and
+  spans); the crate also builds and tests with `--no-default-features` (the end-to-end files are compiled out). [run]
 - **Clippy:** clean with `--all-targets --no-deps -- -D warnings`. [run]
 - **Mutants:** 39 hand-made mutants (the empty, null and type checks; both sources; the order of events and of fallbacks;
   every path rule; each line-break and size rule of `raw_payload`; the base directory; sorted fields; the general key), run by
@@ -184,6 +257,9 @@ through `from_dix`, and the bundled DejaVu loading through a `source_ref`.
   and `a_bad_fallback_entry_is_left_out_by_place_and_the_others_stay` now pin them, and all 39 are caught. Three edits of the first
   batch were not mutants (one changed nothing, two did not compile because an array length is part of its type) and were redone
   correctly. [run]
+- **Mutants of the styles and spans reader:** 16 hand-made (the color parser's alpha, length and digit check; numbers read as
+  zero; an empty id; unknown fields of both kinds; the field lists; flags; bad colors; the style and span keys the adapter
+  loads), all caught on the first run. [run]
 - **wasm32:** `cargo check --target wasm32-unknown-unknown` passes with and without the `dixscript` feature. Checked, not run;
   a page has no file system, so `source_ref` fonts can only come through `with_raw` there. [run]
 - **Not run:** the new workflow on CI, a 32-bit build or the phone, rustc 1.75 (the published `dixscript` needs 1.85), and any use

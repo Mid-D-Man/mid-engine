@@ -14,6 +14,7 @@ use dixscript::Runtime::{DixData, DixLoadOptions, DixLoader, DixValue};
 
 use crate::file::{FontFile, FontLoad};
 use crate::read::{FONTS_KEY, GENERAL_KEY};
+use crate::rich::{read_spans, read_styles, SpansRead, StylesRead, STYLES_KEY};
 use crate::value::Value;
 
 /// Why a fonts file could not be read at all. A file that reads but has bad records is not an error; the records say so in events.
@@ -65,11 +66,11 @@ pub fn from_dix(value: &DixValue) -> Value {
     }
 }
 
-/// The root the schema reader takes, made of the two entries of a loaded file that it reads. An entry the file lacks is left out, and
-/// the reader says so.
-pub fn root_value(data: &DixData) -> Value {
+/// The root a schema reader takes, made of the entries of a loaded file under `keys`. An entry the file lacks is left out, and the
+/// reader says so where it matters.
+pub fn root_value_of(data: &DixData, keys: &[&str]) -> Value {
     let mut entries = Vec::new();
-    for key in [FONTS_KEY, GENERAL_KEY] {
+    for key in keys {
         if let Some(value) = data.get_value(key) {
             entries.push((key.to_string(), from_dix(value)));
         }
@@ -77,10 +78,42 @@ pub fn root_value(data: &DixData) -> Value {
     Value::Object(entries)
 }
 
+/// The root the fonts reader takes: the `fonts` and `general_fallbacks` entries.
+pub fn root_value(data: &DixData) -> Value {
+    root_value_of(data, &[FONTS_KEY, GENERAL_KEY])
+}
+
+fn load(source: &str) -> Result<DixData, DixError> {
+    DixLoader::new_silent().load_from_str(source, &DixLoadOptions::new()).map_err(DixError::Source)
+}
+
+/// The styles and the span lists of a `.mdix` file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RichRead {
+    /// The `styles` list.
+    pub styles: StylesRead,
+    /// One result for each key that was asked for, in the order asked.
+    pub spans: Vec<(String, SpansRead)>,
+}
+
+/// Reads the `styles` list of `.mdix` source text and the lists of spans under `span_keys`. The source is loaded once.
+pub fn rich_from_str(source: &str, span_keys: &[&str]) -> Result<RichRead, DixError> {
+    let data = load(source)?;
+    let mut keys = vec![STYLES_KEY];
+    keys.extend_from_slice(span_keys);
+    let root = root_value_of(&data, &keys);
+    Ok(RichRead { styles: read_styles(&root), spans: span_keys.iter().map(|k| (k.to_string(), read_spans(&root, k))).collect() })
+}
+
+/// Reads a `.mdix` file as [`rich_from_str`] does.
+pub fn rich_from_file(path: &Path, span_keys: &[&str]) -> Result<RichRead, DixError> {
+    let source = std::fs::read_to_string(path).map_err(|e| DixError::Io { path: path.display().to_string(), message: e.to_string() })?;
+    rich_from_str(&source, span_keys)
+}
+
 /// Reads `.mdix` source text. `source_ref` paths need a base directory, which [`FontFile::with_base_dir`] sets.
 pub fn fonts_from_str(source: &str) -> Result<FontFile, DixError> {
-    let data = DixLoader::new_silent().load_from_str(source, &DixLoadOptions::new()).map_err(DixError::Source)?;
-    Ok(FontFile::from_value(&root_value(&data)))
+    Ok(FontFile::from_value(&root_value(&load(source)?)))
 }
 
 /// Reads a `.mdix` file. Its directory is the base of every `source_ref`.

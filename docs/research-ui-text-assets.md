@@ -341,7 +341,7 @@ so styling must be opt-in and plain strings must stay plain. Three things were t
 
 So the options are:
 
-- **A. Spans as `.mdix` data, nothing parsed at run time (recommended now).** A rich text is a list of `{ text, style, ... }`
+- **A. Spans as `.mdix` data, nothing parsed at run time (recommended now; chosen by the maintainer 2026-12-10, reader and layout built the same day: `docs/mid-text-mdix.md`, `docs/mid-text.md`).** A rich text is a list of `{ text, style, ... }`
   records. In `.mdix` they are written with per-style QuickFuncs; from code they come from a small builder
   (`Span::new("Play").style("key")`), so a string built with `format!` is styled without any parsing. Styles are defs with ids
   in the same file, as `msx` does for shaders and as the font defs above do. It needs no markup parser in the engine, never

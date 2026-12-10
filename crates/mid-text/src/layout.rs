@@ -99,7 +99,7 @@ fn layout_lines(hard_lines: Vec<(Vec<ShapedGlyph>, Vec<bool>)>, ascent: f32, lin
 }
 
 /// The widest word of one shaped hard line, a word being a stretch of glyphs that are not spaces, summed left to right.
-fn widest_word(glyphs: &[ShapedGlyph], spaces: &[bool]) -> f32 {
+pub(crate) fn widest_word(glyphs: &[ShapedGlyph], spaces: &[bool]) -> f32 {
     let mut widest = 0.0f32;
     let mut i = 0;
     while i < glyphs.len() {
@@ -127,7 +127,7 @@ pub(crate) fn min_content_width_in(fonts: &Fonts, style: &TextStyle, text: &str)
 
 /// Greedy first-fit breaking of one hard line into `(start, end)` glyph ranges. Spaces between words stay on the line; the spaces at a soft
 /// break are dropped; the spaces at the start of the hard line stay; a word that does not fit alone still takes a line to itself.
-fn wrap(glyphs: &[ShapedGlyph], spaces: &[bool], max_width: f32) -> Vec<(usize, usize)> {
+pub(crate) fn wrap(glyphs: &[ShapedGlyph], spaces: &[bool], max_width: f32) -> Vec<(usize, usize)> {
     let n = glyphs.len();
     let mut out = Vec::new();
     let adv = |a: usize, b: usize| -> f32 {

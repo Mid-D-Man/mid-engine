@@ -20,7 +20,7 @@ phone, has not been collected.
 |---|---|
 | `mid-ui` | 1,018 lines in eight files: an arena `Tree`, `layout::compute`, `hit_test`, `build_draw_list`; generic over `f32` and `f64`; no recursion; 62 tests and 12 hand-made mutants caught; `cargo check` for `wasm32` passes; does not build on Rust 1.75 because of `mid-math` [doc] |
 | `mid-ui-mxui` | 801 lines: a DixScript loader into a tree with strict fields, error paths and binding keys kept as metadata; 29 reader tests plus 9 fixture tests and 8 end-to-end tests; 18 mutants caught [doc] |
-| `mid-text-mdix` | built 2026-12-09 (`docs/mid-text-mdix.md`): reads the `fonts::` list of a `.mdix` file into `mid-text` font definitions and loads them, reporting what cannot be read or loaded; a source-neutral reader plus a DixScript 1.0.0 adapter; 51 tests, clippy clean, 39 mutants caught, wasm32 `cargo check` passes [run]; embedded `@RAW` fonts wait for a published DixScript with that section; not run on CI, 32-bit ARM or the phone, and no host uses it yet |
+| `mid-text-mdix` | built 2026-12-09 (`docs/mid-text-mdix.md`): reads the `fonts::` list of a `.mdix` file into `mid-text` font definitions and loads them, reporting what cannot be read or loaded; a source-neutral reader plus a DixScript 1.0.0 adapter; since 2026-12-10 also the `styles::` list and lists of `{ text, style }` spans (option A, QuickFuncs for the spans); 75 tests, clippy clean, mutants caught, wasm32 `cargo check` passes for the fonts part [run]; embedded `@RAW` fonts wait for a published DixScript with that section; not run on CI, 32-bit ARM or the phone, and no host uses it yet |
 | `mid-ui-wasm` and `web/ui` | A browser playground that paints the draw list with Canvas 2D; 10 logic tests and 12 `node --test` tests [doc] |
 | `mid-editor` | 4,304 lines on a real `mid-ecs` world: panels, reflection-driven inspector rows, hierarchy paging, play mode with snapshot and restore; 127 tests; its own paint list of five kinds, 36 bytes each [doc] |
 | `mid-editor-ffi` | 302 lines, 8 tests: the C API the host calls [doc] |
@@ -106,9 +106,11 @@ the roadmap, section "Decisions needed from the maintainer".
    2026-12-07 the font fallback chain is built in `mid-text` (a text over several fonts, the measure following it), with
    font definitions by id and a loader that reports what cannot load, the lowering of such a text into one glyph item per
    font run, and C calls to set the fallback lists. Built 2026-12-09: the reader from a `.mdix` `fonts::` list to
-   definitions (`mid-text-mdix`, `docs/mid-text-mdix.md`). Next in that line: styled spans as `.mdix` data (the maintainer
-   asked for `.mdix` syntax rather than inline tags; the research doc sets out what the DixScript compiler accepts and one
-   question), and a host that reads a `.mdix` font file instead of loading one font by path.
+   definitions (`mid-text-mdix`, `docs/mid-text-mdix.md`). Built 2026-12-10: styled spans as `.mdix` data (option A, the
+   maintainer's yes): style sheets and span resolution in `mid-text` (`styles.rs`), the layout of spans with mixed fonts and
+   sizes (`rich.rs`), and the reader in `mid-text-mdix`; 96 tests in `mid-text`, 75 in `mid-text-mdix`, mutants caught [run]. Next in
+   that line: the lowering of spans to paint items so they can be seen on the CPU path, and a host that reads a `.mdix`
+   font file instead of loading one font by path.
 2. **A3, the speed of the CPU backend: parked by the owner on 2026-12-03.** The backend is wired into the Android host
    and runs on the phone (the 32-bit ARM build draws its self-test scene to the pinned hash, and its picture is right).
    It is 3 to 7 times slower than raylib's drawing there, about 9 times slower than the sandbox on every part, and the

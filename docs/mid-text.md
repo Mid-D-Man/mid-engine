@@ -246,8 +246,72 @@ fonts that have the character. 17 hand-made mutants of the search, the stretches
 (one of them a hang, caught by the time limit), and one survivor, the kerning of the last glyph of a stretch, which got a
 test and is caught.
 
+### `styles.rs`
+
+**What it does:** styled spans as plain data (written 2026-12-10, after the maintainer's yes to option A of
+`docs/research-ui-text-assets.md`). A `SpanDef` is a piece of text and the name of a style (`SpanDef::new("Play").style("key")`
+builds one, so a string made with `format!` is styled without being parsed). A `StyleDef` is one named style: font id,
+`size` in pixels or `scale` of the text's size, color, `bold`, `italic`, `underline`, `strike` and a `highlight` color, every
+field optional. `StyleSheet::build(defs, lib)` looks fonts up in a `FontLibrary`; `StyleSheet::resolve(lib, base, base_look,
+spans)` turns spans into `Span`s, each a text, a `TextStyle` and a `Look` (color, underline, strike, highlight; the layout
+does not read it).
+
+**Decisions:**
+- **No markup and no parser.** A rich text is a list of records, never a string with tags, so a plain string (an entity name,
+  a path, a console line) is never misread, and no tag names are borrowed from TextMeshPro, as the maintainer asked
+  (2026-12-06, 2026-12-07). Like `defs.rs` the file is data and a resolver, and the reader is in `mid-text-mdix`.
+- **A style changes only what it says.** A field left out keeps what the text has. `size` (pixels) beats `scale` (a multiple of
+  the text's size), and `build` drops `scale` when both are given and says so. `underline` and `strike` are added to the
+  text's own and never taken away; a `highlight` replaces the text's. Provisional: that choice, and that a color is one `u32`
+  `0xRRGGBBAA` that this crate carries and never reads.
+- **Bold and italic are the font's partners.** `bold` takes `FontLibrary::bold_of` of the span's font and `italic` takes
+  `italic_of` of the result, so both together take the italic partner of the bold font. A font with no partner keeps itself
+  and says so; no weight is faked yet. Provisional.
+- **Events are reported once for a call.** Each unknown style name and each missing partner appears once however many spans use
+  it. `StyleEvent` is `DuplicateStyle` (first wins), `UnknownFont`, `BadSize`, `SizeAndScale`, `UnknownStyle` and `NoPartner`.
+  Nothing fails: a bad style is kept with what can be used.
+
+**Tests:** `tests/styles.rs`, 14 tests on fonts written for the test: a span with no style and a style that changes nothing;
+each field changing only itself; underline and strike added to the text's and never removed; size over scale and scale times
+the base; bold, italic and both in order, with the missing partner of the bold font; a style that gives a font and a
+partner; unknown styles and missing partners reported once however many spans use them; text and order kept; duplicates;
+an unknown font; sizes that are zero, negative, NaN or infinite; and every event reading as a sentence.
+
+### `rich.rs`
+
+**What it does:** `layout_spans(fonts, spans, max_width) -> Option<RichLayout>`. Each span is shaped on its own at its own
+size over the font chain of its font (`shape_segment_chain`, as `layout_in` does); the glyphs of a hard line from all spans
+are broken at spaces by the plain layout's own `wrap` and `widest_word` (now `pub(crate)` in `layout.rs`), so a word may run
+through several spans. `RichLayout` holds the glyphs, the span index of every glyph (`owners`) and the lines, each with its
+width, its `top`, its `baseline` and its box `height`.
+
+**Decisions:**
+- **A line box is as high as its spans make it.** Its ascent is the largest ascent of the spans that have a glyph on it, the
+  space below the baseline is the largest of their line heights less their ascents, and the box is the two added. Two fonts
+  with ascents 8 and 4 and 3 and 6 below (at size 10) make a line that is 8 above and 6 below, not the 11 of either. Each
+  wrapped line takes only the spans that are on it. Provisional; it is what a line of mixed sizes needs, and TextMeshPro's
+  rule was not read.
+- **An empty line takes its box from the span that holds its line break**, and the empty last line from the last span. With no
+  spans the layout is one line of no height; an empty span still gives its font's box.
+- **Kerning never crosses the edge of two spans**, as it never crosses a change of font. "AV" in two spans is as wide as "A"
+  plus "V" and wider than "AV" in one.
+- **One span is the plain layout.** The glyphs, line breaks and line widths equal `layout_in`'s, and the baselines and the
+  height equal them within 0.001 px (the tops are a running sum and not `k * line_height`).
+- **Left aligned, no measure yet.** `RichLayout::width()` is the widest line. A `TextMeasure` for spans (min-content, wrapped
+  height) is not built.
+
+**Tests:** `tests/rich.rs`, 15 tests: one span equal to the plain layout over six texts and five widths on DejaVu; two spans of
+one style cut at five places laying out like one text; kerning not crossing a span edge; a word through spans wrapping as
+one word with the right owners; the line box of two fonts worked out by hand; each wrapped line taking its own spans; two
+sizes; empty lines from the span that holds the break (including a break that is not in the last span) and the empty last
+line; no spans and empty spans; a font not in the set; the width rules (NaN, a width under the widest word); hard breaks and
+clusters counted across spans; and fallback fonts.
+
 ## Not built yet
 
+- **Rich text beyond layout.** The lowering of spans to paint items (a glyph item for each run of a span, rectangles for
+  highlight, underline and strike), a `TextMeasure` for spans, links, inline sprites, fake italic and bold, and kerning across
+  the edge of two spans.
 - **The rest of A4.** Built since 2026-12-05, in `mid-paint-cpu` and not here (`docs/mid-paint-cpu.md`, section
   `text.rs`): glyph masks drawn through `mid-raster` and cached, the glyph-run paint kind (kind 5) with the glyph pool, and
   the lowering pass from text items, since 2026-12-06 the C interface reading them, and the host drawing and measuring its
@@ -267,7 +331,10 @@ test and is caught.
 
 - **67 tests pass** (sandbox, x86_64, rustc 1.97.1): 4 against Skrifa, 3 against fontdue and zeno, 16 on hand-built
   fonts, 11 on the measure and 3 on damaged files, as at the first slice [run]; since 2026-12-07 also 19 on the fallback
-  chain and 11 on font definitions [run].
+  chain and 11 on font definitions [run]; since 2026-12-10 also 14 on style sheets and 15 on span layout, 96 in all [run].
+- **Mutants of `styles.rs` and `rich.rs`:** 37 hand-made, 36 caught and one equivalent (the order in which `resolve` tries
+  `size` and `scale`, which cannot matter because `build` never leaves both). One test was added before the run (a line
+  break held by a span that is not the last) so the break-owner rule could be told from the last-span rule [run].
 - **Oracles:** everything described in the sections `font.rs` and `glyf.rs` matches Skrifa exactly: units per em, glyph
   count and vertical metrics; the character map for all 1,114,112 code points; all 6,253 advances; all 6,190 outlines.
   Kerning matches fontdue for every Latin pair. Coverage is within 13 of 255 of fontdue and 16 of zeno at any pixel [run].
