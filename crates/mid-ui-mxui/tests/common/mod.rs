@@ -185,7 +185,9 @@ pub fn hit_name(l: &Loaded<f32>, x: f32, y: f32) -> Option<String> {
     hit::hit_test(&l.tree, Point::new(x, y)).and_then(|id| l.meta.get(&id)).and_then(|m| m.name.clone())
 }
 
-fn assert_rects(l: &Loaded<f32>, want: &[(&str, (f32, f32, f32, f32))]) {
+type RectTuple = (f32, f32, f32, f32);
+
+fn assert_rects(l: &Loaded<f32>, want: &[(&str, RectTuple)]) {
     for (name, rect) in want {
         assert_eq!(rect_of(l, name), *rect, "rect of `{name}`");
     }

@@ -106,7 +106,9 @@ the roadmap, section "Decisions needed from the maintainer".
    2026-12-07 the font fallback chain is built in `mid-text` (a text over several fonts, the measure following it), with
    font definitions by id and a loader that reports what cannot load, the lowering of such a text into one glyph item per
    font run, and C calls to set the fallback lists. Built 2026-12-09: the reader from a `.mdix` `fonts::` list to
-   definitions (`mid-text-mdix`, `docs/mid-text-mdix.md`). Built 2026-12-10: styled spans as `.mdix` data (option A, the
+   definitions (`mid-text-mdix`, `docs/mid-text-mdix.md`). Decided 2026-12-10: one format, `.mdix`, for the UI tree, fonts, styles and styled text, in one file or several, with
+   `mid-ui-mxui` to use `mid-text` (`docs/mid-ui-mxui.md`, Decisions; a combined file is read by both readers in
+   `crates/mid-ui-mxui/tests/combined_mdix.rs`). Built 2026-12-10: styled spans as `.mdix` data (option A, the
    maintainer's yes): style sheets and span resolution in `mid-text` (`styles.rs`), the layout of spans with mixed fonts and
    sizes (`rich.rs`), and the reader in `mid-text-mdix`; 96 tests in `mid-text`, 75 in `mid-text-mdix`, mutants caught [run]. Next in
    that line: the lowering of spans to paint items so they can be seen on the CPU path, and a host that reads a `.mdix`

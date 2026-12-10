@@ -117,6 +117,15 @@ fn an_enum_of_the_wrong_type_is_reported_at_its_path() {
 fn missing_root_and_broken_source_are_distinct_errors() {
     let e = load_str::<f32>(NO_ROOT).err().unwrap();
     assert_eq!(e.kind, MxErrorKind::MissingRoot);
-    let e = load_str::<f32>("@DATA(").err().unwrap();
+    // A source DixScript refuses: text that is not in a section.
+    let e = load_str::<f32>("hello").err().unwrap();
     assert!(matches!(e.kind, MxErrorKind::Source(_)));
+}
+
+// DixScript 1.0.0 does not refuse every broken source: an unterminated data section reads as an empty data set with no error, so the
+// loader finds no root. This pins that; if DixScript starts refusing such sources the test fails, which is an improvement to adopt.
+#[test]
+fn an_unterminated_data_section_reads_as_empty_and_is_a_missing_root() {
+    let e = load_str::<f32>("@DATA(").err().unwrap();
+    assert_eq!(e.kind, MxErrorKind::MissingRoot);
 }

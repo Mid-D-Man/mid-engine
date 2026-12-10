@@ -79,6 +79,12 @@ fonts are plain `.ttf` files described in DixScript and loaded the way `msx` loa
 - **A bad span `style` keeps the text.** A span whose `style` has the wrong type is kept with the text's own style and reported,
   so text is never lost for a styling mistake; a span with no `text` string is left out.
 
+- **One format: `.mdix`, one file (maintainer, 2026-12-10).** The fonts, styles and spans are not a format of their own and
+  are not in a file of their own: the same `.mdix` file may hold the UI tree that `mid-ui-mxui` reads, and each reader takes its
+  own keys. Tested on the real `.mxui` fixture with the text groups before and after `root::`
+  (`crates/mid-ui-mxui/tests/combined_mdix.rs`) [run]. The tree of `mid-ui-mxui` and this crate's `Value` are two source-neutral
+  value trees for one language; a shared one is not built.
+
 ## The fonts schema
 
 ```

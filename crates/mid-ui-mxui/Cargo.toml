@@ -16,5 +16,10 @@ dixscript = ["dep:dixscript"]
 mid-ui    = { path = "../mid-ui" }
 dixscript = { version = "1.0.0", default-features = false, optional = true }
 
+# The two readers of one .mdix file meet in tests/combined_mdix.rs.
+[dev-dependencies]
+mid-text      = { path = "../mid-text" }
+mid-text-mdix = { path = "../mid-text-mdix" }
+
 [lints]
 workspace = true

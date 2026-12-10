@@ -55,6 +55,17 @@ to use.
   quadratic. `from_dix`, the adapter's value conversion, is recursive, and
   its depth is bounded by what the DixScript parser accepts.
 
+- **One format: `.mdix` (maintainer, 2026-12-10).** The UI tree, the fonts, the styles and the styled text are all `.mdix`;
+  there is no second file format, and a file may hold any of them (`mid-text-mdix` reads the `fonts::` and `styles::` lists and
+  span lists, this crate reads `root::`, `docs/mid-text-mdix.md`). `.mxui` is the name this crate's fixtures and examples
+  still carry, and what to do with the name and the extension is not settled. Each reader takes its own keys and ignores the
+  others, and the span QuickFuncs go in the same `@QUICKFUNCS` section as the node ones. Checked on the published DixScript
+  1.0.0 with the real fixture and the text groups before and after `root::` (`tests/combined_mdix.rs`, below) [run]. The same
+  rule as for fonts holds: a plain `key = value` after a group array makes DixScript drop the whole data section without an
+  error, so plain keys come first. Each reader loads the source on its own, so a file read by both is parsed twice;
+  one parse shared by the readers is not built. The node's `text` is still a plain string: `mxui` does not read spans or
+  styles yet, and how a node names its spans is open (below).
+
 ## The `.mxui` schema
 
 `root` is one node: either a group array (`root::`) with exactly one item, or a
@@ -117,9 +128,15 @@ enums), `parse_str` (source to root value plus enum tables, no tree) and
 timestamps, blobs and regexes become strings so they fail as type errors where
 used. Imports in the source resolve through the file system, so keep files
 self-contained, especially on wasm.
-**Tests:** `tests/dixscript_e2e.rs` (8 tests) loads the fixture files below
+**Tests:** `tests/dixscript_e2e.rs` (11 tests) loads the fixture files below
 through the real parser and holds them to the same assertions as their
 hand-built twins.
+`tests/combined_mdix.rs` (4 tests, dev-dependencies on `mid-text` and `mid-text-mdix`) reads the real fixture with the span
+QuickFuncs, `fonts::`, `styles::` and a `hint::` span list added, with the text groups after and before `root::`: the tree
+is the same as without them (node count, ids, text of every node), the fonts and styles and spans read with no events, and
+the spans spell the words of the fixture's own `hint` node. A fourth test reads the fixture with no text data through the
+text readers, which report the missing lists and do not fail. The first two tests were seen to fail when a plain key was
+added after the text groups, and pass again without it [run].
 
 ## Test fixtures
 
@@ -159,10 +176,13 @@ The playground page (`docs/mid-ui-wasm.md`) loads these same files.
 Hot reload (the watcher belongs to the host; dixscript ships a native
 `HotReloadWatcher`), file loading helpers, a theme/token system, shared enum
 files (see Decisions), widget behavior for `kind`, events, text and image
-nodes, and a loader for DixScript 2.0.
+nodes, and a loader for DixScript 2.0. Also: nodes that use `mid-text` (measure the text and draw its spans), which needs a way
+for a node to name its spans (an inline list in the node's `text` field, or the key of a span list in the same file), a
+single parse shared by the readers of one file, and a decision on the `.mxui` name.
 
 ## Verification status
 
+- One file for both readers: 4 tests in `tests/combined_mdix.rs` pass (rustc 1.97.1 sandbox, published `dixscript` 1.0.0) [run].
 - Schema reader: 29 tests plus 9 fixture-expectation tests pass (rustc 1.97.1
   sandbox), and 18 hand-made mutants (12 on the reader, 6 on enum decoding) (child order, field targets, hash variant,
   short-color digits, shared bind names, duplicate ids, inset order, unknown
@@ -223,12 +243,16 @@ file's declared enums (`EnumTables`, `build_with`, `parse_str`), keeping real
 enum values working, adding tests for both forms, and making the e2e and
 playground failures print what the parser returned.
 
-### `dixscript_e2e`: `missing_root_and_broken_source_are_distinct_errors` fails (found 2026-11-26, not fixed)
+### `dixscript_e2e`: `missing_root_and_broken_source_are_distinct_errors` failed (found 2026-11-26, fixed 2026-12-10)
 
-On an untouched clone of `main`, in the sandbox (rustc 1.97.1, the `dixscript`
-version `Cargo.lock` resolves there), `cargo test -p mid-ui-mxui --test
-dixscript_e2e` passes 9 tests and fails this one. The assertion at line 121
-expects the source `@DATA(` to come back as `MxErrorKind::Source(_)` and gets
-another kind. The cause was not investigated: it may be a change in what the
-`dixscript` parser reports for that input, or the loader mapping an error to the
-wrong kind. The other nine e2e tests and all 94 other `mid-ui-mxui` tests pass.
+On an untouched clone of `main`, in the sandbox (rustc 1.97.1, the published `dixscript` 1.0.0), the test passed 9 of 10 and
+failed here: the assertion at line 121 expected the source `@DATA(` to come back as `MxErrorKind::Source(_)`. Cause, found
+2026-12-10 while building `mid-text-mdix` [run]: DixScript 1.0.0 does not refuse an unterminated data section (or an
+unterminated string, or a plain key after a group array): it returns an empty data set and no error, so the loader found no
+`root` and answered `MissingRoot`. The loader was right; the test's example of a broken source was not. The test now uses
+`hello` (text outside a section, which DixScript does refuse with "Expected section keyword"), and a new test,
+`an_unterminated_data_section_reads_as_empty_and_is_a_missing_root`, pins the other behavior.
+
+### `tests/common/mod.rs`: clippy `type_complexity` (found and fixed 2026-12-10)
+
+`cargo clippy -p mid-ui-mxui --all-targets -- -D warnings` stopped on the tuple type of `assert_rects`; a `RectTuple` alias fixes it.
