@@ -309,9 +309,8 @@ clusters counted across spans; and fallback fonts.
 
 ## Not built yet
 
-- **Rich text beyond layout.** The lowering of spans to paint items (a glyph item for each run of a span, rectangles for
-  highlight, underline and strike), a `TextMeasure` for spans, links, inline sprites, fake italic and bold, and kerning across
-  the edge of two spans.
+- **Rich text beyond layout.** A `TextMeasure` for spans, links, inline sprites, fake italic and bold, and kerning across
+  the edge of two spans. The lowering of spans to paint items is built (`lower_spans` in `mid-paint-cpu`, 2026-12-10).
 - **The rest of A4.** Built since 2026-12-05, in `mid-paint-cpu` and not here (`docs/mid-paint-cpu.md`, section
   `text.rs`): glyph masks drawn through `mid-raster` and cached, the glyph-run paint kind (kind 5) with the glyph pool, and
   the lowering pass from text items, since 2026-12-06 the C interface reading them, and the host drawing and measuring its

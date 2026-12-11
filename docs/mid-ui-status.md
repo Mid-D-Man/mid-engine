@@ -110,9 +110,11 @@ the roadmap, section "Decisions needed from the maintainer".
    `mid-ui-mxui` to use `mid-text` (`docs/mid-ui-mxui.md`, Decisions; a combined file is read by both readers in
    `crates/mid-ui-mxui/tests/combined_mdix.rs`). Built 2026-12-10: styled spans as `.mdix` data (option A, the
    maintainer's yes): style sheets and span resolution in `mid-text` (`styles.rs`), the layout of spans with mixed fonts and
-   sizes (`rich.rs`), and the reader in `mid-text-mdix`; 96 tests in `mid-text`, 75 in `mid-text-mdix`, mutants caught [run]. Next in
-   that line: the lowering of spans to paint items so they can be seen on the CPU path, and a host that reads a `.mdix`
-   font file instead of loading one font by path.
+   sizes (`rich.rs`), and the reader in `mid-text-mdix`; 96 tests in `mid-text`, 75 in `mid-text-mdix`, mutants caught [run]. Built 2026-12-10, second slice:
+   the lowering of spans to paint items (`lower_spans` in `mid-paint-cpu`, 12 tests, drawn and checked pixel by pixel) and the
+   `spans` key of a node in `mid-ui-mxui` (the maintainer chose a key over an inline list). Next in that line: a text measure
+   for `mid-ui` nodes from `mid-text` and the playground drawing through the CPU backend (`web/mid-ui-wasm`, which today
+   draws node text with the browser's `fillText` and lays out with no text measure), then a host that reads a `.mdix` font file.
 2. **A3, the speed of the CPU backend: parked by the owner on 2026-12-03.** The backend is wired into the Android host
    and runs on the phone (the 32-bit ARM build draws its self-test scene to the pinned hash, and its picture is right).
    It is 3 to 7 times slower than raylib's drawing there, about 9 times slower than the sandbox on every part, and the

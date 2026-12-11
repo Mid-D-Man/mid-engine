@@ -213,6 +213,35 @@ fn metadata_is_kept_only_for_nodes_that_declare_some() {
 }
 
 #[test]
+fn spans_names_a_span_list_and_is_kept_as_metadata() {
+    let v = node(vec![(
+        "children",
+        kids(vec![node(vec![("id", text("hint")), ("spans", text("hint_spans"))]), node(vec![("spans", text("only_spans"))]), node(vec![("text", text("plain"))])]),
+    )]);
+    let l = build::<f32>(&v).unwrap();
+    let kids_of_root = l.tree.children(l.tree.root()).to_vec();
+    let hint = &l.meta[&l.names["hint"]];
+    assert_eq!((hint.spans.as_deref(), hint.text.as_deref()), (Some("hint_spans"), None));
+    // A node that declares nothing but `spans` still has metadata, and a node with only `text` has no `spans`.
+    let only = &l.meta[&kids_of_root[1]];
+    assert_eq!((only.spans.as_deref(), only.name.as_deref()), (Some("only_spans"), None));
+    let plain = &l.meta[&kids_of_root[2]];
+    assert_eq!((plain.spans.as_deref(), plain.text.as_deref()), (None, Some("plain")));
+    assert_eq!(l.meta.len(), 3);
+}
+
+#[test]
+fn a_node_with_text_and_spans_is_rejected_at_the_spans_path() {
+    let v = node(vec![("children", kids(vec![node(vec![("text", text("a")), ("spans", text("b"))])]))]);
+    let (path, kind) = err_of(&v);
+    assert_eq!(path, "root.children[0].spans");
+    assert_eq!(kind, MxErrorKind::TextAndSpans);
+    // Whichever comes first in the file.
+    let (path, kind) = err_of(&node(vec![("spans", text("b")), ("text", text("a"))]));
+    assert_eq!((path.as_str(), kind), ("root.spans", MxErrorKind::TextAndSpans));
+}
+
+#[test]
 fn bind_keys_are_fnv1a_32_and_const() {
     const HEALTH: BindKey = BindKey::of("player_health");
     assert_eq!(BindKey::of("").0, 0x811c_9dc5);
@@ -339,6 +368,7 @@ fn wrong_types_name_the_field_and_what_was_found() {
         ("clip", text("yes"), "bool", "string"),
         ("gap", text("2"), "number", "string"),
         ("id", int(7), "string", "int"),
+        ("spans", int(7), "string", "int"),
         ("background", text("#FFF"), "color", "string"),
         ("children", int(0), "array", "int"),
     ];
@@ -379,6 +409,8 @@ fn errors_deep_in_the_tree_report_the_full_path() {
 fn errors_display_their_path_and_message() {
     let e = build::<f32>(&node(vec![("widht", int(1))])).err().unwrap();
     assert_eq!(e.to_string(), "root.widht: unknown field `widht`");
+    let e = build::<f32>(&node(vec![("text", text("a")), ("spans", text("b"))])).err().unwrap();
+    assert_eq!(e.to_string(), "root.spans: a node has `text` or `spans`, not both");
 }
 
 // ── integer enum values (what a QuickFunc argument becomes) ─────────────────

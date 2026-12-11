@@ -30,4 +30,4 @@ pub use paint::{
     KIND_RECT, KIND_TEXT,
 };
 pub use render::{render, render_with_text, Report, Slot};
-pub use text::{em_for_height, lower_text, CacheStats, GlyphCache, Lowered, TextContext};
+pub use text::{em_for_height, lower_spans, lower_text, CacheStats, GlyphCache, Lowered, TextContext};

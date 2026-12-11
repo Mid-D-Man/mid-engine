@@ -17,9 +17,9 @@ use std::collections::HashMap;
 use mid_math::Color32;
 use mid_raster::cover::{self, FillRule, Mask};
 use mid_raster::{Canvas, IRect, Path};
-use mid_text::{layout_in, scale_for, Font, FontId, Fonts, GlyphId, OutlineSink, Scaled, TextStyle};
+use mid_text::{layout_in, layout_spans, scale_for, Font, FontId, Fonts, GlyphId, OutlineSink, Scaled, Span, TextStyle};
 
-use crate::paint::{GlyphPos, PaintItem, KIND_GLYPHS, KIND_TEXT};
+use crate::paint::{GlyphPos, PaintItem, KIND_GLYPHS, KIND_RECT, KIND_TEXT};
 
 /// Steps across one pixel in x that a glyph's position is snapped to.
 pub const SUBPIXEL_STEPS: u8 = 4;
@@ -429,6 +429,130 @@ pub fn lower_text(items: &[PaintItem], pool: &[u8], fonts: &Fonts, font: FontId,
                 text_len: (k - start) as u32,
             });
             start = k;
+        }
+    }
+    out
+}
+
+// Thickness of an underline or a strike, as a fraction of the span's em, and never less than a pixel. Provisional: the font's own
+// underline position and thickness (the `post` table) are not read yet.
+const DECORATION_EM: f32 = 1.0 / 16.0;
+// How far below the baseline the top of an underline is, in em. Provisional, as above.
+const UNDERLINE_BELOW_EM: f32 = 0.1;
+// How far above the baseline the middle of a strike is, in em. Provisional, as above.
+const STRIKE_ABOVE_EM: f32 = 0.3;
+
+// The part of one line that one span covers: a run of the line's glyphs from one span, from pen `x0` to pen `x1`.
+struct Segment {
+    span: usize,
+    line: usize,
+    x0: f32,
+    x1: f32,
+}
+
+/// Lays out styled spans and lowers them to paint items, a pure function from spans to items.
+///
+/// `(x, y)` is the top left corner of the text and `max_width` the width it wraps in (see `mid_text::layout_spans`). The items come in
+/// paint order: first a rectangle behind each stretch of a span that has a `highlight`, then the glyph items, then the rectangles of
+/// underlines and strikes. A glyph item stands for one run of neighbors that come from one span and one font; its color and em size are
+/// the span's, its origin is `x` and the baseline of the first line, and its entries carry the pen position along their own line and
+/// the distance of that line's baseline below the first, so a run that wraps stays one item and runs of different sizes share their
+/// baseline. The item's range starts at `glyph_base` (plus the entries before it), as in [`lower_text`]. A highlight is the line's
+/// box, from the top of the line to its bottom, as wide as the span's glyphs on that line. An underline or strike is a rectangle in the
+/// span's color, as wide as the span's glyphs on that line, a sixteenth of an em thick and at least a pixel, the underline just below the
+/// baseline and the strike through the middle of the x-height (provisional fractions: the font's own are not read yet).
+///
+/// A span whose em size is not finite and positive is left out and counted in `dropped`, and the others are laid out without it. A
+/// non-finite origin, or a font that is not in `fonts`, drops every span. Empty text, and text with nothing to draw, adds no glyph item.
+pub fn lower_spans(x: f32, y: f32, spans: &[Span], fonts: &Fonts, max_width: f32, glyph_base: usize) -> Lowered {
+    let mut out = Lowered::default();
+    if !(x.is_finite() && y.is_finite()) {
+        out.dropped = spans.len() as u32;
+        return out;
+    }
+    let bad = |s: &Span| !(s.style.size.is_finite() && s.style.size > 0.0);
+    let kept: Vec<Span>;
+    let spans = if spans.iter().any(bad) {
+        out.dropped = spans.iter().filter(|s| bad(s)).count() as u32;
+        kept = spans.iter().filter(|s| !bad(s)).cloned().collect();
+        &kept[..]
+    } else {
+        spans
+    };
+    let Some(lay) = layout_spans(fonts, spans, max_width) else {
+        out.dropped += spans.len() as u32;
+        return out;
+    };
+    let base = lay.lines.first().map_or(0.0, |l| l.baseline);
+
+    // The pen of every glyph along its line, and the segments of lines that one span covers.
+    let mut pens = Vec::with_capacity(lay.glyphs.len());
+    let mut line_of = Vec::with_capacity(lay.glyphs.len());
+    let mut segments: Vec<Segment> = Vec::new();
+    for (li, line) in lay.lines.iter().enumerate() {
+        let mut pen = 0.0f32;
+        for i in line.glyphs.clone() {
+            let owner = lay.owners[i] as usize;
+            let end = pen + lay.glyphs[i].x_advance;
+            match segments.last_mut() {
+                Some(seg) if seg.line == li && seg.span == owner => seg.x1 = end,
+                _ => segments.push(Segment { span: owner, line: li, x0: pen, x1: end }),
+            }
+            pens.push(pen);
+            line_of.push(li);
+            pen = end;
+        }
+    }
+
+    let rect = |color: u32, rx: f32, ry: f32, w: f32, h: f32| PaintItem { kind: KIND_RECT, color, a: rx, b: ry, c: w, d: h, ..PaintItem::default() };
+    for seg in &segments {
+        if let Some(color) = spans[seg.span].look.highlight {
+            let (w, line) = (seg.x1 - seg.x0, &lay.lines[seg.line]);
+            if w > 0.0 {
+                out.items.push(rect(color, x + seg.x0, y + line.top, w, line.height));
+            }
+        }
+    }
+
+    for (i, g) in lay.glyphs.iter().enumerate() {
+        out.glyphs.push(GlyphPos { glyph: g.glyph.0, x: pens[i] + g.x_offset, y: lay.lines[line_of[i]].baseline - base + g.y_offset });
+    }
+    let n = lay.glyphs.len();
+    let mut start = 0usize;
+    for k in 1..=n {
+        let same = k < n && lay.owners[k] == lay.owners[start] && lay.glyphs[k].font == lay.glyphs[start].font;
+        if same {
+            continue;
+        }
+        let span = &spans[lay.owners[start] as usize];
+        out.items.push(PaintItem {
+            kind: KIND_GLYPHS,
+            color: span.look.color,
+            a: x,
+            b: y + base,
+            c: lay.glyphs[start].font.0 as f32,
+            d: 0.0,
+            extra: span.style.size,
+            text_start: (glyph_base + start) as u32,
+            text_len: (k - start) as u32,
+        });
+        start = k;
+    }
+
+    for seg in &segments {
+        let span = &spans[seg.span];
+        let w = seg.x1 - seg.x0;
+        if w <= 0.0 || !(span.look.underline || span.look.strike) {
+            continue;
+        }
+        let em = span.style.size;
+        let thick = (em * DECORATION_EM).max(1.0);
+        let baseline = y + lay.lines[seg.line].baseline;
+        if span.look.underline {
+            out.items.push(rect(span.look.color, x + seg.x0, baseline + em * UNDERLINE_BELOW_EM, w, thick));
+        }
+        if span.look.strike {
+            out.items.push(rect(span.look.color, x + seg.x0, baseline - em * STRIKE_ABOVE_EM - thick / 2.0, w, thick));
         }
     }
     out

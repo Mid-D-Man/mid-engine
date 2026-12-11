@@ -159,9 +159,30 @@ into glyph items with their glyph entries.
 - **The glyph item carries the font as an integer in `c`,** as the contract says, and the lowering takes one font for
   the whole list (text items have no font field; `c` of a text item is unused). A list that needs several fonts needs
   a text item with a font, which is a contract change not made here.
+- **Styled spans are lowered by `lower_spans` (2026-12-10).** `lower_spans(x, y, spans, fonts, max_width, glyph_base)` lays
+  `mid_text::Span`s out (`docs/mid-text.md`, `rich.rs`) and returns the same `Lowered` as `lower_text`, in paint order: a
+  rectangle behind each stretch of a span that has a `highlight` (the line's box, as wide as the span's glyphs on that line),
+  then the glyph items, then the underline and strike rectangles. A glyph item is one run of neighbors from one span and one
+  font: the span's color and em size, the origin `x` and the first baseline, and entries carrying the pen position along their
+  own line and the distance of that line's baseline below the first. So a span that wraps stays one item, runs of different
+  sizes share a baseline, and the pen runs on through the spans of a line as one sum. No change to the paint list, the
+  backend or the C ABI: the output is rectangles and glyph items that already exist. A span whose em is not finite and
+  positive is left out and counted, a non-finite origin or a missing font drops every span.
+- **Underline and strike geometry is provisional.** A decoration is a rectangle in the span's color, a sixteenth of an em
+  thick and at least a pixel, the underline's top a tenth of an em below the baseline and the strike's middle three tenths of
+  an em above it. The font's own underline position and thickness (the `post` table) are not read. Decorations are drawn
+  after the glyphs and a highlight before them; no link rectangles yet.
 - **No unsafe code, no new dependency beyond `mid-text`.** The crate stays free of `unsafe`.
 
-**Tests:** `tests/text.rs`, 35 tests. Snapping by hand: halves, negative positions, the limits, non-finite input. The
+**Tests:** `tests/spans.rs`, 12 tests on fonts written for the test (an ascent of 800 and a line of 1100 at 1000 to the em),
+positions worked out by hand: one span against `lower_text` over DejaVu (items and entries equal, on four texts); two colors
+and sizes sharing the baseline and the pen; a fallback font splitting a span into runs; a highlight behind its span only;
+underline and strike numbers (an em of 20 gives 1.25 thick, the underline 2 below the baseline and the strike 6.625 above);
+the one pixel minimum; a wrapped span as one item with a highlight and an underline on each line; the glyph base; nothing to
+draw; bad origins, a missing font and bad sizes counted; a span of zero-advance glyphs making no rectangle; and the list
+rendered: red, green over a blue highlight and an underline, checked pixel by pixel where they were worked out [run].
+
+`tests/text.rs`, 35 tests. Snapping by hand: halves, negative positions, the limits, non-finite input. The
 mask: it lies above the baseline and a space has none; four quarter steps move the ink a quarter pixel each (on a 120
 px stem, within 0.03) and keep its amount (within 1 percent); unusable and oversize inputs give none. Drawing: a run
 equals the mask blended at five hand-snapped positions in five sizes; glyph offsets add to the origin before snapping;
@@ -183,7 +204,8 @@ The C ABI, its header, its tests and the node check are in `docs/mid-paint-cpu-f
 
 ## Not built yet
 
-See the list in the overview. For text: the host leaving its own text draw on the CPU path (the C ABI is built, since 2026-12-06),
+See the list in the overview. Spans: the C ABI for spans (the lowering is Rust only), link rectangles, the font's own underline
+metrics, and drawing spans through the host or the playground. For text: the host leaving its own text draw on the CPU path (the C ABI is built, since 2026-12-06),
 the editor on `mid-text`'s measure, the probe on the phone. A cache that keeps the most used masks instead of clearing, one lowering per frame cached by text, and a
 rasterizer for masks that skips the path (all speed, parked). The phone was measured on 2026-12-01 and the backend is 3 to 3.5 times slower there than
 raylib's own drawing; what to do about that is open (section "On the phone"). The speed-ups that give the same bytes
@@ -192,6 +214,13 @@ are in; the ones that do not are not built.
 ## Verification status
 
 Sandbox only, rustc 1.97.1:
+
+- **Since 2026-12-10 (styled spans):** `lower_spans` has 12 tests in `tests/spans.rs`, all pass, clippy clean [run]. 37 hand-made
+  mutants of it (the origin and size checks and the counts, the base baseline, the pen, the segments, each term of the
+  highlight and of an entry's position, the run splitting by span and by font, each field of an item, the decoration skip,
+  thickness and offsets) gave 34 caught on the first run; the three that survived were one gap, closed by the zero-advance
+  test (a rectangle of no width), and two equivalent mutants, the glyph `x_offset` and `y_offset` terms, which the shaper
+  always sets to zero today (they are kept for mark positioning) [run].
 
 - **Since 2026-12-05 (text, A4 second slice):** `mid-paint-cpu` has 35 more tests in `tests/text.rs` (31 before the font chain and 4 for it) and `mid-raster` 9
   more in `tests/mask_blit.rs`; with them 57 in `mid-paint-cpu` and 92 in `mid-raster`, and `mid-paint-cpu-ffi`'s 15

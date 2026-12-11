@@ -42,6 +42,8 @@ pub enum MxErrorKind {
     EnumNotDeclared(&'static str),
     /// A node has a field the schema does not define.
     UnknownField(String),
+    /// A node has both `text` and `spans`; it has one or the other.
+    TextAndSpans,
     /// A hex color string is malformed.
     BadColor(String),
     /// An inset array has a length other than 2 or 4.
@@ -116,6 +118,7 @@ impl fmt::Display for MxError {
                 write!(f, "the file declares no enum `{name}`, so an integer here cannot be decoded")
             }
             MxErrorKind::UnknownField(name) => write!(f, "unknown field `{name}`"),
+            MxErrorKind::TextAndSpans => write!(f, "a node has `text` or `spans`, not both"),
             MxErrorKind::BadColor(s) => write!(f, "malformed color `{s}`"),
             MxErrorKind::BadInsets(n) => {
                 write!(f, "insets take a number or an array of 2 or 4, found {n} elements")

@@ -37,7 +37,13 @@ to use.
   otherwise the error is `EnumNotDeclared`.
 - **Strict fields.** An unknown field on a node is an error at its own path,
   so `widht` is caught instead of silently ignored.
-- **`kind`, `text`, `bind` are metadata only.** The core draws no text and has
+- **A node names its styled spans by key (maintainer, 2026-12-10).** `spans = "hint"` keeps the string `hint` in `NodeMeta::spans`
+  and the loader reads nothing else: the list `hint::` of `{ text, style }` records is in the same file, read by `mid-text-mdix`
+  (`docs/mid-text-mdix.md`), and a key the file does not have is an event of that crate for that key, not an error here. The
+  key, not an inline list, so several nodes can share one list and a node stays one line. A node with both `text` and `spans` is
+  an error at its `spans` path (`MxErrorKind::TextAndSpans`, a new variant of a `non_exhaustive` enum): which one to draw would
+  be a guess. Tested on hand-built trees (`tests/build.rs`) and on a real file (`tests/combined_mdix.rs`) [run].
+- **`kind`, `text`, `spans`, `bind` are metadata only.** The core draws no text and has
   no widget behavior yet; the loader keeps what the file says.
 - **Binding keys are FNV-1a 32 hashes** of the name (`BindKey::of`, usable in
   `const`), computed at load. Two different names that hash alike are rejected
@@ -64,7 +70,7 @@ to use.
   rule as for fonts holds: a plain `key = value` after a group array makes DixScript drop the whole data section without an
   error, so plain keys come first. Each reader loads the source on its own, so a file read by both is parsed twice;
   one parse shared by the readers is not built. The node's `text` is still a plain string: `mxui` does not read spans or
-  styles yet, and how a node names its spans is open (below).
+  styles itself: a node names its spans by key (below), and measuring and drawing them is not built.
 
 ## The `.mxui` schema
 
@@ -75,7 +81,8 @@ table. A node is an object; every field is optional.
 |---|---|
 | `id` | string; unique in the file |
 | `kind` | an enum value of any type, or an integer decoded as `UiKind` (metadata) |
-| `text` | string (metadata) |
+| `text` | string (metadata): plain text |
+| `spans` | string (metadata): the key of a list of styled spans in the same file; a node has `text` or `spans`, not both |
 | `bind` | string binding key (metadata, hashed) |
 | `anchor` | `UiAnchor` value, or its integer |
 | `flow` | `UiFlow` value (`Stack`, `Row`, `Column`), or its integer |
@@ -131,12 +138,14 @@ self-contained, especially on wasm.
 **Tests:** `tests/dixscript_e2e.rs` (11 tests) loads the fixture files below
 through the real parser and holds them to the same assertions as their
 hand-built twins.
-`tests/combined_mdix.rs` (4 tests, dev-dependencies on `mid-text` and `mid-text-mdix`) reads the real fixture with the span
+`tests/combined_mdix.rs` (6 tests, dev-dependencies on `mid-text` and `mid-text-mdix`) reads the real fixture with the span
 QuickFuncs, `fonts::`, `styles::` and a `hint::` span list added, with the text groups after and before `root::`: the tree
 is the same as without them (node count, ids, text of every node), the fonts and styles and spans read with no events, and
 the spans spell the words of the fixture's own `hint` node. A fourth test reads the fixture with no text data through the
 text readers, which report the missing lists and do not fail. The first two tests were seen to fail when a plain key was
-added after the text groups, and pass again without it [run].
+added after the text groups, and pass again without it [run]. Two more read a node with `spans = "hint"` from a real
+file with the QuickFuncs of the fixture's kind and find the list by the key in the node, and report a key the file does not have
+as an event for that key.
 
 ## Test fixtures
 
@@ -176,13 +185,14 @@ The playground page (`docs/mid-ui-wasm.md`) loads these same files.
 Hot reload (the watcher belongs to the host; dixscript ships a native
 `HotReloadWatcher`), file loading helpers, a theme/token system, shared enum
 files (see Decisions), widget behavior for `kind`, events, text and image
-nodes, and a loader for DixScript 2.0. Also: nodes that use `mid-text` (measure the text and draw its spans), which needs a way
-for a node to name its spans (an inline list in the node's `text` field, or the key of a span list in the same file), a
-single parse shared by the readers of one file, and a decision on the `.mxui` name.
+nodes, and a loader for DixScript 2.0. Also: nodes that use `mid-text` (measure the text and draw its spans: the node names them
+by key, `spans`, since 2026-12-10, and nothing yet measures or draws them), and a single parse shared by the readers of one
+file. The `.mxui` name stays (maintainer, 2026-12-10: the name does not matter as long as the content is `.mdix` with the
+right schema).
 
 ## Verification status
 
-- One file for both readers: 4 tests in `tests/combined_mdix.rs` pass (rustc 1.97.1 sandbox, published `dixscript` 1.0.0) [run].
+- One file for both readers: 6 tests in `tests/combined_mdix.rs` pass (rustc 1.97.1 sandbox, published `dixscript` 1.0.0) [run].
 - Schema reader: 29 tests plus 9 fixture-expectation tests pass (rustc 1.97.1
   sandbox), and 18 hand-made mutants (12 on the reader, 6 on enum decoding) (child order, field targets, hash variant,
   short-color digits, shared bind names, duplicate ids, inset order, unknown

@@ -83,15 +83,18 @@ pub struct NodeMeta {
     pub name: Option<String>,
     /// The node's `kind`.
     pub kind: Option<EnumRef>,
-    /// The node's `text`.
+    /// The node's `text`, a plain string.
     pub text: Option<String>,
+    /// The node's `spans`: the key of a list of styled spans in the same file (`mid-text-mdix` reads it). A node has `text` or `spans`,
+    /// not both.
+    pub spans: Option<String>,
     /// The node's `bind`.
     pub bind: Option<Bind>,
 }
 
 impl NodeMeta {
     fn is_empty(&self) -> bool {
-        self.name.is_none() && self.kind.is_none() && self.text.is_none() && self.bind.is_none()
+        self.name.is_none() && self.kind.is_none() && self.text.is_none() && self.spans.is_none() && self.bind.is_none()
     }
 }
 
@@ -113,7 +116,7 @@ struct Parsed<'a, R: Real> {
 
 /// Reads one root node value (an object) into a tree.
 ///
-/// Fields of a node object, all optional: `id`, `kind`, `text`, `bind`,
+/// Fields of a node object, all optional: `id`, `kind`, `text`, `spans` (not with `text`), `bind`,
 /// `anchor` (`UiAnchor`), `flow` (`UiFlow`), `width`, `height` (a number, or
 /// `{ fill = weight }`), `margin`, `padding` (a number, `[h, v]` or
 /// `[left, top, right, bottom]`), `gap`, `visible`, `interactive`, `clip`,
@@ -250,6 +253,7 @@ fn parse_node<'a, R: Real>(v: &'a MxValue, tables: &EnumTables) -> Result<Parsed
             "id" => meta.name = Some(string(val, f)?),
             "kind" => meta.kind = Some(kind_ref(val, tables, f)?),
             "text" => meta.text = Some(string(val, f)?),
+            "spans" => meta.spans = Some(string(val, f)?),
             "bind" => {
                 let name = string(val, f)?;
                 meta.bind = Some(Bind { key: BindKey::of(&name), name });
@@ -272,6 +276,9 @@ fn parse_node<'a, R: Real>(v: &'a MxValue, tables: &EnumTables) -> Result<Parsed
             },
             _ => return Err(MxError::field(f, MxErrorKind::UnknownField(f.to_string()))),
         }
+    }
+    if meta.text.is_some() && meta.spans.is_some() {
+        return Err(MxError::field("spans", MxErrorKind::TextAndSpans));
     }
     Ok(Parsed { style, meta, children })
 }

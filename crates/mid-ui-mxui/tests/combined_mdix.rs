@@ -100,3 +100,41 @@ fn the_fixture_alone_has_no_text_data_and_the_text_readers_say_so_without_failin
     assert!(fonts.defs().is_empty());
     assert_eq!(fonts.read_events().len(), 1, "the missing fonts list is reported");
 }
+
+// A node that names its spans by key, in a real file: the key in the node finds the list in the same file.
+const NODE_WITH_SPANS: &str = r##"@CONFIG( version -> "1.0.0" features -> "quickfuncs,data" )
+@QUICKFUNCS(
+  ~note<object>(_id<string>, _spans<string>) { return { id = _id, spans = _spans, width = 200, height = 20 } }
+  ~plain<object>(t<string>) { return { text = t } }
+  ~key<object>(t<string>) { return { text = t, style = "key" } }
+)
+@DATA(
+  styles::
+    { id = "key", color = #ffc040, bold = true }
+  root:: note("note", "hint")
+  hint:: plain("Press "), key("Esc"), plain(" to pause")
+)
+"##;
+
+#[test]
+fn a_node_names_its_spans_by_key_and_the_key_finds_the_list_in_the_same_file() {
+    let l: Loaded<f32> = load_str(NODE_WITH_SPANS).expect("the node with a spans key loads");
+    let meta = &l.meta[&l.names["note"]];
+    assert_eq!((meta.spans.as_deref(), meta.text.as_deref()), (Some("hint"), None));
+    let key = meta.spans.as_deref().unwrap();
+    let rich = rich_from_str(NODE_WITH_SPANS, &[key]).unwrap();
+    assert!(rich.styles.events.is_empty() && rich.spans[0].1.events.is_empty());
+    assert_eq!(rich.spans[0].0, "hint");
+    assert_eq!(rich.spans[0].1.spans, vec![SpanDef::new("Press "), SpanDef::new("Esc").style("key"), SpanDef::new(" to pause")]);
+}
+
+#[test]
+fn a_key_a_node_names_that_the_file_does_not_have_is_an_event_for_that_key() {
+    let src = NODE_WITH_SPANS.replace("note(\"note\", \"hint\")", "note(\"note\", \"missing\")");
+    let l: Loaded<f32> = load_str(&src).unwrap();
+    let key = l.meta[&l.names["note"]].spans.clone().unwrap();
+    assert_eq!(key, "missing");
+    let rich = rich_from_str(&src, &[&key]).unwrap();
+    assert!(rich.spans[0].1.spans.is_empty());
+    assert_eq!(rich.spans[0].1.events.len(), 1, "{:?}", rich.spans[0].1.events);
+}
