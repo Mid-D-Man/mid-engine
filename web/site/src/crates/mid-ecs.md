@@ -31,3 +31,28 @@ fn duplicate(world: &mut World, source: mid_ecs::Entity) {
 
 **Status:** done. Design write-up: `docs/mid-ecs-reflect.md`, "Entity remapping and cloning".
 
+## Disabling entities
+
+`World::set_disabled(entity, true)` hides an entity from queries without removing it: the
+entity keeps its data, and its children are hidden too (they carry an engine-kept
+`InheritedDisabled`). Every query skips what is hidden unless it asks for it, by naming `Disabled`
+or by adding the `IncludeDisabled` filter, and the skip is made once per archetype, so a world that
+disables nothing is not slower. Reading an entity by its handle still works, and hooks and observers
+still fire. Dynamic and JSON queries take `include_disabled`, and C and the wire have
+`mid_ecs_world_set_disabled` and `world.set_disabled`.
+
+```rust,no_run
+use mid_ecs::{Entity, IncludeDisabled, World};
+
+fn hide_and_count(world: &mut World, boss: Entity) {
+    world.set_disabled(boss, true);
+    let shown = world.query_data::<Entity>().count();
+    let all = world.query_data_filtered::<Entity, IncludeDisabled>().count();
+    assert!(all > shown);
+    assert!(world.is_disabled(boss));
+}
+```
+
+**Status:** the entity-level marker is done; the per-component toggle (`CanToggle`) is not built.
+Design write-up: `docs/mid-ecs-disabling.md`.
+

@@ -9,11 +9,12 @@ The operations a client can ask for.
 | `rpc.discover` | Lists the methods and their parameter names |
 | `registry.schema` | Describes every registered type |
 | `world.stats` | Entity, table, Sparse Shell and resource counts, and the pause state |
-| `world.query` | Entities by component names, with values; `name` keeps one exact name, `with_path` adds each path |
+| `world.query` | Entities by component names, with values; `name` keeps one exact name, `with_path` adds each path; disabled entities are skipped unless `include_disabled` is true |
 | `world.get_components`, `world.list_components` | Read an entity |
 | `world.insert_components`, `world.remove_components`, `world.mutate_components` | Change an entity |
 | `world.spawn_entity`, `world.despawn_entity`, `world.reparent_entities` | Create, destroy and move entities |
 | `world.clone_entity` | Copy an entity, optionally with everything below it and under a new parent; the answer lists each original and its copy and anything left out |
+| `world.set_disabled` | Disable or enable an entity; queries skip it, and everything below it, unless asked not to |
 | `world.resolve_path`, `world.entity_path` | The entity at a path, and the path of an entity |
 | `world.list_resources`, `world.get_resources`, `world.insert_resources`, `world.remove_resources`, `world.mutate_resources` | Resources |
 | `world.get_components+watch`, `world.query+watch`, `world.unwatch` | Change notifications |

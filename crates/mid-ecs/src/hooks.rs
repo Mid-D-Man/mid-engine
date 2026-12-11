@@ -305,6 +305,14 @@ impl<'w> DeferredWorld<'w> {
     pub fn commands(&mut self) -> Commands<'_> {
         self.world.hooks.pending.commands()
     }
+
+    /// Whether `World::enable_disabling` has run (`disabled.rs`). The
+    /// parent-change hooks only queue a refresh of the inherited marker when
+    /// it has.
+    #[inline]
+    pub(crate) fn disabling_enabled(&self) -> bool {
+        self.world.disabling_enabled
+    }
 }
 
 #[cfg(test)]

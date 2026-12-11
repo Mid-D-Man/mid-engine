@@ -464,6 +464,82 @@ pub unsafe extern "C" fn mid_ecs_world_despawn_children(world: *mut MidEcsWorld,
     })
 }
 
+/// Disables (`disabled` true) or enables (`disabled` false) the entity packed
+/// in `entity`. A disabled entity stays in the world with all its components,
+/// but the Rust-side queries skip it by default, and so do the entities below
+/// it in the hierarchy (they follow before this returns). Enabling an entity
+/// whose parent is disabled leaves it disabled: it is then disabled by its
+/// parent. Setting the state an entity already has is not an error.
+///
+/// The functions that enumerate storage (`mid_ecs_world_archetypes_*`, the
+/// raw spans, `mid_ecs_world_static_query_since`) do not skip disabled
+/// entities; check [`mid_ecs_world_is_effectively_disabled`] on the entity ids
+/// they hand back.
+///
+/// Returns `MidEcsStatus::Ok`, or `NullPointer` or `NotAlive`.
+///
+/// # Safety
+/// `world` must be a valid, non-null handle from `mid_ecs_world_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_set_disabled(
+    world: *mut MidEcsWorld,
+    entity: u64,
+    disabled: bool,
+) -> i32 {
+    ffi_guard(|| {
+        if world.is_null() {
+            return MidEcsStatus::NullPointer as i32;
+        }
+        let world = unsafe { &mut *world };
+        if world.0.set_disabled(Entity::from_ffi(entity), disabled) {
+            MidEcsStatus::Ok as i32
+        } else {
+            MidEcsStatus::NotAlive as i32
+        }
+    })
+}
+
+/// Whether the entity itself was disabled with
+/// [`mid_ecs_world_set_disabled`]. `false` on a null `world`, a dead entity or
+/// a bogus value; never a crash. An entity that is only disabled because an
+/// ancestor is reads `false` here; see
+/// [`mid_ecs_world_is_effectively_disabled`].
+///
+/// # Safety
+/// `world` must either be NULL or a valid handle from `mid_ecs_world_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_is_disabled(world: *const MidEcsWorld, entity: u64) -> bool {
+    if world.is_null() {
+        return false;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let world = unsafe { &*world };
+        world.0.is_disabled(Entity::from_ffi(entity))
+    }));
+    result.unwrap_or(false)
+}
+
+/// Whether the entity is disabled, itself or through an ancestor: what the
+/// Rust-side queries skip. `false` on a null `world`, a dead entity or a bogus
+/// value; never a crash.
+///
+/// # Safety
+/// `world` must either be NULL or a valid handle from `mid_ecs_world_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_is_effectively_disabled(
+    world: *const MidEcsWorld,
+    entity: u64,
+) -> bool {
+    if world.is_null() {
+        return false;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let world = unsafe { &*world };
+        world.0.is_effectively_disabled(Entity::from_ffi(entity))
+    }));
+    result.unwrap_or(false)
+}
+
 /// Number of currently-live entities. `0` on a null `world`.
 ///
 /// # Safety

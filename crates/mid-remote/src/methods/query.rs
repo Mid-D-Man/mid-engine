@@ -30,6 +30,7 @@ pub(super) const METHODS: &[Method] = &[Method {
         optional("has"),
         optional("offset"),
         optional("limit"),
+        optional("include_disabled"),
         optional("name"),
         optional("with_path"),
     ],

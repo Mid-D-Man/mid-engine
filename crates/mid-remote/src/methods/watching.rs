@@ -23,13 +23,16 @@ pub(super) const METHODS: &[Method] = &[
         name: "world.query+watch",
         summary: "Runs a query and notifies when its rows change.",
         // No `added`/`changed`/`since` and no `offset`/`limit`: a watch
-        // reports changes itself, over every match.
+        // reports changes itself, over every match. `include_disabled` is
+        // kept: it decides which entities are matches at all, and a watch
+        // reports an entity that is disabled as one that left.
         params: &[
             optional("with"),
             optional("without"),
             optional("any_of"),
             optional("select"),
             optional("has"),
+            optional("include_disabled"),
         ],
         run: watch_query,
     },

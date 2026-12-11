@@ -588,3 +588,67 @@ fn every_lookup_agrees_with_the_model_on_random_forests() {
         }
     }
 }
+
+// ── disabled entities ───────────────────────────────────────────────────────
+
+#[test]
+fn a_disabled_root_is_still_found_by_name_and_path() {
+    let mut world = World::new();
+    let root = world.spawn_named("Level").unwrap();
+    let door = world.spawn_named("Door").unwrap();
+    parent(&mut world, door, root);
+    world.set_disabled(root, true);
+    assert_eq!(world.find_by_path(&path("Level")), Some(root));
+    assert_eq!(world.find_by_path(&path("Level/Door")), Some(door));
+}
+
+#[test]
+fn a_disabled_child_is_still_found_below_an_enabled_root() {
+    let mut world = World::new();
+    let root = world.spawn_named("Level").unwrap();
+    let door = world.spawn_named("Door").unwrap();
+    parent(&mut world, door, root);
+    world.set_disabled(door, true);
+    assert_eq!(world.find_by_path(&path("Level/Door")), Some(door));
+    assert_eq!(world.find_child_by_path(root, &path("Door")), Some(door));
+}
+
+#[test]
+fn a_path_round_trips_through_a_disabled_ancestor() {
+    let mut world = World::new();
+    let a = world.spawn_named("A").unwrap();
+    let b = world.spawn_named("B").unwrap();
+    let c = world.spawn_named("C").unwrap();
+    parent(&mut world, b, a);
+    parent(&mut world, c, b);
+    world.set_disabled(a, true);
+    assert!(world.is_effectively_disabled(c));
+    let p = world.path_of(c).unwrap();
+    assert_eq!(p.to_string(), "A/B/C");
+    assert_eq!(world.find_by_path(&p), Some(c));
+}
+
+#[test]
+fn among_equal_root_names_the_lowest_index_wins_even_when_it_is_disabled() {
+    let mut world = World::new();
+    let first = world.spawn_named("Twin").unwrap();
+    let second = world.spawn_named("Twin").unwrap();
+    assert!(first.index() < second.index());
+    world.set_disabled(first, true);
+    assert_eq!(world.find_by_path(&path("Twin")), Some(first));
+    world.set_disabled(first, false);
+    world.set_disabled(second, true);
+    assert_eq!(world.find_by_path(&path("Twin")), Some(first));
+}
+
+#[test]
+fn a_plain_query_for_names_skips_a_disabled_entity() {
+    // The lookups above go out of their way to include them; the ordinary
+    // query does not, like every other query.
+    let mut world = World::new();
+    let on = world.spawn_named("On").unwrap();
+    let off = world.spawn_named("Off").unwrap();
+    world.set_disabled(off, true);
+    let seen: Vec<Entity> = world.query::<Name>().map(|(e, _)| e).collect();
+    assert_eq!(seen, vec![on]);
+}

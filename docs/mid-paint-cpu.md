@@ -254,7 +254,7 @@ Sandbox only, rustc 1.97.1:
   |---|---|---|---|---|---|
   | default | 220 | 182 | 0.000977 px | 64 of 366,201 | 1 |
   | play | 220 | 182 | 0.000977 px | 52 | 1 |
-  | selected | 232 | 182 | 0.000977 px | 64 | 1 |
+  | selected | 234 | 182 | 0.000977 px | 64 | 1 |
   | 2D | 120 | 0 | 0 | 0 | 0 |
   | 200 cubes | 1,165 | 1,097 | 0.000977 px | 128 | 1 |
   | 1,000 cubes | 3,169 | 3,081 | 0.000977 px | 269 | 2 |
@@ -266,10 +266,12 @@ Sandbox only, rustc 1.97.1:
   on x86_64 and on wasm32. That moves a few hundred pixels by one or two levels. The rasterizer is exact for a
   given list, which the 2D scene, the self-test scene and `mid-raster`'s hashes show.
   So the golden rule is split. A scene whose list is the same everywhere (`EXACT` in `scenes.rs`, the 2D scene)
-  must hash exactly on every target. The 3D scenes must hash exactly where the hashes were taken, x86_64 Linux,
-  and elsewhere must have a signature (the count of bright pixels and the sum of each color channel) within
-  tolerance of the pinned one: half a percent for the count, 100 parts per million for the sums, against a
-  measured difference of about 5 parts per million. The wasm check applies the same rule.
+  must hash exactly on every target. The 3D scenes must have a signature (the count of bright pixels and the
+  sum of each color channel) within tolerance of the pinned one, on every platform, x86_64 Linux included:
+  half a percent for the count, 100 parts per million for the sums, against a measured difference of about 5
+  parts per million. Their pinned hashes stay in `HASHES` as a reference only. (Until 2026-12-10 the 3D scenes
+  were also held to their hash on x86_64 Linux. A CI run on rustc 1.100.1, with the hashes taken on 1.97, failed
+  the "default" scene's hash there, so that part of the rule was dropped, by the owner's decision.) The wasm check applies the same rule.
 - **Speed,** `cargo run --release -p mid-paint-cpu --example time_scenes`, this sandbox (one core of an Intel Xeon
   at 2.3 GHz), 30 renders of each scene into one 411 by 891 surface, including clearing it, in milliseconds
   (the editor's own frame time is not included):
@@ -278,7 +280,7 @@ Sandbox only, rustc 1.97.1:
   |---|---|---|---|---|
   | default | 220 | 5.29 | 5.66 | 8.68 |
   | play | 220 | 5.33 | 6.54 | 8.77 |
-  | selected | 232 | 5.52 | 5.56 | 7.48 |
+  | selected | 234 | 5.52 | 5.56 | 7.48 |
   | 2D | 120 | 0.45 | 0.47 | 0.51 |
   | 200 cubes | 1,165 | 6.35 | 6.40 | 6.76 |
   | 1,000 cubes | 3,169 | 7.23 | 7.36 | 7.58 |

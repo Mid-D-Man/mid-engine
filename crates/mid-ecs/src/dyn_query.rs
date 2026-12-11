@@ -96,6 +96,11 @@ pub struct DynQuery {
     /// Components whose presence is reported for each matching entity
     /// ([`DynRow::has`], same order). They do not filter.
     pub has: Vec<DynTerm>,
+    /// Lifts the default skip of disabled entities (`disabled.rs`): a query
+    /// visits archetypes holding `Disabled` and `InheritedDisabled` like any
+    /// other. Without it a query skips them, except for the marker a term of
+    /// `with`, `without`, `any_of`, `added` or `changed` names itself.
+    pub include_disabled: bool,
     /// How many matching entities to skip before the first one returned.
     pub offset: usize,
     /// How many matching entities to return at most; `None` is all of them.
@@ -335,6 +340,34 @@ impl World {
         self.dyn_term(TypeId::of::<T>(), storage)
     }
 
+    /// The default-skip bits `query` lifts (`disabled.rs`): all of them with
+    /// [`DynQuery::include_disabled`], else the marker a filtering term names.
+    fn dyn_lifted(&self, query: &DynQuery) -> u8 {
+        use crate::disabled::{HIDE_ALL, HIDE_INHERITED, HIDE_OWN};
+        if query.include_disabled {
+            return HIDE_ALL;
+        }
+        let [own, inherited] = self.archetypes.hide_ids();
+        let mut lifted = 0;
+        for term in query
+            .with
+            .iter()
+            .chain(&query.without)
+            .chain(&query.any_of)
+            .chain(&query.added)
+            .chain(&query.changed)
+        {
+            if let DynTerm::Core(id) = *term {
+                if Some(id) == own {
+                    lifted |= HIDE_OWN;
+                } else if Some(id) == inherited {
+                    lifted |= HIDE_INHERITED;
+                }
+            }
+        }
+        lifted
+    }
+
     /// The entities that satisfy `query`, with the presences it asked for. See
     /// [`DynQuery`] for what matches and [`DynResult`] for the order.
     ///
@@ -354,8 +387,12 @@ impl World {
         let first = query.offset;
         let end = query.limit.map_or(usize::MAX, |l| first.saturating_add(l));
         let mut out = DynResult::default();
+        let lifted = self.dyn_lifted(query);
 
         for archetype in self.archetypes_matching_static(&plan.core_with, &plan.core_without, &[]) {
+            if !self.archetypes.visible_to(archetype, lifted) {
+                continue;
+            }
             let Some(entities) = self.archetypes.entities_in(archetype) else {
                 continue;
             };

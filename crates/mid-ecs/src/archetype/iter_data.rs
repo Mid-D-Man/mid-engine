@@ -677,11 +677,14 @@ impl Archetypes {
         filter: &F::State,
         required: &[ComponentId],
     ) -> Vec<ArchetypeId> {
+        // The default-skip bits this filter names or lifts (`disabled.rs`).
+        let lifted = F::lifted();
         self.archetypes
             .iter()
             .filter_map(|(id, archetype)| {
                 let signature = &archetype.component_ids;
-                let keep = required.iter().all(|c| signature.contains(c))
+                let keep = archetype.hide_mask & !lifted == 0
+                    && required.iter().all(|c| signature.contains(c))
                     && F::matches_component_set(filter, &|c| signature.contains(&c));
                 keep.then_some(id)
             })
@@ -1212,7 +1215,8 @@ impl Archetypes {
         let mut required = Vec::new();
         Q::collect_required(state, &mut required);
         let signature = &archetype.component_ids;
-        let keep = required.iter().all(|c| signature.contains(c))
+        let keep = archetype.hide_mask & !F::lifted() == 0
+            && required.iter().all(|c| signature.contains(c))
             && F::matches_component_set(filter, &|c| signature.contains(&c));
         if keep {
             Ok((archetype, location.row))

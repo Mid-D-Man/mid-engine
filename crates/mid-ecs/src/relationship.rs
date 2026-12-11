@@ -234,6 +234,9 @@ fn link_source<R: Relationship>(world: &mut World, target: Entity, source: Entit
 
 fn relationship_on_insert<R: Relationship>(world: &mut DeferredWorld<'_>, ctx: HookContext) {
     let source = ctx.entity;
+    // `ChildOf` only: the inherited disabled state follows the parent
+    // (`disabled.rs`). A no-op for every other relationship.
+    crate::disabled::on_relink::<R>(world, source);
     let Some(target) = world.get_static::<R>(source).map(target_of) else {
         // Inserted through the Sparse Shell, which relationships do not
         // read. Take it out again rather than leave a link nothing follows.
@@ -262,6 +265,9 @@ fn relationship_on_insert<R: Relationship>(world: &mut DeferredWorld<'_>, ctx: H
 
 fn relationship_on_discard<R: Relationship>(world: &mut DeferredWorld<'_>, ctx: HookContext) {
     let source = ctx.entity;
+    // See `relationship_on_insert`: a removed or replaced parent changes
+    // the inherited disabled state of `source`.
+    crate::disabled::on_relink::<R>(world, source);
     let Some(target) = world.get_static::<R>(source).map(target_of) else {
         return;
     };

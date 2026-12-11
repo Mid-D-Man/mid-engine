@@ -101,6 +101,26 @@ int32_t mid_ecs_world_despawn(MidEcsWorld *world, uint64_t entity);
 // null world or a bogus/stale entity value -- never a crash.
 bool mid_ecs_world_is_alive(const MidEcsWorld *world, uint64_t entity);
 
+// Disables (disabled = true) or enables (false) an entity. A disabled entity
+// stays in the world with all its components, but Rust-side queries skip it by
+// default, and so do the entities below it in the hierarchy (they follow before
+// this returns). Enabling an entity whose parent is disabled leaves it disabled
+// by that parent. Setting the state it already has is not an error.
+// The functions that enumerate storage (mid_ecs_world_archetypes_*, the raw
+// spans, mid_ecs_world_static_query_since) do NOT skip disabled entities: check
+// mid_ecs_world_is_effectively_disabled on the entity ids they return.
+// MID_ECS_OK, or MID_ECS_NULL_POINTER; MID_ECS_NOT_ALIVE.
+int32_t mid_ecs_world_set_disabled(MidEcsWorld *world, uint64_t entity, bool disabled);
+
+// Whether the entity itself was disabled with mid_ecs_world_set_disabled. false
+// on a null world, a dead entity or a bogus value -- never a crash. An entity
+// that is disabled only because an ancestor is reads false here.
+bool mid_ecs_world_is_disabled(const MidEcsWorld *world, uint64_t entity);
+
+// Whether the entity is disabled, itself or through an ancestor: what Rust-side
+// queries skip. false on a null world, a dead entity or a bogus value.
+bool mid_ecs_world_is_effectively_disabled(const MidEcsWorld *world, uint64_t entity);
+
 // Number of currently-live entities. 0 on a null world.
 size_t mid_ecs_world_entity_count(const MidEcsWorld *world);
 

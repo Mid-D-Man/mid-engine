@@ -10,7 +10,8 @@
 children in order, taking the first match at each level and never backing up.
 `path_of` gives the names from the root down, or `None` when the entity or an ancestor
 has no name. With twin names the two can disagree, and the tests say exactly when. A
-root lookup is one pass over the named entities.
+root lookup is one pass over the named entities, and it includes disabled entities, so a
+disabled root can still be found by its name and enabled.
 
 ## Example usage
 

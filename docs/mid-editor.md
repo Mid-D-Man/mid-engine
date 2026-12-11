@@ -46,12 +46,16 @@ Set `run_tests` to `off` to go straight to the APK.
   the same scene. Frame statistics sit in the corner.
 - A tab strip and a panel: **Hierarchy** (the world's entity tree, children indented under their
   parent; tap a row to select; drag up or down in the panel to scroll), **Inspector** (the selected
-  entity's name and number, then each of its components and their fields, read through reflection;
-  drag to scroll), **Project** (placeholder), **Console** (frame time, the time the core itself
+  entity's name and number, then each of its components and their fields, read through reflection,
+  and a **Disable** or **Enable** button; drag to scroll), **Project** (placeholder), **Console** (frame time, the time the core itself
   spent, paint item count, screen size, the last touch, the log, and chips that change the scene to
   12, 200, 1000 or 5000 cubes).
 - **Play** runs the world's systems, which make the cubes bob and turn, and children move with
   their parent; **Edit** puts the world back as it was and holds still.
+- **Disable** (gap 6, 2026-12-11) hides the selected cube and everything below it from the viewport and
+  from play; the rows stay in the hierarchy, dimmed, and the inspector's button then says **Enable**.
+  A cube that is disabled only through its parent also shows **Disable** (it can be disabled itself)
+  and lists the engine's `InheritedDisabled` among its components.
 
 The 5000-cube chip is the bench that was missing: it shows what the CPU-projected viewport costs on
 the phone (`docs/mid-engine-app.md`, "The viewport").
@@ -133,8 +137,9 @@ All proposals, for the maintainer to confirm or change.
   | An entity tree with a dropdown and a search field | The tree is there; no search, no dropdown |
   | A selected entity with its name and number | The inspector title, `name  #n` |
   | Components grouped by module, each group folding | Components listed flat, with no module groups or folds |
-  | Editable numeric fields per component | Read-only text |
+  | Editable numeric fields per component | Read-only text; the one write is the Disable/Enable button (gap 6) |
   | An Add Component button | Not built |
+  | A Disable button on the selected entity | Built, in the inspector (gap 6, 2026-12-11) |
   | A left icon rail for tools (entities, query, charts, tables) | Not built |
   | A status bar with the version | The version is in the top bar |
 
@@ -234,12 +239,24 @@ boxes to draw, the hierarchy rows and the play-mode snapshot.
   every `Bob` entity and composes transforms. `exit_play` returns a `RestoreReport` (restored,
   removed, revived as `(old, new)` pairs, failed).
 - `inspect(entity)` gives the inspector rows.
+- `set_disabled(entity, bool)`, `is_disabled` and `is_effectively_disabled` (gap 6, `docs/mid-ecs-disabling.md`)
+  go through `world_mut`, so the next `refresh` rebuilds the boxes. `HierarchyRow::disabled` is the
+  effective state, so a child of a disabled entity is dimmed too.
 
 **Decisions:** those under "Decisions" above. Also: a mismatch of handles is possible because every
 `World` allocates entity numbers from zero, so an `Entity` from one world can equal one in another;
 nothing here mixes worlds, and the viewport tests use handles with a number the demo does not use.
+For disabling (2026-12-11): the boxes come from a query, so a disabled entity and its subtree are not
+drawn, and play's systems do not move them; the hierarchy rows come from the tree walk, so they stay.
+`find` includes disabled entities (a name is an identity, and a lookup that stopped working on a
+disabled entity would also stop it being found to enable). The play snapshot keeps `Disabled` and
+leaves `InheritedDisabled` out (the hooks put it back as the parents are linked, so it is recomputed
+and never stored); a disabled parent that play despawned comes back disabled with its child.
 
-**Tests:** 37 unit tests: rows, paging, tree order, drawables and their scale, play, restore in each
+**Tests:** 37 unit tests (44 with the seven for disabling: the box hidden and the row kept; a row's flag
+through itself and through an ancestor; `find` on a disabled entity; play not moving it; leaving play
+restoring the state, with the inherited one recomputed; a disabled parent despawned in play coming back
+disabled with its child; the inherited marker not part of a snapshot): rows, paging, tree order, drawables and their scale, play, restore in each
 of its cases (values, spawned entities, added and removed components, a reparented tree), the
 snapshot being taken once, and the inspector's rows. For the revived entities (gap 7): a child, a
 whole subtree in child order, the children under the new parent handle, a link from a live entity,
@@ -311,7 +328,10 @@ routes gestures: a tap on a button or row acts, a tap in the viewport picks, a d
 viewport orbits or pans, a drag that began in the panel scrolls the list, a pinch in the viewport
 zooms. `frame` advances time, steps the world in play mode (or refreshes it in edit mode) and
 rebuilds the paint list, and times its own work. Switching to Play snapshots the world; switching
-to Edit restores it and logs what was restored.
+to Edit restores it and logs what was restored. The inspector of a selected entity ends in a button
+(`Action::ToggleDisabled`) that reads **Disable** or **Enable** from the entity's own marker; a row
+of a disabled entity, and its title in the inspector, are drawn in a dimmer text color
+(`DISABLED_TEXT`).
 
 **Decisions:**
 - All text is ASCII, because the bundled font is loaded with the ASCII set.
@@ -326,7 +346,7 @@ to Edit restores it and logs what was restored.
   so that leaving play can move it to the entity's replacement (`world.rs`). The log line after a
   restore adds `(N revived, N removed, N failed)` only when one of them is not zero.
 
-**Tests:** 8 unit tests (5 for the selection and the log line across a restore), and `tests/editor.rs`, 33 tests through the public interface: the layouts, every tab,
+**Tests:** 8 unit tests (5 for the selection and the log line across a restore), and `tests/editor.rs`, 41 tests through the public interface (the last eight are for disabling: the button toggling and reading back, a disabled cube and its children not drawn while the list keeps them, dimmed rows, a child that is disabled only through its parent offering **Disable** and naming `InheritedDisabled`, a disabled root's subtree not moving in play, play restoring the state, the toggle on a cube disabled only through its parent, and the dimmed inspector title): the layouts, every tab,
 selection from the hierarchy and from the viewport, orbit, pinch, 2D, play and edit, the cube-count
 chips, the statistics, text that must fit the screen at several sizes, indentation, scrolling to the
 end and back, selecting after a scroll, the inspector's components and scroll, play and restore with
@@ -562,6 +582,19 @@ Sandbox, rustc 1.97.1, x86_64.
   is in the library, the editor's own paint list renders through it with the pointer cast a C host
   makes (every text item skipped and counted, nothing unknown, nothing bad), and two renders of one
   frame are the same bytes.
+- **Disabling, 2026-12-11 (gap 6).** `mid-editor` 163 tests (122 unit, 41 integration), all passing
+  (before, 115 and 33), `mid-editor-ffi` 8, `mid-paint-cpu` 57, `mid-name` 75 and `mid-app` 64 with
+  all features. The editor's golden scene "selected" changed (the inspector has a button), and its hash
+  and signature were pinned again; the 3D golden scenes are now held to their signature on every
+  platform (`docs/mid-paint-cpu.md`). Mutation testing of the editor's part, 8 hand-made mutants: `find` without
+  `IncludeDisabled` (E1), `DERIVED` without `InheritedDisabled` (E2), the row flag read from the entity's own marker
+  instead of the effective state (E3), `set_disabled` writing to the world without marking the boxes stale (E4),
+  the button reading the effective state (E5), the dimmed row (E6), the dimmed title (E7) and the liveness
+  check before the toggle (E8). Five were caught by the first tests. E5 and E7 survived and got tests (a cube
+  disabled only through its parent keeps **Disable**; the title is dimmed) and are now caught. E8
+  survives and is defensive: the selected entity is alive whenever the button is drawn. Clippy reports what it
+  reports on main; `rustfmt` is clean on the files that were clean.
+  [sandbox only; no phone, no CI run]
 - **The CPU path on the phone (2026-12-01 and 2026-12-02):** the APK built, installed and ran twice, the CPU path drew
   frames, its picture matches raylib's, the 32-bit ARM build drew the backend's own scene to the pinned hash, the
   three-finger switch worked, and the split line was written [phone]. Its speed is in `docs/mid-paint-cpu.md`, section
@@ -596,7 +629,8 @@ Sandbox, rustc 1.97.1, x86_64.
 - The CPU path's open parts: text drawn by the backend (it is on top of the texture today), a texture
   update of only the rectangles that changed (the whole frame is uploaded each time), the backend on a
   second core, and the same switch for the web host. What it costs on the phone is the next number.
-- Editing the world: edit commands, undo and redo, gizmos, text entry. The inspector only reads.
+- Editing the world: edit commands, undo and redo, gizmos, text entry. The inspector only reads,
+  apart from the Disable/Enable button.
 - Folds in the hierarchy, a search field, component groups, an Add Component button and a tool
   rail (see "Design direction").
 - Fixes for what the phone showed: a black band about 70 pixels high above the top bar (the status

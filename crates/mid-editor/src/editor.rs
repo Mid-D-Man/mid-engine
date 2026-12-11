@@ -27,6 +27,8 @@ const ACTIVE: u32 = rgba(0x3D, 0x5A, 0x99, 0xFF);
 const ROW_SELECTED: u32 = rgba(0x3D, 0x5A, 0x99, 0xB0);
 const TEXT: u32 = rgba(0xE6, 0xE6, 0xEA, 0xFF);
 const DIM: u32 = rgba(0x9A, 0x9A, 0xA5, 0xFF);
+/// A row or title of an entity that is disabled: dimmer than [`DIM`].
+const DISABLED_TEXT: u32 = rgba(0x6A, 0x6A, 0x74, 0xFF);
 
 /// Pixels per UI unit for a screen whose short side is 411 pixels. A Galaxy
 /// A13 is 1080 pixels across, so a unit is about 2.6 pixels there, close to
@@ -77,6 +79,8 @@ enum Action {
     Set2D(bool),
     SetTab(Tab),
     Select(Entity),
+    /// Disables the entity, or enables it if it is disabled itself.
+    ToggleDisabled(Entity),
     SetCount(usize),
 }
 
@@ -499,6 +503,18 @@ impl Editor {
                     self.selected = Some(e);
                 }
             }
+            Action::ToggleDisabled(e) => {
+                if self.world.world().is_alive(e) {
+                    let disable = !self.world.is_disabled(e);
+                    self.world.set_disabled(e, disable);
+                    let line = format!(
+                        "{} {}",
+                        if disable { "disabled" } else { "enabled" },
+                        self.world.name_of(e)
+                    );
+                    self.log(line);
+                }
+            }
             Action::SetCount(n) => {
                 self.world = EditorWorld::demo(n);
                 if self.mode == Mode::Play {
@@ -782,7 +798,7 @@ impl Editor {
                         inner.x + indent,
                         row.y + (rh - ts) * 0.5,
                         ts,
-                        TEXT,
+                        if r.disabled { DISABLED_TEXT } else { TEXT },
                         inner.w - indent,
                         &self.world.name_of(r.entity),
                     );
@@ -805,7 +821,27 @@ impl Editor {
                     Some(e) => {
                         let title =
                             format!("{}  #{}", self.world.name_of(e), e.as_ffi() & 0xFFFF_FFFF);
-                        ui.text_fit(inner.x, inner.y, 17.0 * u, TEXT, inner.w, &title);
+                        // The button on the title line turns the entity off
+                        // and on. It is lit while the entity is disabled
+                        // itself; one disabled only by an ancestor still
+                        // offers "Disable", and its rows say why.
+                        let own = self.world.is_disabled(e);
+                        let label = if own { "Enable" } else { "Disable" };
+                        let bw = ui.measure.width(label, 15.0 * u) + 24.0 * u;
+                        let button = Area {
+                            x: inner.x + inner.w - bw,
+                            y: inner.y - 6.0 * u,
+                            w: bw,
+                            h: 36.0 * u,
+                        };
+                        ui.button(button, label, own, Action::ToggleDisabled(e));
+                        let title_w = (inner.w - bw - 8.0 * u).max(0.0);
+                        let title_color = if self.world.is_effectively_disabled(e) {
+                            DISABLED_TEXT
+                        } else {
+                            TEXT
+                        };
+                        ui.text_fit(inner.x, inner.y, 17.0 * u, title_color, title_w, &title);
                         let top = inner.y + 36.0 * u;
                         let rows = self.world.inspect(e);
                         let visible = (((inner.y + inner.h) - top) / rh).floor().max(0.0) as usize;
@@ -913,7 +949,7 @@ impl Editor {
                     ui.button(
                         a,
                         &n.to_string(),
-                        self.world.box_count() == *n,
+                        self.world.row_count() == *n,
                         Action::SetCount(*n),
                     );
                 }

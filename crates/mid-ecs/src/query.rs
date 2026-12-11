@@ -43,8 +43,22 @@ impl World {
     /// alive by construction, since `despawn` removes an entity from
     /// every component column before its slot is ever freed (see
     /// `World::despawn`'s own doc comment).
+    ///
+    /// Skips disabled entities (`Disabled`, `InheritedDisabled`; see
+    /// `disabled.rs`), like every query. While no entity has ever been
+    /// disabled the call returns the plain storage iterator; afterwards each
+    /// row costs one entity-location lookup. There is no opt-in on this
+    /// method: to see disabled entities, use
+    /// `query_data_filtered::<(Entity, &T), IncludeDisabled>`.
     pub fn query<T: 'static>(&self) -> impl Iterator<Item = (Entity, &T)> + '_ {
-        self.components.iter::<T>()
+        let rows = self.components.iter::<T>();
+        if self.archetypes.any_hidden() {
+            let archetypes = &self.archetypes;
+            Box::new(rows.filter(move |(entity, _)| !archetypes.is_hidden(*entity)))
+                as Box<dyn Iterator<Item = (Entity, &T)> + '_>
+        } else {
+            rows
+        }
     }
 
     /// Iterates every `(Entity, &A, &B)` for entities alive with *both*
@@ -57,10 +71,17 @@ impl World {
     /// there's no consumer yet whose real query shapes would justify it
     /// over just shipping the correct, simpler version first. Revisit
     /// against a real workload, not speculatively.
+    ///
+    /// Skips disabled entities, as [`Self::query`] does and with the same
+    /// cost model (a plain `filter_map` while nothing has been disabled).
     pub fn query2<A: 'static, B: 'static>(&self) -> impl Iterator<Item = (Entity, &A, &B)> + '_ {
-        self.components
-            .iter::<A>()
-            .filter_map(move |(entity, a)| self.components.get::<B>(entity).map(|b| (entity, a, b)))
+        let skip = self.archetypes.any_hidden();
+        self.components.iter::<A>().filter_map(move |(entity, a)| {
+            if skip && self.archetypes.is_hidden(entity) {
+                return None;
+            }
+            self.components.get::<B>(entity).map(|b| (entity, a, b))
+        })
     }
 
     /// Iterates every `(Entity, &T)` currently alive with an
@@ -654,7 +675,7 @@ impl World {
         let this_run = self.change_tick();
         let id = self.archetypes.existing_component_id::<T>();
         let matched: Vec<ArchetypeId> = match id {
-            Some(id) => self.archetypes.archetypes_with(id).collect(),
+            Some(id) => self.archetypes.archetypes_visible_with(id).collect(),
             None => Vec::new(),
         };
         matched.into_iter().flat_map(move |archetype_id| {

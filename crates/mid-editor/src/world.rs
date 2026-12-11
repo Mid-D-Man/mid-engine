@@ -13,8 +13,8 @@ use std::time::Duration;
 use mid_app::mid_time::Clock;
 use mid_app::{App, TransformPlugin, Update};
 use mid_ecs::{
-    Entity, EntityMap, EntitySchema, GlobalTransform, GlobalTransformLWC, LocalTransform, Mut,
-    Outside, ReflectComponent, World,
+    Entity, EntityMap, EntitySchema, GlobalTransform, GlobalTransformLWC, IncludeDisabled,
+    LocalTransform, Mut, Outside, ReflectComponent, With, World,
 };
 use mid_math::{Affine3, Quat, Vec3};
 use mid_name::{Name, WorldNames};
@@ -25,8 +25,14 @@ use crate::inspect::{self, Row};
 use crate::scene::spawn_demo;
 
 /// Components that follow from others and are recomputed after a restore, so
-/// the play-mode snapshot does not keep them.
-const DERIVED: [&str; 2] = ["mid_ecs::GlobalTransform", "mid_ecs::GlobalTransformLWC"];
+/// the play-mode snapshot does not keep them. `InheritedDisabled` follows from
+/// `Disabled` and `ChildOf`: the hooks put it back as the parents are linked
+/// again, and it refuses to be written by hand.
+const DERIVED: [&str; 3] = [
+    "mid_ecs::GlobalTransform",
+    "mid_ecs::GlobalTransformLWC",
+    "mid_ecs::InheritedDisabled",
+];
 const CHILD_OF: &str = "mid_ecs::ChildOf";
 const CHILDREN: &str = "mid_ecs::Children";
 
@@ -117,6 +123,9 @@ pub struct HierarchyRow {
     pub entity: Entity,
     /// How many parents it has.
     pub depth: usize,
+    /// Whether it is disabled, itself or through an ancestor: the panel
+    /// shows such a row dimmed. A disabled entity stays in the tree.
+    pub disabled: bool,
 }
 
 /// What putting the world back after play changed.
@@ -317,7 +326,11 @@ impl EditorWorld {
             stack.push((root, 0));
             while let Some((entity, depth)) = stack.pop() {
                 if index >= first {
-                    out.push(HierarchyRow { entity, depth });
+                    out.push(HierarchyRow {
+                        entity,
+                        depth,
+                        disabled: world.is_effectively_disabled(entity),
+                    });
                     if out.len() == count {
                         return;
                     }
@@ -338,13 +351,29 @@ impl EditorWorld {
         }
     }
 
-    /// The first entity named `name`.
+    /// The first entity named `name`, disabled or not.
     pub fn find(&self, name: &str) -> Option<Entity> {
-        self.app
-            .world
-            .query::<Name>()
-            .find(|(_, n)| n.as_str() == name)
-            .map(|(e, _)| e)
+        let world = &self.app.world;
+        world
+            .query_data_filtered::<Entity, (With<Name>, IncludeDisabled)>()
+            .find(|&e| world.name_of(e) == Some(name))
+    }
+
+    /// Disables (`true`) or enables (`false`) `entity`: the viewport stops
+    /// drawing it, play stops moving it, and so for everything below it. It
+    /// stays in the hierarchy. `false` if it is not alive.
+    pub fn set_disabled(&mut self, entity: Entity, disabled: bool) -> bool {
+        self.world_mut().set_disabled(entity, disabled)
+    }
+
+    /// Whether `entity` was disabled itself.
+    pub fn is_disabled(&self, entity: Entity) -> bool {
+        self.app.world.is_disabled(entity)
+    }
+
+    /// Whether `entity` is disabled, itself or through an ancestor.
+    pub fn is_effectively_disabled(&self, entity: Entity) -> bool {
+        self.app.world.is_effectively_disabled(entity)
     }
 
     /// Where `entity`'s origin is in world space.
@@ -698,6 +727,7 @@ mod tests {
         let mut rows = vec![HierarchyRow {
             entity: w.find("Cube").unwrap(),
             depth: 9,
+            disabled: false,
         }];
         w.hierarchy_rows(100, 5, &mut rows);
         assert!(
@@ -1112,6 +1142,145 @@ mod tests {
             before,
             "back under Cube, not under the spawned entity"
         );
+    }
+
+    // ── disabling ──────────────────────────────────────────────────────
+
+    #[test]
+    fn disabling_hides_the_box_and_keeps_the_row() {
+        let mut w = EditorWorld::demo(4);
+        let before = w.box_count();
+        let rows = w.row_count();
+        let two = w.find("Cube.002").unwrap();
+        assert!(w.set_disabled(two, true));
+        w.refresh();
+        // Cube.002 and its child Cube.003.
+        assert_eq!(w.box_count(), before - 2);
+        assert_eq!(w.row_count(), rows, "the hierarchy still lists them");
+        assert!(w.set_disabled(two, false));
+        w.refresh();
+        assert_eq!(w.box_count(), before);
+    }
+
+    #[test]
+    fn a_row_says_whether_its_entity_is_disabled_through_itself_or_an_ancestor() {
+        let mut w = EditorWorld::demo(4);
+        let two = w.find("Cube.002").unwrap();
+        w.set_disabled(two, true);
+        w.refresh();
+        let mut rows = Vec::new();
+        w.hierarchy_rows(0, 10, &mut rows);
+        let flags: Vec<(String, bool)> = rows
+            .iter()
+            .map(|r| (w.name_of(r.entity), r.disabled))
+            .collect();
+        assert_eq!(
+            flags,
+            vec![
+                ("Cube".to_string(), false),
+                ("Cube.001".to_string(), false),
+                ("Cube.002".to_string(), true),
+                ("Cube.003".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_disabled_entity_is_still_found_by_name() {
+        let mut w = EditorWorld::demo(4);
+        let two = w.find("Cube.002").unwrap();
+        let three = w.find("Cube.003").unwrap();
+        w.set_disabled(two, true);
+        assert_eq!(w.find("Cube.002"), Some(two));
+        assert_eq!(
+            w.find("Cube.003"),
+            Some(three),
+            "disabled through its parent"
+        );
+    }
+
+    #[test]
+    fn play_does_not_move_a_disabled_entity() {
+        let mut w = EditorWorld::demo(6);
+        let five = w.find("Cube.005").unwrap();
+        let four = w.find("Cube.004").unwrap();
+        w.set_disabled(four, true);
+        w.refresh();
+        let (rest_four, rest_five) = (w.position_of(four), w.position_of(five));
+        w.enter_play();
+        for _ in 0..20 {
+            w.step(0.05);
+        }
+        assert_eq!(w.position_of(four), rest_four);
+        assert_ne!(w.position_of(five), rest_five);
+    }
+
+    #[test]
+    fn exit_play_puts_the_disabled_state_back() {
+        let mut w = EditorWorld::demo(4);
+        let two = w.find("Cube.002").unwrap();
+        let three = w.find("Cube.003").unwrap();
+        let one = w.find("Cube.001").unwrap();
+        w.set_disabled(two, true);
+        w.enter_play();
+        {
+            // Play flips both: enables the disabled one, disables another.
+            let world = w.world_mut();
+            world.set_disabled(two, false);
+            world.set_disabled(one, true);
+        }
+        assert!(!w.is_effectively_disabled(three));
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.failed, 0);
+        assert!(w.is_disabled(two));
+        assert!(w.is_effectively_disabled(three), "recomputed, not stored");
+        assert!(!w.is_disabled(one));
+        assert!(!w.is_effectively_disabled(one));
+    }
+
+    #[test]
+    fn a_disabled_parent_despawned_in_play_comes_back_disabled_with_its_child() {
+        let mut w = EditorWorld::demo(4);
+        let two = w.find("Cube.002").unwrap();
+        w.set_disabled(two, true);
+        w.refresh();
+        let rest = by_name(&w);
+        w.enter_play();
+        w.world_mut().despawn(two); // takes Cube.003 with it
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.failed, 0);
+        assert_eq!(report.revived.len(), 2);
+        assert_eq!(by_name(&w), rest);
+        let two = w.find("Cube.002").unwrap();
+        let three = w.find("Cube.003").unwrap();
+        assert!(w.is_disabled(two));
+        assert!(!w.is_disabled(three));
+        assert!(
+            w.is_effectively_disabled(three),
+            "disabled again through the revived parent"
+        );
+        assert!(w.world().has_static::<mid_ecs::InheritedDisabled>(three));
+    }
+
+    #[test]
+    fn inherited_disabled_is_not_part_of_a_snapshot() {
+        let mut w = EditorWorld::demo(4);
+        let two = w.find("Cube.002").unwrap();
+        w.set_disabled(two, true);
+        w.enter_play();
+        let kept: Vec<&str> = w
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .entities
+            .iter()
+            .flat_map(|s| s.components.iter().map(|(n, _)| n.as_str()))
+            .collect();
+        assert!(
+            kept.iter().all(|c| *c != "mid_ecs::InheritedDisabled"),
+            "derived, so recomputed rather than stored: {kept:?}"
+        );
+        assert!(kept.contains(&"mid_ecs::Disabled"));
     }
 
     #[test]

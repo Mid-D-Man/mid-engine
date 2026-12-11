@@ -366,8 +366,8 @@ fn list_components_names_what_an_entity_holds_or_all_that_exist() {
     );
     let all = json(
         r#"["mid_ecs::LocalTransform","mid_ecs::GlobalTransform","mid_ecs::GlobalTransformLWC",
-            "mid_ecs::ChildOf","mid_ecs::Children","test::Health","test::Nick","test::Speed",
-            "test::Mood","mid_name::Name","test::Locked"]"#,
+            "mid_ecs::ChildOf","mid_ecs::Children","mid_ecs::Disabled","mid_ecs::InheritedDisabled",
+            "test::Health","test::Nick","test::Speed","test::Mood","mid_name::Name","test::Locked"]"#,
     );
     assert_eq!(f.ok("world.list_components", "{}"), all);
     assert_eq!(f.ok("world.list_components", r#"{"entity":null}"#), all);

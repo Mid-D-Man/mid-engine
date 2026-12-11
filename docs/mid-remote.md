@@ -59,6 +59,14 @@ remapping and cloning"):
 | What it copies by default | One entity, no children, no parent. `subtree: true` adds everything below; `parent` makes the copy the last child of that entity |
 | What it does with components it cannot copy | Copies the rest and reports what was left out, in `skipped` |
 
+Asked of the maintainer on 2026-12-09, for gap 6 (the rest is in `docs/mid-ecs-disabling.md`):
+
+| Question | Answer |
+|---|---|
+| Entry points | The Rust API, three C functions, and one method here: `world.set_disabled` |
+| Queries over the wire | Skip disabled entities by default; `include_disabled: true` in `world.query` (and `world.query+watch`, my choice) brings them back, as does naming `mid_ecs::Disabled` or `mid_ecs::InheritedDisabled` in a term |
+| Reading and writing the marker | `Disabled` is an ordinary registered component, so `world.insert_components`, `world.remove_components`, `world.get_components` and `world.spawn_entity` can set and read it by name; `mid_ecs::InheritedDisabled` is engine-kept and every write to it is refused |
+
 Asked of the maintainer on 2026-12-06, for gap 4 (the rest is in `docs/mid-name.md`):
 
 | Question | Answer |
@@ -133,7 +141,7 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `rpc.discover` | none | An OpenRPC 1.3.2 document listing the methods of this build and their parameter names |
 | `registry.schema` | none | `{name: description}` for every registered type, in registration order |
 | `world.stats` | none | `{tick, entities, archetypes, shell, resources, pause?}` |
-| `world.query` | `with?`, `without?`, `any_of?`, `added?`, `changed?`, `since?`, `select?`, `has?`, `offset?`, `limit?`, `name?`, `with_path?` | `{total, count, rows: [{entity, path?, components, has}]}` |
+| `world.query` | `with?`, `without?`, `any_of?`, `added?`, `changed?`, `since?`, `select?`, `has?`, `offset?`, `limit?`, `include_disabled?`, `name?`, `with_path?` | `{total, count, rows: [{entity, path?, components, has}]}` |
 | `world.get_components` | `entity`, `components?`, `strict?` | `{components: {name: value}, missing: [name], unreflected?}` |
 | `world.list_components` | `entity?` | The component names the entity holds, or every registered one |
 | `world.insert_components` | `entity`, `components: {name: value}` | `null` |
@@ -143,6 +151,7 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `world.despawn_entity` | `entity` | `null` |
 | `world.reparent_entities` | `entities: [entity]`, `parent?` | `null`. Without `parent` the entities are detached |
 | `world.clone_entity` | `entity`, `subtree?`, `parent?` | `{entity, copies: [{from, to}], skipped: [..]}` |
+| `world.set_disabled` | `entity`, `disabled` | `null`. `disabled` must be a boolean; `-32001` for an entity that is not alive |
 | `world.resolve_path` | `path` | `{entity}`. `path` is a string or a list of names; `-32010` when nothing is there |
 | `world.entity_path` | `entity` | The names from the root down, as a list, or `null` when the entity or an ancestor has no name |
 | `world.list_resources` | none | Every registered resource name, present or not |
@@ -151,7 +160,7 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `world.remove_resources` | `resource` | `{removed: bool}` |
 | `world.mutate_resources` | `resource`, `path`, `value` | `null` |
 | `world.get_components+watch` | `entity`, `components?` | `{watch, components, missing}`, then notifications |
-| `world.query+watch` | `with?`, `without?`, `any_of?`, `select?`, `has?` | `{watch, total, count, rows}`, then notifications |
+| `world.query+watch` | `with?`, `without?`, `any_of?`, `select?`, `has?`, `include_disabled?` | `{watch, total, count, rows}`, then notifications |
 | `world.unwatch` | `watch` | `{removed: bool}` |
 | `world.pause` | none | `{paused, pending_steps}` (feature `app`) |
 | `world.resume` | none | `{paused, pending_steps}` (feature `app`) |
@@ -172,7 +181,10 @@ Notes by method:
   (not a path, so a name with a `/` works); `total` counts the entities that pass, before `offset`
   and `limit`, and a bad request is refused in the same order as without `name`. `with_path: true`
   puts `path` after `entity` in each row, the list `world.entity_path` gives, `null` for an
-  unnamed one. `select` and `has` read values only for the rows returned.
+  unnamed one. `select` and `has` read values only for the rows returned. A disabled entity, and
+  every entity below one, is left out unless `include_disabled` is `true` (a boolean, otherwise
+  `-32602`) or a term names `mid_ecs::Disabled` or `mid_ecs::InheritedDisabled`; `total` counts what
+  the query matched, so it follows the same rule.
 - **`world.get_components`.** Without `components`, every registered component the entity holds,
   and `unreflected` counts the Archetype Core ones that have no registration. With it, the names
   not held are listed in `missing`; `strict: true` turns that into a `-32004` error with
@@ -197,6 +209,14 @@ Notes by method:
   `-32001` and a world with no registry `-32007`; nothing changes then. A handle that points at an
   entity outside the copied set is kept (the copy stays in the same world). A copy of a named
   entity has the same name.
+- **`world.set_disabled`** is `World::set_disabled` (`docs/mid-ecs-disabling.md`): `disabled: true`
+  adds the marker and `false` removes it, and setting the state the entity already has is not an
+  error. `entity` is a number or a path. The entities below it become disabled through the hierarchy
+  and the engine marks them `InheritedDisabled`; `world.get_components` and `world.list_components`
+  still read a disabled entity (access by handle is not filtered) and `world.stats` counts it. The
+  answer carries no state, since a hierarchy can make
+  an entity disabled without its own marker: read `mid_ecs::Disabled` and `mid_ecs::InheritedDisabled`
+  with `world.get_components` for that.
 - **`world.resolve_path` and `world.entity_path`.** `resolve_path` follows `docs/mid-name.md`:
   roots first, lowest index among equal names, then children in order, first match, no
   backtracking. `entity_path` of an entity that is not alive is `-32001`. With twin names the path
@@ -491,7 +511,16 @@ spawns a named entity under a parent). `names.rs` covers paths as entity paramet
 `subtree` and the order of the pairs, a parent given as a number or a path (the copy last under
 it), a clone inside its own tree, a link inside and outside the set, components that are not
 registered or that refuse a write (reported, the rest copied), `null` for `subtree` and `parent`,
-and every refusal leaving the world as it was.
+and every refusal leaving the world as it was. `disabled.rs` covers `world.set_disabled` and the
+`include_disabled` parameter: the method turning an entity off and on and answering `null`, a dead
+entity (`-32001` with the entity in `data`), the parameters (missing, wrong type, extra),
+a path as the entity, the hierarchy over the wire, a query skipping disabled entities and the entities
+below them, with `total` following, a term naming a marker, `include_disabled` as the one way to
+select values of a disabled entity, the boolean check, `world.get_components`,
+`world.list_components`, inserting and removing `Disabled` by name, `InheritedDisabled` refused,
+spawning with `Disabled`, `world.stats`, a query watch seeing a disable as a departure and an enable as
+a new row (and not at all with `include_disabled`), and `rpc.discover` listing the method and the
+parameter.
 
 ## Known limits
 
@@ -517,6 +546,9 @@ and every refusal leaving the world as it was.
   follows the entity it found, not the path. A name that contains `/` is reachable by the list
   form only. Lookup rules and their limits (no backtracking, a scan for the root) are in
   `docs/mid-name.md`, "Known limits".
+- **Disabling:** the answer to `world.set_disabled` is `null`, so a client reads the state back with
+  `world.get_components`. A query watch with `include_disabled` false reports a disable as the entity
+  leaving the rows and an enable as one arriving; there is no event that says "disabled".
 - **The host registers `mid_name::Name`** (`mid_name::register_name`). A world without it answers
   `-32002` for that type name and cannot use the `name` filter; paths as parameters still work.
 
@@ -621,6 +653,23 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
 - **Clippy** reports nothing in `mid-remote`; `rustfmt` is clean on the new test file.
 - **Not verified:** `wasm32` and i686, macOS, Windows, Android; no workflow was run.
 
+### Disabling, 2026-12-11
+
+Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
+
+| | before | after |
+|---|---|---|
+| `mid-remote` lib tests, no features | 121 | 141 |
+| `mid-remote` lib tests, `--features app` | 130 | 150 |
+| `tests/disabled.rs` (part of the above) | | 20 |
+
+- **Mutation testing.** Hand-made mutants of the method and its parameters, among the 101 listed in
+  `docs/mid-ecs-disabling.md`: the value written (`disabled` inverted), the boolean check on
+  `disabled`, and `include_disabled` removed from the parameter list of
+  `world.query` and of `world.query+watch`. All caught.
+- **Clippy** reports exactly what it reports on main; `rustfmt` is clean on the new test file.
+- **Not verified:** `wasm32` and i686, macOS, Windows, Android; no workflow was run.
+
 ## CI and Workflows
 
 - `.github/workflows/mid-remote-test.yml`: manual dispatch only. Tests `mid-remote` with and
@@ -632,6 +681,8 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
 - It reuses `scripts/parse_test_results.py` and the two C-log readers in
   `scripts/mid_ecs_ffi_results.py`. The first does not list a doctest that has no item name or is
   compile-only, so its totals are lower than cargo's; such a failure still fails its step.
+- `.github/workflows/mid-disable-test.yml` runs `mid-remote`'s tests again with `mid-ecs` and
+  `mid-editor`; see `docs/mid-ecs-disabling.md`, "CI and Workflows".
 - `.github/workflows/mid-name-test.yml` runs `mid-remote`'s tests again with `mid-name` and
   `mid-editor`; see `docs/mid-name.md`, "CI and Workflows".
 

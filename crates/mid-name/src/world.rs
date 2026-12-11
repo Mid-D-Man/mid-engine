@@ -4,7 +4,7 @@
 // ============================================================================
 //! [`WorldNames`]: naming entities and finding them by path.
 
-use mid_ecs::{Entity, World};
+use mid_ecs::{Entity, IncludeDisabled, With, World};
 
 use crate::name::{Name, NameError};
 use crate::path::EntityPath;
@@ -90,12 +90,21 @@ fn child_named(world: &World, children: &[Entity], text: &str, hash: u64) -> Opt
     })
 }
 
-/// The root entity named `text` with the lowest index.
+/// The root entity named `text` with the lowest index. A disabled root is
+/// found like any other: a path names a place in the hierarchy, and
+/// [`WorldNames::path_of`] already walks through disabled ancestors, so
+/// lookup has to as well or `find_by_path(path_of(e))` would stop returning
+/// `e` for everything below a disabled root. This is why it asks for
+/// `IncludeDisabled` instead of using `World::query`, which skips them.
 fn root_named(world: &World, text: &str, hash: u64) -> Option<Entity> {
     world
-        .query::<Name>()
-        .filter(|(entity, name)| name.matches_hashed(text, hash) && world.parent(*entity).is_none())
-        .map(|(entity, _)| entity)
+        .query_data_filtered::<Entity, (With<Name>, IncludeDisabled)>()
+        .filter(|&entity| {
+            world.parent(entity).is_none()
+                && world
+                    .get::<Name>(entity)
+                    .is_some_and(|name| name.matches_hashed(text, hash))
+        })
         .min_by_key(|entity| entity.index())
 }
 

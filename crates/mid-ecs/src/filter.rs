@@ -65,6 +65,44 @@ pub trait QueryFilter: sealed::Sealed {
     /// Whether an archetype whose signature answers `contains` should
     /// be visited.
     fn matches_component_set(state: &Self::State, contains: &impl Fn(ComponentId) -> bool) -> bool;
+
+    /// The default-skip bits (`disabled.rs`) this filter lifts, called once
+    /// per query. Every query skips archetypes holding `Disabled` or
+    /// `InheritedDisabled` unless its filter names that marker (`With`,
+    /// `Without`, `Or`) or contains [`IncludeDisabled`].
+    #[inline]
+    fn lifted() -> u8 {
+        0
+    }
+}
+
+/// Lifts the default skip of disabled entities: a query whose filter
+/// contains it visits archetypes holding `Disabled` and
+/// `InheritedDisabled` like any other. It matches every archetype and
+/// adds nothing to the query's item. Never constructed; a type-level
+/// marker only. See `disabled.rs`.
+pub enum IncludeDisabled {}
+
+impl sealed::Sealed for IncludeDisabled {}
+
+impl QueryFilter for IncludeDisabled {
+    type State = ();
+
+    #[inline]
+    fn get_state(_resolve: &dyn Fn(TypeId) -> Option<ComponentId>) -> Self::State {}
+
+    #[inline]
+    fn matches_component_set(
+        _state: &Self::State,
+        _contains: &impl Fn(ComponentId) -> bool,
+    ) -> bool {
+        true
+    }
+
+    #[inline]
+    fn lifted() -> u8 {
+        crate::disabled::HIDE_ALL
+    }
 }
 
 /// Keeps only archetypes that contain `T`. `T`'s *value* is not
@@ -94,6 +132,11 @@ impl<T: 'static> QueryFilter for With<T> {
             None => false,
         }
     }
+
+    #[inline]
+    fn lifted() -> u8 {
+        crate::disabled::lift_bit::<T>()
+    }
 }
 
 /// Keeps only archetypes that do *not* contain `T`. Never constructed;
@@ -119,6 +162,11 @@ impl<T: 'static> QueryFilter for Without<T> {
             // trivially lacks it.
             None => true,
         }
+    }
+
+    #[inline]
+    fn lifted() -> u8 {
+        crate::disabled::lift_bit::<T>()
     }
 }
 
@@ -167,6 +215,11 @@ macro_rules! impl_query_filter_for_tuple {
                 let ($($F,)+) = state;
                 true $(&& $F::matches_component_set($F, contains))+
             }
+
+            #[inline]
+            fn lifted() -> u8 {
+                0 $(| $F::lifted())+
+            }
         }
     };
 }
@@ -190,6 +243,8 @@ pub trait OrFilterGroup: sealed::OrSealed {
     type State: Clone + Send + Sync;
     fn get_state(resolve: &dyn Fn(TypeId) -> Option<ComponentId>) -> Self::State;
     fn any_matches(state: &Self::State, contains: &impl Fn(ComponentId) -> bool) -> bool;
+    /// The union of the members' [`QueryFilter::lifted`] bits.
+    fn lifted() -> u8;
 }
 
 macro_rules! impl_or_filter_group_for_tuple {
@@ -209,6 +264,11 @@ macro_rules! impl_or_filter_group_for_tuple {
             fn any_matches(state: &Self::State, contains: &impl Fn(ComponentId) -> bool) -> bool {
                 let ($($F,)+) = state;
                 false $(|| $F::matches_component_set($F, contains))+
+            }
+
+            #[inline]
+            fn lifted() -> u8 {
+                0 $(| $F::lifted())+
             }
         }
     };
@@ -244,6 +304,11 @@ impl<T: OrFilterGroup> QueryFilter for Or<T> {
     #[inline]
     fn matches_component_set(state: &Self::State, contains: &impl Fn(ComponentId) -> bool) -> bool {
         T::any_matches(state, contains)
+    }
+
+    #[inline]
+    fn lifted() -> u8 {
+        T::lifted()
     }
 }
 

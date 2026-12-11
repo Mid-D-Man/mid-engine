@@ -2,14 +2,14 @@
 // NOTICE: Full documentation, design decisions, and fix history for this file
 // live in docs/mid-remote.md, section "methods/"
 // ============================================================================
-//! Whole entities: spawn, despawn, reparent and clone.
+//! Whole entities: spawn, despawn, reparent, clone, and disable.
 
 use mid_ecs::{CloneOptions, CloneReport, Entity, SkipReason};
 use mid_reflect::Value;
 
 use crate::bridge;
 use crate::jsonrpc::RpcError;
-use crate::params::{optional, required, Context, Method, Params};
+use crate::params::{optional, required, wrong_kind, Context, Method, Params};
 
 pub(super) const METHODS: &[Method] = &[
     Method {
@@ -35,6 +35,12 @@ pub(super) const METHODS: &[Method] = &[
         summary: "Copies an entity, and with `subtree` everything below it, pointing handles between the copies at the copies.",
         params: &[required("entity"), optional("subtree"), optional("parent")],
         run: clone_entity,
+    },
+    Method {
+        name: "world.set_disabled",
+        summary: "Disables or enables an entity; queries skip a disabled entity, and the entities below it, unless asked not to.",
+        params: &[required("entity"), required("disabled")],
+        run: set_disabled,
     },
 ];
 
@@ -89,6 +95,19 @@ fn reparent(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcErro
         }
     }
     Ok(Value::Null)
+}
+
+fn set_disabled(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
+    let entity = params.entity(context.world, "entity")?;
+    let value = params.value("disabled")?;
+    let disabled = value
+        .as_bool()
+        .ok_or_else(|| wrong_kind("disabled", "a boolean", value))?;
+    if context.world.set_disabled(entity, disabled) {
+        Ok(Value::Null)
+    } else {
+        Err(bridge::not_alive(entity))
+    }
 }
 
 fn clone_entity(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {

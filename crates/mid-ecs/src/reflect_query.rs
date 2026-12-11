@@ -80,6 +80,11 @@ pub struct ReflectQuery {
     pub offset: usize,
     /// Matches to return at most; `None` is all.
     pub limit: Option<usize>,
+    /// Also match entities that are [`Disabled`](crate::Disabled) or
+    /// [`InheritedDisabled`](crate::InheritedDisabled). Off by default (see
+    /// [`DynQuery::include_disabled`]); naming either marker in
+    /// `with`/`without`/`any_of` lifts only that marker's skip.
+    pub include_disabled: bool,
 }
 
 /// One matching entity with what was asked about it.
@@ -146,7 +151,8 @@ impl std::error::Error for QueryError {}
 
 // ── request: JSON in ────────────────────────────────────────────────────────
 
-const KEYS: &str = "with, without, any_of, added, changed, since, select, has, limit, offset";
+const KEYS: &str =
+    "with, without, any_of, added, changed, since, select, has, limit, offset, include_disabled";
 
 fn spec_error(why: String) -> QueryError {
     QueryError::Spec(why)
@@ -172,6 +178,16 @@ fn names_of(key: &str, value: &Value) -> Result<Vec<String>, QueryError> {
         .collect()
 }
 
+fn flag_of(key: &str, value: &Value) -> Result<bool, QueryError> {
+    match value {
+        Value::Bool(flag) => Ok(*flag),
+        other => Err(spec_error(format!(
+            "`{key}` must be true or false, found {}",
+            other.kind_name()
+        ))),
+    }
+}
+
 fn count_of(key: &str, value: &Value) -> Result<u64, QueryError> {
     value.as_u64().ok_or_else(|| {
         spec_error(format!(
@@ -192,9 +208,9 @@ impl ReflectQuery {
     ///
     /// # Errors
     /// [`QueryError::Spec`] for anything that is not a request: not a map, a
-    /// key that is not one of the ten, a name list that is not a list of
+    /// key that is not one of the eleven, a name list that is not a list of
     /// strings, a count that is not a non-negative integer, a `since` above
-    /// `u32::MAX`.
+    /// `u32::MAX`, an `include_disabled` that is not a boolean.
     pub fn from_value(value: &Value) -> Result<Self, QueryError> {
         let Some(entries) = value.as_map() else {
             return Err(spec_error(format!(
@@ -212,6 +228,7 @@ impl ReflectQuery {
                 "changed" => query.changed = names_of(key, value)?,
                 "select" => query.select = names_of(key, value)?,
                 "has" => query.has = names_of(key, value)?,
+                "include_disabled" => query.include_disabled = flag_of(key, value)?,
                 "since" => {
                     query.since = u32::try_from(count_of(key, value)?)
                         .map_err(|_| spec_error(format!("`since` must be at most {}", u32::MAX)))?;
@@ -247,12 +264,13 @@ impl ReflectQuery {
     ///   "with": ["game::Health"], "without": [], "any_of": [],
     ///   "added": [], "changed": [], "since": 0,
     ///   "select": ["game::Health"], "has": ["game::Shield"],
-    ///   "offset": 0, "limit": 100
+    ///   "offset": 0, "limit": 100, "include_disabled": false
     /// }
     /// ```
     ///
-    /// `limit` may be `null` (no limit). `{}` is the query that matches every
-    /// entity.
+    /// `limit` may be `null` (no limit). `include_disabled` defaults to
+    /// `false`: disabled entities are skipped unless asked for. `{}` is the
+    /// query that matches every live, enabled entity.
     ///
     /// # Errors
     /// [`QueryError::Spec`] if the text is not JSON or not a request.
@@ -409,6 +427,7 @@ impl World {
             has: terms(&has),
             offset: query.offset,
             limit: query.limit,
+            include_disabled: query.include_disabled,
         };
         let result = self.dyn_query(&dynamic).map_err(|e| match e {
             // Unreachable after the check above, kept as an error rather than
@@ -957,7 +976,8 @@ mod tests {
     fn a_request_reads_every_key() {
         let query = ReflectQuery::from_json(
             r#"{"with":["a"],"without":["b"],"any_of":["c","d"],"added":["e"],"changed":["f"],
-                "since":12,"select":["g"],"has":["h"],"offset":3,"limit":4}"#,
+                "since":12,"select":["g"],"has":["h"],"offset":3,"limit":4,
+                "include_disabled":true}"#,
         )
         .unwrap();
         assert_eq!(
@@ -973,6 +993,7 @@ mod tests {
                 has: names(&["h"]),
                 offset: 3,
                 limit: Some(4),
+                include_disabled: true,
             }
         );
     }

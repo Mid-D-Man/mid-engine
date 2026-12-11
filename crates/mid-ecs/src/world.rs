@@ -238,6 +238,8 @@ pub struct World {
     pub(crate) hooks: HookRegistry,
     /// Whether the hierarchy hooks are registered (`hierarchy.rs`).
     pub(crate) hierarchy_enabled: bool,
+    /// Whether the `Disabled` hooks are registered (`disabled.rs`).
+    pub(crate) disabling_enabled: bool,
     /// The relationships whose hooks are registered (`relationship.rs`).
     pub(crate) relationships: crate::hash::TypeIdMap<()>,
     storage_claims: StorageClaims,
@@ -262,6 +264,7 @@ impl World {
             messages: MessageRegistry::default(),
             observers: ObserverRegistry::default(),
             hierarchy_enabled: false,
+            disabling_enabled: false,
             relationships: Default::default(),
             storage_claims: StorageClaims::default(),
             change_tick: Tick::new(1),
@@ -284,6 +287,7 @@ impl World {
             messages: MessageRegistry::default(),
             observers: ObserverRegistry::default(),
             hierarchy_enabled: false,
+            disabling_enabled: false,
             relationships: Default::default(),
             storage_claims: StorageClaims::default(),
             change_tick: Tick::new(1),

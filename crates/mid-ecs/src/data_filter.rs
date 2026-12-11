@@ -83,7 +83,7 @@ use std::any::TypeId;
 use crate::access::FilteredAccess;
 use crate::archetype::TableAccess;
 use crate::component::ComponentId;
-use crate::filter::{Or, QueryFilter, With, Without};
+use crate::filter::{IncludeDisabled, Or, QueryFilter, With, Without};
 use crate::query_data::{Added, Changed};
 use crate::tick::{ComponentTicks, Tick};
 use crate::world::Entity;
@@ -179,6 +179,15 @@ pub trait DataFilter: sealed::Sealed {
     /// before the Shell was visible to it.
     #[doc(hidden)]
     fn shell_active(state: &Self::State) -> bool;
+
+    /// The default-skip bits (`disabled.rs`) this filter lifts: the same
+    /// answer [`QueryFilter::lifted`] gives for the same filter. Called
+    /// once per query.
+    #[doc(hidden)]
+    #[inline]
+    fn lifted() -> u8 {
+        0
+    }
 }
 
 // ── Archetype-level filters: delegate to `QueryFilter` ───────────────
@@ -233,6 +242,11 @@ macro_rules! impl_data_filter_via_query_filter {
                 fn shell_active(_state: &Self::State) -> bool {
                     false
                 }
+
+                #[inline]
+                fn lifted() -> u8 {
+                    <$ty as QueryFilter>::lifted()
+                }
             }
         )+
     };
@@ -240,6 +254,7 @@ macro_rules! impl_data_filter_via_query_filter {
 
 impl_data_filter_via_query_filter! {
     impl[] (), |_access| {};
+    impl[] IncludeDisabled, |_access| {};
 }
 
 // ── With<T> and Without<T>: the Archetype Core, then the Sparse Shell ─
@@ -351,6 +366,11 @@ impl<T: 'static> DataFilter for With<T> {
     fn shell_active(state: &Self::State) -> bool {
         state.shell
     }
+
+    #[inline]
+    fn lifted() -> u8 {
+        crate::disabled::lift_bit::<T>()
+    }
 }
 
 impl<T: 'static> sealed::Sealed for Without<T> {}
@@ -404,6 +424,11 @@ impl<T: 'static> DataFilter for Without<T> {
     #[inline]
     fn shell_active(state: &Self::State) -> bool {
         state.shell
+    }
+
+    #[inline]
+    fn lifted() -> u8 {
+        crate::disabled::lift_bit::<T>()
     }
 }
 
@@ -563,6 +588,11 @@ macro_rules! impl_data_filter_for_tuple {
                 let ($($F,)+) = state;
                 false $(|| $F::shell_active($F))+
             }
+
+            #[inline]
+            fn lifted() -> u8 {
+                0 $(| $F::lifted())+
+            }
         }
     };
 }
@@ -612,6 +642,9 @@ pub trait DataOrGroup: sealed::OrSealed {
     fn bind_shell(state: &mut Self::State, live: &dyn Fn(TypeId) -> bool);
     #[doc(hidden)]
     fn shell_active(state: &Self::State) -> bool;
+    /// The union of the members' [`DataFilter::lifted`] bits.
+    #[doc(hidden)]
+    fn lifted() -> u8;
 }
 
 macro_rules! impl_data_or_group_for_tuple {
@@ -691,6 +724,11 @@ macro_rules! impl_data_or_group_for_tuple {
                 let ($($F,)+) = state;
                 false $(|| $F::shell_active($F))+
             }
+
+            #[inline]
+            fn lifted() -> u8 {
+                0 $(| $F::lifted())+
+            }
         }
     };
 }
@@ -751,6 +789,11 @@ impl<T: DataOrGroup> DataFilter for Or<T> {
     #[inline]
     fn shell_active(state: &Self::State) -> bool {
         T::shell_active(state)
+    }
+
+    #[inline]
+    fn lifted() -> u8 {
+        T::lifted()
     }
 }
 

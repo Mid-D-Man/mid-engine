@@ -573,7 +573,7 @@ impl Archetypes {
     pub(crate) fn iter_ref<T: 'static>(&self) -> Iter1Ref<'_, T> {
         let id = self.existing_component_id::<T>();
         let matched: Vec<ArchetypeId> = match id {
-            Some(id) => self.archetypes_with(id).collect(),
+            Some(id) => self.archetypes_visible_with(id).collect(),
             None => Vec::new(),
         };
         Iter1Ref::new(self, id, matched)
@@ -585,7 +585,7 @@ impl Archetypes {
             .zip(self.existing_component_id::<B>());
         let matched: Vec<ArchetypeId> = match ids {
             Some((a_id, b_id)) => self
-                .archetypes_with(a_id)
+                .archetypes_visible_with(a_id)
                 .filter(|&archetype_id| {
                     self.archetypes
                         .get(archetype_id)
@@ -605,7 +605,7 @@ impl Archetypes {
             .zip(self.existing_component_id::<B>());
         let matched: Vec<ArchetypeId> = match ids {
             Some((a_id, b_id)) => self
-                .archetypes_with(a_id)
+                .archetypes_visible_with(a_id)
                 .filter(|&archetype_id| {
                     self.archetypes
                         .get(archetype_id)
@@ -636,11 +636,14 @@ impl Archetypes {
         required: &[ComponentId],
     ) -> Vec<ArchetypeId> {
         let state = F::get_state(&|type_id| self.component_ids.get(&type_id).copied());
+        // The default-skip bits this filter names or lifts (`disabled.rs`).
+        let lifted = F::lifted();
         self.archetypes
             .iter()
             .filter_map(|(id, archetype)| {
                 let signature = &archetype.component_ids;
-                let keep = required.iter().all(|c| signature.contains(c))
+                let keep = archetype.hide_mask & !lifted == 0
+                    && required.iter().all(|c| signature.contains(c))
                     && F::matches_component_set(&state, &|c| signature.contains(&c));
                 keep.then_some(id)
             })

@@ -45,6 +45,7 @@ use mid_reflect::{
     RegistryError, Ty, TypeInfo, TypeRegistry, Value,
 };
 
+use crate::disabled::{Disabled, InheritedDisabled};
 use crate::dyn_query::Storage;
 use crate::hierarchy::{ChildOf, Children, HierarchyError};
 use crate::transform::{GlobalTransform, GlobalTransformLWC, LocalTransform};
@@ -88,6 +89,8 @@ impl_reflect_struct!("mid_ecs::LocalTransform" => LocalTransform {
 impl_reflect_newtype!("mid_ecs::GlobalTransform" => GlobalTransform(Affine3));
 impl_reflect_newtype!("mid_ecs::GlobalTransformLWC" => GlobalTransformLWC(DAffine3));
 impl_reflect_newtype!("mid_ecs::ChildOf" => ChildOf(Entity));
+impl_reflect_struct!("mid_ecs::Disabled" => Disabled {});
+impl_reflect_struct!("mid_ecs::InheritedDisabled" => InheritedDisabled {});
 
 /// `Children` can be read but never built from a value: only the hierarchy
 /// hooks may write it.
@@ -511,6 +514,62 @@ fn child_of_data() -> ReflectComponent {
     )
 }
 
+/// `Disabled` goes through `World::set_disabled`, so a reflected edit
+/// enables disabling (and so keeps the descendants' marker) like any other.
+fn disabled_data() -> ReflectComponent {
+    ReflectComponent::new(
+        component_name::<Disabled>(),
+        |world, entity| world.has_static::<Disabled>(entity),
+        |world, entity| world.get_static::<Disabled>(entity).map(Disabled::to_value),
+        |world, entity, value| {
+            if !world.is_alive(entity) {
+                return Err(ComponentReflectError::NotAlive(entity));
+            }
+            if !world.has_static::<Disabled>(entity) {
+                return Err(missing::<Disabled>(entity));
+            }
+            Disabled::from_value(value)?;
+            Ok(())
+        },
+        |world, entity, value| {
+            if !world.is_alive(entity) {
+                return Err(ComponentReflectError::NotAlive(entity));
+            }
+            Disabled::from_value(value)?;
+            world.set_disabled(entity, true);
+            Ok(())
+        },
+        |world, entity| {
+            let had = world.is_disabled(entity);
+            world.set_disabled(entity, false);
+            Ok(had)
+        },
+    )
+}
+
+/// `InheritedDisabled` can be read but never written: the engine keeps it.
+fn inherited_disabled_data() -> ReflectComponent {
+    fn refused() -> ComponentReflectError {
+        ComponentReflectError::Refused {
+            component: component_name::<InheritedDisabled>(),
+            reason: "it is maintained by Disabled and ChildOf",
+        }
+    }
+
+    ReflectComponent::new(
+        component_name::<InheritedDisabled>(),
+        |world, entity| world.has_static::<InheritedDisabled>(entity),
+        |world, entity| {
+            world
+                .get_static::<InheritedDisabled>(entity)
+                .map(InheritedDisabled::to_value)
+        },
+        |_, _, _| Err(refused()),
+        |_, _, _| Err(refused()),
+        |_, _| Err(refused()),
+    )
+}
+
 fn children_data() -> ReflectComponent {
     fn refused() -> ComponentReflectError {
         ComponentReflectError::Refused {
@@ -530,14 +589,17 @@ fn children_data() -> ReflectComponent {
 }
 
 /// Registers the engine's own components: [`LocalTransform`],
-/// [`GlobalTransform`], [`GlobalTransformLWC`], [`ChildOf`] and
-/// [`Children`], with the math types and [`Entity`] they contain.
+/// [`GlobalTransform`], [`GlobalTransformLWC`], [`ChildOf`], [`Children`],
+/// [`Disabled`] and [`InheritedDisabled`], with the math types and
+/// [`Entity`] they contain.
 pub fn register_core_components(registry: &mut TypeRegistry) -> Result<(), RegistryError> {
     register_component::<LocalTransform>(registry)?;
     register_component::<GlobalTransform>(registry)?;
     register_component::<GlobalTransformLWC>(registry)?;
     register_component_with::<ChildOf>(registry, child_of_data())?;
     register_component_with::<Children>(registry, children_data())?;
+    register_component_with::<Disabled>(registry, disabled_data())?;
+    register_component_with::<InheritedDisabled>(registry, inherited_disabled_data())?;
     Ok(())
 }
 

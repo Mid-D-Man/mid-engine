@@ -316,14 +316,18 @@ impl World {
     /// ```
     pub fn propagate_transforms(&mut self) {
         self.enable_hierarchy();
+        // Disabled entities are composed like any other: the global
+        // transform is the composition of the locals along the chain whether
+        // or not anything simulates the entity, so a disabled entity reads
+        // the right value, and an entity enabled again has it already.
         let mut roots: Vec<Entity> = Vec::new();
         roots.extend(
-            self.query_static::<LocalTransform>()
+            self.query_static_filtered::<LocalTransform, crate::IncludeDisabled>()
                 .map(|(e, _)| e)
                 .filter(|e| self.parent(*e).is_none()),
         );
         roots.extend(
-            self.query_static::<crate::hierarchy::Children>()
+            self.query_static_filtered::<crate::hierarchy::Children, crate::IncludeDisabled>()
                 .map(|(e, _)| e)
                 .filter(|e| self.parent(*e).is_none()),
         );

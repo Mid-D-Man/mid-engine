@@ -309,6 +309,11 @@ impl Table {
 /// cache exists.
 struct Archetype {
     component_ids: Vec<ComponentId>,
+    /// Which of the default-skip markers (`disabled.rs`: `HIDE_OWN`,
+    /// `HIDE_INHERITED`) the signature holds, fixed when the archetype is
+    /// created. A query that does not lift a bit never visits an archetype
+    /// with it set.
+    hide_mask: u8,
     table: Table,
     add_edges: DenseIdMap<ComponentId, ArchetypeId>,
     remove_edges: DenseIdMap<ComponentId, ArchetypeId>,
@@ -318,15 +323,17 @@ impl Archetype {
     fn empty() -> Self {
         Self {
             component_ids: Vec::new(),
+            hide_mask: 0,
             table: Table::new(),
             add_edges: DenseIdMap::default(),
             remove_edges: DenseIdMap::default(),
         }
     }
 
-    fn with_signature(component_ids: Vec<ComponentId>) -> Self {
+    fn with_signature(component_ids: Vec<ComponentId>, hide_mask: u8) -> Self {
         Self {
             component_ids,
+            hide_mask,
             table: Table::new(),
             add_edges: DenseIdMap::default(),
             remove_edges: DenseIdMap::default(),
@@ -602,6 +609,22 @@ pub(crate) struct Archetypes {
     /// same name could resolve to a different `ComponentId` in each
     /// system, by design.
     ffi_names: HashMap<&'static str, ComponentId>,
+    /// The ids of the two default-skip markers (`Disabled`,
+    /// `InheritedDisabled`), `None` until the type is first registered.
+    /// Set by [`Self::component_id`]; read when an archetype is created.
+    hide_ids: [Option<ComponentId>; 2],
+    /// Whether any archetype with a default-skip bit set has ever been
+    /// created. Archetypes are never removed, so it only ever goes from
+    /// `false` to `true`. The Sparse Shell queries (`query`, `query2`) read
+    /// it once per call: while it is `false` they iterate with no per-row
+    /// work at all.
+    any_hidden: bool,
+    /// Each archetype's default-skip bits, indexed by the id's number: the
+    /// same value as `Archetype::hide_mask`, kept as a flat array so the
+    /// per-row check of [`Self::is_hidden`] reads one byte instead of
+    /// looking the archetype up. Ids are handed out one after another and
+    /// archetypes are never removed, so index `n` is archetype `n`.
+    hide_masks: Vec<u8>,
 }
 
 const EMPTY_ARCHETYPE: ArchetypeId = ArchetypeId(0);
@@ -636,6 +659,9 @@ impl Archetypes {
             ffi_accessors: HashMap::new(),
             ffi_writers: HashMap::new(),
             ffi_names: HashMap::new(),
+            hide_ids: [None; 2],
+            any_hidden: false,
+            hide_masks: vec![0],
         }
     }
 
@@ -651,8 +677,26 @@ impl Archetypes {
             self.component_ids.insert(type_id, id);
             self.type_ids.push(type_id);
             self.type_names.push(std::any::type_name::<T>());
+            match crate::disabled::lift_bit::<T>() {
+                crate::disabled::HIDE_OWN => self.hide_ids[0] = Some(id),
+                crate::disabled::HIDE_INHERITED => self.hide_ids[1] = Some(id),
+                _ => {}
+            }
             id
         }
+    }
+
+    /// The default-skip bits `signature` holds: `HIDE_OWN` if it has
+    /// `Disabled`, `HIDE_INHERITED` if it has `InheritedDisabled`.
+    fn hide_mask_of(&self, signature: &[ComponentId]) -> u8 {
+        let mut mask = 0;
+        if self.hide_ids[0].is_some_and(|id| signature.contains(&id)) {
+            mask |= crate::disabled::HIDE_OWN;
+        }
+        if self.hide_ids[1].is_some_and(|id| signature.contains(&id)) {
+            mask |= crate::disabled::HIDE_INHERITED;
+        }
+        mask
     }
 
     /// The type `id` was assigned to, if this registry issued it.
@@ -757,7 +801,7 @@ impl Archetypes {
     pub(crate) fn iter<T: 'static>(&self) -> Iter1<'_, T> {
         let id = self.existing_component_id::<T>();
         let matched: Vec<ArchetypeId> = match id {
-            Some(id) => self.archetypes_with(id).collect(),
+            Some(id) => self.archetypes_visible_with(id).collect(),
             None => Vec::new(),
         };
         Iter1::new(self, id, matched)
@@ -780,7 +824,7 @@ impl Archetypes {
             .zip(self.existing_component_id::<B>());
         let matched: Vec<ArchetypeId> = match ids {
             Some((a_id, b_id)) => self
-                .archetypes_with(a_id)
+                .archetypes_visible_with(a_id)
                 .filter(|&archetype_id| {
                     self.archetypes
                         .get(archetype_id)
@@ -1011,6 +1055,55 @@ impl Archetypes {
         })
     }
 
+    /// The ids of `Disabled` and `InheritedDisabled` (in that order), `None`
+    /// for a type nothing has inserted yet.
+    #[inline]
+    pub(crate) fn hide_ids(&self) -> [Option<ComponentId>; 2] {
+        self.hide_ids
+    }
+
+    /// [`Self::archetypes_with`] minus the archetypes a query skips by
+    /// default: those holding `Disabled` or `InheritedDisabled`
+    /// (`disabled.rs`). What every query that names no filter uses; the
+    /// structural enumeration above stays unfiltered.
+    pub(crate) fn archetypes_visible_with(
+        &self,
+        component_id: ComponentId,
+    ) -> impl Iterator<Item = ArchetypeId> + '_ {
+        self.archetypes.iter().filter_map(move |(id, archetype)| {
+            (archetype.hide_mask == 0 && archetype.component_ids.contains(&component_id))
+                .then_some(id)
+        })
+    }
+
+    /// Whether an archetype that a default-skipping query would not visit
+    /// has ever been created (`disabled.rs`). `false` means no entity can
+    /// be disabled, so a caller may skip [`Self::is_hidden`] altogether.
+    #[inline]
+    pub(crate) fn any_hidden(&self) -> bool {
+        self.any_hidden
+    }
+
+    /// Whether `entity` sits in an archetype holding `Disabled` or
+    /// `InheritedDisabled`. `false` for an entity with no location.
+    #[inline]
+    pub(crate) fn is_hidden(&self, entity: Entity) -> bool {
+        self.locations.get(entity).is_some_and(|location| {
+            self.hide_masks
+                .get(location.archetype_id.0 as usize)
+                .is_some_and(|&mask| mask != 0)
+        })
+    }
+
+    /// Whether an archetype with the default-skip bits `hide_mask` is
+    /// visited by a query that lifts `lifted` of them (`disabled.rs`).
+    #[inline]
+    pub(crate) fn visible_to(&self, id: ArchetypeId, lifted: u8) -> bool {
+        self.archetypes
+            .get(id)
+            .is_some_and(|archetype| archetype.hide_mask & !lifted == 0)
+    }
+
     /// Enumerates every currently-existing archetype whose signature
     /// contains *all* of `with`, *none* of `without`, and — if `any_of`
     /// is non-empty — *at least one* of `any_of`. The runtime, id-based
@@ -1056,8 +1149,12 @@ impl Archetypes {
         }
         let id = ArchetypeId(self.next_id);
         self.next_id += 1;
+        let hide_mask = self.hide_mask_of(&signature);
+        self.any_hidden |= hide_mask != 0;
+        debug_assert_eq!(self.hide_masks.len(), id.0 as usize);
+        self.hide_masks.push(hide_mask);
         self.archetypes
-            .insert(id, Archetype::with_signature(signature.clone()));
+            .insert(id, Archetype::with_signature(signature.clone(), hide_mask));
         self.signature_to_id.insert(signature, id);
         id
     }

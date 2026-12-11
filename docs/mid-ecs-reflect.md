@@ -11,7 +11,9 @@ Source: `crates/mid-ecs/src/reflect.rs` and `reflect_query.rs`, behind the `refl
 `mid-ecs`, plus `World::static_component_types` in `world.rs`, which is always compiled.
 `reflect_query.rs` (gap 1) adds run-time queries by name that return entities and values, a JSON
 form of them, and one C function; see its section below. `entity_map.rs` and `reflect_clone.rs`
-(gap 7) add entity remapping and copying; see "Entity remapping and cloning". The shape follows Bevy's
+(gap 7) add entity remapping and copying; see "Entity remapping and cloning". `Disabled` and
+`InheritedDisabled` (gap 6) are registered here, and `include_disabled` is a key of the query
+request; see `docs/mid-ecs-disabling.md`. The shape follows Bevy's
 `ReflectComponent` (read from the `Mid-D-Man/bevy` fork, `bevy_ecs/src/reflect/component.rs`): a
 table of function pointers per component type, attached to the type's registration as type data,
 with a constructor for hand-written tables. The differences are listed under "Decisions".
@@ -177,9 +179,14 @@ unknown key is an error, not ignored; `{}` matches every entity):
   "with": ["game::Health"], "without": [], "any_of": [],
   "added": [], "changed": [], "since": 0,
   "select": ["game::Health"], "has": ["game::Shield"],
-  "offset": 0, "limit": 100
+  "offset": 0, "limit": 100, "include_disabled": false
 }
 ```
+
+`include_disabled` (gap 6, 2026-12-11) is a boolean, `false` when absent. A query skips disabled
+entities, and the entities below one, unless it is `true` or one of the name lists names
+`mid_ecs::Disabled` or `mid_ecs::InheritedDisabled` (`added` and `changed` count: they lift as
+`DynQuery` terms do). `total` follows the same rule. Anything but a boolean is `QueryError::Spec`.
 
 The five name lists are lists of strings; `since`, `offset` and `limit` are non-negative integers
 (`since` at most 4,294,967,295; `limit` may be `null`, meaning no limit). Anything else is
@@ -358,6 +365,14 @@ All of these were chosen by the maintainer on 2026-12-08.
 - Every copy exists before any value is remapped, so a handle to an entity later in the order
   already has its copy.
 - A copy of a named entity has the same name as the original (`docs/mid-name.md` allows twins).
+- `Disabled` is a registered component and is copied like any other, so a copy of a disabled entity is
+  disabled. `InheritedDisabled` is registered read-only and is never copied: the copy's own
+  `ChildOf` link, set after the components, makes the hooks recompute it from the copy's new parent
+  (a copy under a disabled parent is `InheritedDisabled`; one under an enabled parent is not). The
+  plan counts it as accounted for, so `CloneReport::is_complete` is not spoiled by it, even for a
+  registry with no core components. Copying `Disabled` into a world that never enabled disabling
+  turns it on there (the reflected insert registers the hooks), and the markers on the copies are then
+  kept like any others (`docs/mid-ecs-disabling.md`).
 
 ### What comes back
 
@@ -508,6 +523,9 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
   runs on a manual dispatch or on a commit or pull request title with `--mid-ecs-32bit` or
   `--mid-all`. It is separate from the editor workflow on purpose: a 32-bit failure in the ECS
   should not stop an APK build.
+- `.github/workflows/mid-disable-test.yml` (new, gap 6): manual dispatch only; it runs this crate's
+  tests with and without `reflect`, the C program with `-DMID_ECS_REFLECT`, and the dependents
+  (`docs/mid-ecs-disabling.md`, "CI and Workflows").
 - `.github/workflows/mid-remap-test.yml` (new, gap 7): manual dispatch only. Tests `mid-ecs` with
   and without `reflect`, `mid-remote` (with and without `app`) and `mid-editor` with `mid-editor-ffi`
   and `mid-paint-cpu`, whose golden images draw the hierarchy whose root order changed. Builds

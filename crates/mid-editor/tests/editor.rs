@@ -662,3 +662,213 @@ fn a_scroll_in_the_inspector_does_not_carry_over_to_the_hierarchy() {
         "the hierarchy starts at its top"
     );
 }
+
+// ── disabling an entity ─────────────────────────────────────────────────────
+
+/// The color of the first text item that reads `s`.
+fn text_color(e: &Editor, s: &str) -> Option<u32> {
+    let p = e.paint();
+    p.items
+        .iter()
+        .find(|i| i.kind == KIND_TEXT && p.text_of(i) == Some(s))
+        .map(|i| i.color)
+}
+
+fn select_and_open_inspector(e: &mut Editor, name: &str) {
+    tap_text(e, name);
+    tap_text(e, "Inspector");
+}
+
+#[test]
+fn the_inspector_button_disables_the_selected_entity_and_enables_it_again() {
+    let mut e = editor(W, H);
+    select_and_open_inspector(&mut e, "Cube.002");
+    let cube = e.world().find("Cube.002").unwrap();
+    assert!(!e.world().is_disabled(cube));
+    assert!(find_text(&e, "Disable").is_some());
+    assert!(find_text(&e, "Enable").is_none());
+
+    tap_text(&mut e, "Disable");
+    assert!(e.world().is_disabled(cube));
+    assert!(
+        find_text(&e, "Enable").is_some(),
+        "the button now offers the way back"
+    );
+    assert!(find_text(&e, "Disable").is_none());
+
+    tap_text(&mut e, "Enable");
+    assert!(!e.world().is_disabled(cube));
+    assert!(find_text(&e, "Disable").is_some());
+}
+
+#[test]
+fn disabling_hides_the_cube_and_its_children_from_the_viewport_but_not_the_list() {
+    let mut e = editor(W, H);
+    let before = e.world().box_count();
+    select_and_open_inspector(&mut e, "Cube.002");
+    tap_text(&mut e, "Disable");
+    // Cube.002 and its child Cube.003.
+    assert_eq!(e.world().box_count(), before - 2);
+    tap_text(&mut e, "Hierarchy");
+    let rows = texts(&e);
+    for name in ["Cube.002", "Cube.003"] {
+        assert!(
+            rows.iter().any(|s| s == name),
+            "{name} is still listed: {rows:?}"
+        );
+    }
+    tap_text(&mut e, "Inspector");
+    tap_text(&mut e, "Enable");
+    assert_eq!(e.world().box_count(), before);
+}
+
+#[test]
+fn a_disabled_row_and_the_rows_below_it_are_dimmed_in_the_hierarchy() {
+    let mut e = editor(W, H);
+    let normal = text_color(&e, "Cube.002").unwrap();
+    select_and_open_inspector(&mut e, "Cube.002");
+    tap_text(&mut e, "Disable");
+    tap_text(&mut e, "Hierarchy");
+    let dimmed = text_color(&e, "Cube.002").unwrap();
+    assert_ne!(dimmed, normal, "the disabled row is dimmer");
+    assert_eq!(
+        text_color(&e, "Cube.003"),
+        Some(dimmed),
+        "its child is disabled through it and looks the same"
+    );
+    assert_eq!(
+        text_color(&e, "Cube.001"),
+        Some(normal),
+        "a sibling is untouched"
+    );
+    assert_eq!(text_color(&e, "Cube"), Some(normal), "so is the parent");
+}
+
+#[test]
+fn a_cube_disabled_only_by_its_parent_offers_disable_and_names_the_marker() {
+    let mut e = editor(W, H);
+    select_and_open_inspector(&mut e, "Cube.002");
+    tap_text(&mut e, "Disable");
+    tap_text(&mut e, "Hierarchy");
+    tap_text(&mut e, "Cube.003");
+    tap_text(&mut e, "Inspector");
+    assert!(find_text(&e, "Disable").is_some(), "its own switch is off");
+    scroll_panel(&mut e, true, 6);
+    let t = texts(&e);
+    assert!(t.iter().any(|s| s == "InheritedDisabled"), "{t:?}");
+    assert!(t.iter().all(|s| s != "Disabled"), "{t:?}");
+}
+
+#[test]
+fn a_disabled_subtree_does_not_move_in_play_and_the_rest_do() {
+    let mut e = editor(W, H);
+    // `Cube` is the root of Cube.001, Cube.002 and Cube.003; the other cubes
+    // are roots of their own, and only `Cube` is on the first screen.
+    select_and_open_inspector(&mut e, "Cube");
+    tap_text(&mut e, "Disable");
+    let root = e.world().find("Cube").unwrap();
+    let child = e.world().find("Cube.001").unwrap();
+    let other = e.world().find("Cube.005").unwrap();
+    let at = |e: &Editor, c| e.world().position_of(c).unwrap();
+    let (rest_root, rest_child, rest_other) = (at(&e, root), at(&e, child), at(&e, other));
+    tap_text(&mut e, "Play");
+    for _ in 0..30 {
+        e.frame(0.033);
+    }
+    assert_ne!(at(&e, other), rest_other, "Cube.005 bobbed");
+    // Nothing in the disabled subtree ran, so neither it nor its composed
+    // child position changed.
+    assert_eq!(at(&e, root), rest_root);
+    assert_eq!(at(&e, child), rest_child);
+    tap_text(&mut e, "Edit");
+    assert!(e.world().is_disabled(root), "still disabled after play");
+    assert!(e.world().is_effectively_disabled(child));
+}
+
+#[test]
+fn play_puts_the_disabled_state_back_as_it_found_it() {
+    let mut e = editor(W, H);
+    select_and_open_inspector(&mut e, "Cube.002");
+    tap_text(&mut e, "Disable");
+    let cube = e.world().find("Cube.002").unwrap();
+    let kid = e.world().find("Cube.003").unwrap();
+    let before = e.world().box_count();
+    tap_text(&mut e, "Play");
+    // Enable it in play: the restore has to disable it again.
+    tap_text(&mut e, "Enable");
+    assert!(!e.world().is_effectively_disabled(kid));
+    tap_text(&mut e, "Edit");
+    assert!(e.world().is_disabled(cube));
+    assert!(e.world().is_effectively_disabled(kid));
+    assert_eq!(e.world().box_count(), before);
+    tap_text(&mut e, "Console");
+    let t = texts(&e);
+    assert!(
+        t.iter()
+            .any(|s| s.starts_with("restored 12 entities") && !s.contains("failed")),
+        "{t:?}"
+    );
+}
+
+#[test]
+fn a_cube_disabled_through_its_parent_can_still_be_switched_on_and_off_itself() {
+    let mut e = editor(W, H);
+    select_and_open_inspector(&mut e, "Cube.002");
+    tap_text(&mut e, "Disable");
+    tap_text(&mut e, "Hierarchy");
+    tap_text(&mut e, "Cube.003");
+    tap_text(&mut e, "Inspector");
+    let kid = e.world().find("Cube.003").unwrap();
+    assert!(!e.world().is_disabled(kid));
+    assert!(e.world().is_effectively_disabled(kid));
+    // Its own switch is off, so the button turns it on.
+    tap_text(&mut e, "Disable");
+    assert!(e.world().is_disabled(kid));
+    assert!(find_text(&e, "Enable").is_some());
+    tap_text(&mut e, "Enable");
+    assert!(!e.world().is_disabled(kid));
+    assert!(
+        e.world().is_effectively_disabled(kid),
+        "its parent still disables it"
+    );
+    assert!(find_text(&e, "Disable").is_some());
+}
+
+/// The color of the inspector's title line for the entity named `name`:
+/// the text is the name and then `  #` and the entity number.
+fn title_color(e: &Editor, name: &str) -> Option<u32> {
+    let p = e.paint();
+    let head = format!("{name}  #");
+    p.items
+        .iter()
+        .find(|i| i.kind == KIND_TEXT && p.text_of(i).is_some_and(|t| t.starts_with(&head)))
+        .map(|i| i.color)
+}
+
+#[test]
+fn the_inspector_title_is_dimmed_for_a_cube_that_is_disabled_in_any_way() {
+    use mid_editor::paint::rgba;
+    let dim = rgba(0x6A, 0x6A, 0x74, 0xFF);
+    let mut e = editor(W, H);
+    select_and_open_inspector(&mut e, "Cube.002");
+    let normal = title_color(&e, "Cube.002").unwrap();
+    assert_ne!(normal, dim);
+    tap_text(&mut e, "Disable");
+    assert_eq!(title_color(&e, "Cube.002"), Some(dim), "disabled itself");
+    tap_text(&mut e, "Hierarchy");
+    tap_text(&mut e, "Cube.003");
+    tap_text(&mut e, "Inspector");
+    assert_eq!(
+        title_color(&e, "Cube.003"),
+        Some(dim),
+        "disabled through its parent"
+    );
+    tap_text(&mut e, "Hierarchy");
+    tap_text(&mut e, "Cube.001");
+    tap_text(&mut e, "Inspector");
+    assert_eq!(
+        title_color(&e, "Cube.001"),
+        Some(normal),
+        "a sibling is untouched"
+    );
+}

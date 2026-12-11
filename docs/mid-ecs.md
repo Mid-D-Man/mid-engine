@@ -468,7 +468,10 @@ feature (`docs/mid-ecs-reflect.md`).
 ### `archetype.rs`
 
 **What it does:** the Archetype Core's storage: tables of components grouped by the set of types an
-entity holds, the registry of those archetypes, and the moves of an entity between them. It also
+entity holds, the registry of those archetypes, and the moves of an entity between them. Since gap 6
+(2026-12-11) each archetype also has a `hide_mask`, built from its signature, that says whether it holds
+`Disabled` or `InheritedDisabled`; the query iterators skip a hidden archetype unless the query lifts
+that bit (`docs/mid-ecs-disabling.md`). It also
 backs `World::static_component_types` and `World::entities()` (`Archetypes::entities` walks every
 table), which the reflection bridge and the editor's play-mode snapshot use. Its other behavior is
 described in the sections of the features that use it; this file's section holds only what changed
@@ -484,6 +487,15 @@ yields every live entity once, archetype by archetype and row by row, so its ord
 move between archetypes. It lists entities with no components and entities with only Sparse Shell
 components, because every spawned entity sits in a table. The editor uses it to snapshot and restore
 a world; two tests cover it (every live entity once, and the despawned ones forgotten).
+
+### `disabled.rs`
+
+**What it does:** the markers `Disabled` and `InheritedDisabled`, `World::set_disabled`, `is_disabled`,
+`is_effectively_disabled` and `enable_disabling`, and the hooks that keep the inherited marker true
+below a disabled entity. Every query skips what they mark unless it names a marker or uses the
+`IncludeDisabled` filter. Built 2026-12-11 as gap 6a of `docs/research-ecs-comparison.md`. Lib tests:
+1,422 (1,571 with `reflect`, 1,576 with all features); 42 doctests (45 with `reflect`); sandbox,
+rustc 1.97. Full documentation: `docs/mid-ecs-disabling.md`.
 
 ### `stats.rs`
 
@@ -3608,7 +3620,9 @@ itself. Built 2026-12-01 as gap 8 of `docs/research-ecs-comparison.md`; the desi
 tests, the mutation result and the timing against the old hierarchy code are in
 `docs/mid-ecs-relationships.md`, and the hierarchy's own behaviour in
 `docs/mid-ecs-hierarchy.md`. Lib tests: 1,259 (1,299 with all features); 42 doctests
-(43 with all features); sandbox, rustc 1.97.
+(43 with all features); sandbox, rustc 1.97. Since gap 6 the `ChildOf` hooks also keep the
+`InheritedDisabled` marker in step (`crate::disabled::on_relink`), and only in a world that has
+enabled disabling (`docs/mid-ecs-disabling.md`).
 
 ### Multi-term queries: `query_data.rs` (`QueryData`, `Has`, `World::query_data`)
 

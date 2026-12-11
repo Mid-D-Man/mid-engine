@@ -1641,6 +1641,90 @@ int main(void) {
         mid_ecs_world_free(hw);
     }
 
+    // ---- Disabling an entity ----
+    {
+        MidEcsWorld *dw = mid_ecs_world_new();
+        uint64_t top = mid_ecs_world_spawn(dw);
+        uint64_t mid = mid_ecs_world_spawn(dw);
+        uint64_t low = mid_ecs_world_spawn(dw);
+        uint64_t other = mid_ecs_world_spawn(dw);
+        mid_ecs_world_set_parent(dw, mid, top);
+        mid_ecs_world_set_parent(dw, low, mid);
+
+        CHECK(!mid_ecs_world_is_disabled(dw, top) && !mid_ecs_world_is_effectively_disabled(dw, low),
+              "a fresh entity is neither disabled nor effectively disabled");
+        CHECK(mid_ecs_world_set_disabled(dw, top, true) == MID_ECS_OK
+                  && mid_ecs_world_is_disabled(dw, top)
+                  && mid_ecs_world_is_effectively_disabled(dw, top),
+              "set_disabled(true) disables the entity");
+        CHECK(!mid_ecs_world_is_disabled(dw, mid) && mid_ecs_world_is_effectively_disabled(dw, mid)
+                  && !mid_ecs_world_is_disabled(dw, low) && mid_ecs_world_is_effectively_disabled(dw, low),
+              "its descendants are effectively disabled, but not disabled themselves");
+        CHECK(!mid_ecs_world_is_effectively_disabled(dw, other),
+              "an unrelated entity is untouched");
+
+        CHECK(mid_ecs_world_set_disabled(dw, top, true) == MID_ECS_OK && mid_ecs_world_is_disabled(dw, top),
+              "disabling an already disabled entity is MID_ECS_OK and changes nothing");
+        CHECK(mid_ecs_world_set_disabled(dw, mid, true) == MID_ECS_OK
+                  && mid_ecs_world_set_disabled(dw, top, false) == MID_ECS_OK
+                  && !mid_ecs_world_is_effectively_disabled(dw, top)
+                  && mid_ecs_world_is_disabled(dw, mid) && mid_ecs_world_is_effectively_disabled(dw, low),
+              "enabling the top leaves a child that was disabled itself, and what is below it, disabled");
+
+        mid_ecs_world_set_disabled(dw, mid, false);
+        CHECK(!mid_ecs_world_is_effectively_disabled(dw, mid) && !mid_ecs_world_is_effectively_disabled(dw, low),
+              "enabling the child enables the whole chain");
+
+        CHECK(mid_ecs_world_set_disabled(dw, top, true) == MID_ECS_OK
+                  && mid_ecs_world_set_parent(dw, other, top) == MID_ECS_OK
+                  && mid_ecs_world_is_effectively_disabled(dw, other)
+                  && mid_ecs_world_remove_parent(dw, other) == MID_ECS_OK
+                  && !mid_ecs_world_is_effectively_disabled(dw, other),
+              "moving an entity under a disabled parent disables it, and moving it out enables it again");
+
+        CHECK(mid_ecs_world_is_alive(dw, top) && mid_ecs_world_entity_count(dw) == 4,
+              "disabling never removes an entity from the world");
+
+        CHECK(mid_ecs_world_set_disabled(NULL, top, true) == MID_ECS_NULL_POINTER
+                  && mid_ecs_world_set_disabled(dw, 0xFFFFFFFFFFFFFFFFull, true) == MID_ECS_NOT_ALIVE
+                  && !mid_ecs_world_is_disabled(NULL, top)
+                  && !mid_ecs_world_is_effectively_disabled(NULL, top)
+                  && !mid_ecs_world_is_disabled(dw, 0xFFFFFFFFFFFFFFFFull)
+                  && !mid_ecs_world_is_effectively_disabled(dw, 0xFFFFFFFFFFFFFFFFull),
+              "a NULL world is MID_ECS_NULL_POINTER or false, a bogus entity MID_ECS_NOT_ALIVE or false");
+
+        mid_ecs_world_despawn(dw, top);
+        CHECK(!mid_ecs_world_is_disabled(dw, top) && !mid_ecs_world_is_effectively_disabled(dw, low)
+                  && mid_ecs_world_set_disabled(dw, top, false) == MID_ECS_NOT_ALIVE,
+              "a despawned entity reads as not disabled, and set_disabled on it is MID_ECS_NOT_ALIVE");
+        mid_ecs_world_free(dw);
+    }
+
+#ifdef MID_ECS_REFLECT
+    // --- Disabled entities in the JSON query (a build with the `reflect` feature) ---
+    {
+        MidEcsWorld *jw = mid_ecs_test_reflect_fixture_world_new();
+        char jout[2048];
+        char jerr[256];
+        uint64_t extra = mid_ecs_world_spawn(jw);
+
+        int32_t n = mid_ecs_world_query_json(jw, "{}", jout, sizeof jout, jerr, sizeof jerr);
+        CHECK(n > 0 && strstr(jout, "\"total\":6,") != NULL, "query_json: {} sees the extra entity before it is disabled");
+
+        CHECK(mid_ecs_world_set_disabled(jw, extra, true) == MID_ECS_OK, "the extra entity is disabled");
+        n = mid_ecs_world_query_json(jw, "{}", jout, sizeof jout, jerr, sizeof jerr);
+        CHECK(n > 0 && strstr(jout, "\"total\":5,") != NULL,
+              "query_json: {} skips a disabled entity by default");
+        n = mid_ecs_world_query_json(jw, "{\"include_disabled\":true}", jout, sizeof jout, jerr, sizeof jerr);
+        CHECK(n > 0 && strstr(jout, "\"total\":6,") != NULL,
+              "query_json: include_disabled true brings it back");
+        n = mid_ecs_world_query_json(jw, "{\"include_disabled\":\"yes\"}", jout, sizeof jout, jerr, sizeof jerr);
+        CHECK(n < 0 && strstr(jerr, "include_disabled") != NULL,
+              "query_json: include_disabled must be a boolean, and the message names the key");
+        mid_ecs_world_free(jw);
+    }
+#endif
+
 #ifdef MID_ECS_REFLECT
     // --- Run-time query as JSON (a build with the `reflect` feature) ---
     {

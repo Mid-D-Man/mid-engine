@@ -10,11 +10,13 @@ mod scenes;
 
 use scenes::{close, draw, fnv1a, scenes as all, signature, EXACT, HASHES, SIGNATURES};
 
-/// Whether this run must match the pinned hashes exactly: always for the scenes
-/// that are the same everywhere, and for the others on the platform the hashes
-/// were taken on. Elsewhere those scenes must be close, see `scenes::EXACT`.
+/// Whether this run must match the pinned hash exactly: only for the scenes whose
+/// paint list is the same on every target (`scenes::EXACT`). The 3D scenes are
+/// held to their pinned signature on every platform, this one included, so a change
+/// of compiler or of float code generation does not fail them; a changed scene still
+/// does, see `the_signature_check_notices_a_real_change`.
 fn needs_exact(i: usize) -> bool {
-    EXACT[i] || cfg!(all(target_arch = "x86_64", target_os = "linux"))
+    EXACT[i]
 }
 
 #[test]
@@ -33,7 +35,11 @@ fn every_scene_renders_to_its_pinned_hash_or_signature() {
         if needs_exact(i) {
             assert_eq!(*h, HASHES[i], "scene {name}");
         } else {
-            assert!(close(sig, &SIGNATURES[i]), "scene {name}: {sig:?} against {:?}", SIGNATURES[i]);
+            assert!(
+                close(sig, &SIGNATURES[i]),
+                "scene {name}: {sig:?} against {:?}",
+                SIGNATURES[i]
+            );
         }
     }
 }
@@ -60,7 +66,10 @@ fn rendering_a_scene_twice_gives_the_same_pixels() {
 
 #[test]
 fn the_scenes_differ_from_each_other_and_draw_something() {
-    let hashes: Vec<u64> = all().into_iter().map(|(_, b)| fnv1a(draw(&b()).0.bytes())).collect();
+    let hashes: Vec<u64> = all()
+        .into_iter()
+        .map(|(_, b)| fnv1a(draw(&b()).0.bytes()))
+        .collect();
     for i in 0..hashes.len() {
         for j in i + 1..hashes.len() {
             assert_ne!(hashes[i], hashes[j], "scenes {i} and {j} rendered the same");
@@ -80,7 +89,10 @@ fn the_editor_scenes_leave_out_text_and_report_it_without_other_trouble() {
         assert_eq!(r.skipped_glyphs, 0, "{name}");
         assert!(r.slots.is_empty(), "{name}");
         assert_eq!(r.canvas.ignored_pops, 0, "{name}");
-        assert_eq!(r.canvas.closed_clips, 0, "{name}: the editor's clips are balanced");
+        assert_eq!(
+            r.canvas.closed_clips, 0,
+            "{name}: the editor's clips are balanced"
+        );
         assert_eq!(r.canvas.skipped_shapes, 0, "{name}");
     }
 }

@@ -141,8 +141,18 @@ overview table. Roots are found by scanning `Name`; later segments by walking `C
   higher index first, then the lower, then removes the lower, and checks the answer each time.
 - **`find_child_by_path` checks nothing about the parent.** `World::children` already gives an
   empty slice for an entity that is not alive, so a dead parent finds nothing.
+- **The scan for the root includes disabled entities (gap 6, 2026-12-11).** Queries skip a disabled
+  entity by default (`docs/mid-ecs-disabling.md`), and the scan is a query, so it names
+  `IncludeDisabled`. A name is an identity and not a query result: with the default, `path_of` would
+  give a path for a disabled root that `find_by_path` then refused, and a disabled root could not be
+  found by name to be enabled again. Later segments walk `Children`, which is not filtered. The
+  lowest-index rule is unchanged and applies among disabled and enabled roots alike. A plain
+  `World::query::<Name>()` still skips disabled entities. This was my choice, not asked.
 
-**Tests:** `tests/lookup.rs`, 29 tests. They cover naming and renaming, equal root names, equal
+**Tests:** `tests/lookup.rs`, 34 tests (5 for disabling: a disabled root found by name and by
+path, a disabled child below an enabled root, a path that round-trips through a disabled ancestor,
+the lowest index winning among equal root names even when that one is disabled, and a plain query for
+names skipping a disabled entity). They cover naming and renaming, equal root names, equal
 sibling names, an unnamed entity in the middle of a chain, moves and renames changing what a path
 reaches, a despawned parent taking its named children out of every lookup, a reused slot not
 inheriting a name, the exact cases where `path_of` and `find_by_path` disagree, names that look
@@ -217,7 +227,7 @@ Sandbox, Linux x86_64, rustc 1.97.0, 2026-12-07. No CI run yet.
 | | count |
 |---|---|
 | `mid-name` unit tests | 37 |
-| `mid-name` `tests/lookup.rs` | 29 |
+| `mid-name` `tests/lookup.rs` | 29 (34 since 2026-12-11) |
 | `mid-name` doctests | 4 |
 | `ffi-smoke-test/test.c` against `libmid_name.so` and `.a` | 56 checks, none failed |
 | valgrind on the C program (shared library) | 175 allocations, 175 frees, no errors |
@@ -232,7 +242,12 @@ Sandbox, Linux x86_64, rustc 1.97.0, 2026-12-07. No CI run yet.
 - **Random requests.** The names and paths carried by `mid-remote` were fuzzed together with this
   crate: see `docs/mid-remote.md`, "Verification".
 - **Cost on existing paths.** No file of `mid-ecs` changed, so there is nothing to compare under
-  callgrind.
+  callgrind. (Gap 6, 2026-12-11: `world.rs` now scans with `IncludeDisabled`; the cost is that of
+  `docs/mid-ecs-disabling.md`, "Cost".)
+- **Disabling, 2026-12-11.** `mid-name` 37 unit and 34 in `tests/lookup.rs` (before, 29), 4 doctests,
+  all passing, also with `--all-features` (75 in all); clippy reports what it reports on main and
+  `rustfmt` is clean. The mutant that removes `IncludeDisabled` from the scan is caught by the
+  first of the five new tests.
 - **Clippy** reports nothing in `mid-name`. `rustfmt` is clean.
 - **Not verified:** `wasm32` and i686 (the targets cannot be downloaded in the sandbox), macOS,
   Windows, Android. `mid-name` cannot be checked on rustc 1.75 because `mid-ecs` does not build
@@ -262,6 +277,9 @@ Sandbox, Linux x86_64, rustc 1.97.0, 2026-12-07. No CI run yet.
   module now covers it.
 
 ### `world.rs`
+- **A disabled root could not be named (2026-12-11).** The scan for the first segment of a path was a
+  query over `Name`, so once an entity was disabled it was skipped, `find_by_path` returned nothing
+  for it and `path_of` still produced a path for it. The scan now includes disabled entities.
 - The plan for the editor said its `Name` was a Sparse Shell component. It was an Archetype Core
   component in the spawn bundle. A bundle holds Core components only, so `spawn_demo` now spawns
   the bundle and names each cube afterwards (`docs/mid-editor.md`, "`scene.rs`").

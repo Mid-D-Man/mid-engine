@@ -426,7 +426,8 @@ pub struct ClonePlan {
     components: Vec<PlannedComponent>,
     by_name: HashMap<String, usize>,
     /// Every type the plan accounts for: the components it copies, and the
-    /// two hierarchy types, which it rebuilds instead.
+    /// two hierarchy types and `InheritedDisabled`, which it rebuilds
+    /// instead.
     known: HashSet<TypeId>,
 }
 
@@ -435,17 +436,21 @@ impl ClonePlan {
     pub fn new(registry: &TypeRegistry) -> Self {
         let child_of = TypeId::of::<ChildOf>();
         let children = TypeId::of::<Children>();
+        // Kept by the engine from the copy's own parent (`disabled.rs`), so
+        // it is never copied.
+        let inherited = TypeId::of::<crate::disabled::InheritedDisabled>();
         let mut components = Vec::new();
         let mut by_name = HashMap::new();
         let mut known = HashSet::new();
         known.insert(child_of);
         known.insert(children);
+        known.insert(inherited);
         for r in registry.iter() {
             let Some(data) = r.data::<ReflectComponent>() else {
                 continue;
             };
             known.insert(r.type_id());
-            if r.type_id() == child_of || r.type_id() == children {
+            if r.type_id() == child_of || r.type_id() == children || r.type_id() == inherited {
                 continue;
             }
             by_name.insert(r.name().to_string(), components.len());
