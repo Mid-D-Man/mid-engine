@@ -123,7 +123,7 @@ impl fmt::Display for MxError {
             MxErrorKind::BadInsets(n) => {
                 write!(f, "insets take a number or an array of 2 or 4, found {n} elements")
             }
-            MxErrorKind::BadSizing => write!(f, "a size is a number or `{{ fill = weight }}`"),
+            MxErrorKind::BadSizing => write!(f, "a size is a number, `\"fit\"` or `{{ fill = weight }}`"),
             MxErrorKind::DuplicateName(n) => write!(f, "duplicate node id `{n}`"),
             MxErrorKind::BindCollision { first, second } => {
                 write!(f, "binding names `{first}` and `{second}` hash to the same key")

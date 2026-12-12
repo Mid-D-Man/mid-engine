@@ -287,17 +287,31 @@ fn duplicate_ids_are_rejected_with_the_second_nodes_path() {
 // ── field values ────────────────────────────────────────────────────────────
 
 #[test]
-fn sizing_accepts_a_number_or_a_fill_object_only() {
+fn sizing_accepts_a_number_fit_or_a_fill_object_only() {
     let one = |w: MxValue| build::<f32>(&node(vec![("width", w)])).map(|l| l.tree.style(l.tree.root()).unwrap().width);
     assert_eq!(one(int(50)).unwrap(), Sizing::Fixed(50.0));
     assert_eq!(one(MxValue::Float(0.5)).unwrap(), Sizing::Fixed(0.5));
     assert_eq!(one(fill(3.0)).unwrap(), Sizing::Fill(3.0));
+    assert_eq!(one(text("fit")).unwrap(), Sizing::Fit);
     assert_eq!(one(node(vec![("px", int(1))])).unwrap_err().kind, MxErrorKind::BadSizing);
     assert_eq!(one(node(vec![])).unwrap_err().kind, MxErrorKind::BadSizing);
+    // A string that is not `fit` is a size that does not exist, not a wrong type.
+    for bad in ["wide", "Fit", "fit ", ""] {
+        assert_eq!(one(text(bad)).unwrap_err().kind, MxErrorKind::BadSizing, "{bad:?}");
+    }
     assert_eq!(
-        one(text("wide")).unwrap_err().kind,
-        MxErrorKind::WrongType { expected: "number or fill object", found: "string" }
+        one(MxValue::Bool(true)).unwrap_err().kind,
+        MxErrorKind::WrongType { expected: "number, \"fit\" or fill object", found: "bool" }
     );
+}
+
+#[test]
+fn fit_works_on_height_too_and_the_error_says_all_three_forms() {
+    let l = build::<f32>(&node(vec![("width", text("fit")), ("height", text("fit"))])).unwrap();
+    let style = l.tree.style(l.tree.root()).unwrap();
+    assert_eq!((style.width, style.height), (Sizing::Fit, Sizing::Fit));
+    let e = build::<f32>(&node(vec![("height", text("tall"))])).err().unwrap();
+    assert_eq!(e.to_string(), "root.height: a size is a number, `\"fit\"` or `{ fill = weight }`");
 }
 
 #[test]

@@ -20,6 +20,7 @@ phone, has not been collected.
 |---|---|
 | `mid-ui` | 1,018 lines in eight files: an arena `Tree`, `layout::compute`, `hit_test`, `build_draw_list`; generic over `f32` and `f64`; no recursion; 62 tests and 12 hand-made mutants caught; `cargo check` for `wasm32` passes; does not build on Rust 1.75 because of `mid-math` [doc] |
 | `mid-ui-mxui` | 801 lines: a DixScript loader into a tree with strict fields, error paths and binding keys kept as metadata; 29 reader tests plus 9 fixture tests and 8 end-to-end tests; 18 mutants caught [doc] |
+| `mid-ui-text` | built 2026-12-11 (`docs/mid-ui-text.md`): the glue of the UI tree, `mid-text` and the CPU backend: a `TextBook` of spans behind the content keys that measures them for the solver and converts a draw list (with `DrawCmd::Content`) to a paint list with the text lowered in place; `attach` fills it from a loaded `.mdix` file; 28 tests, clippy clean, mutants caught [run]; not wired to the playground, not run on CI, wasm32, ARM or the phone |
 | `mid-text-mdix` | built 2026-12-09 (`docs/mid-text-mdix.md`): reads the `fonts::` list of a `.mdix` file into `mid-text` font definitions and loads them, reporting what cannot be read or loaded; a source-neutral reader plus a DixScript 1.0.0 adapter; since 2026-12-10 also the `styles::` list and lists of `{ text, style }` spans (option A, QuickFuncs for the spans); 75 tests, clippy clean, mutants caught, wasm32 `cargo check` passes for the fonts part [run]; embedded `@RAW` fonts wait for a published DixScript with that section; not run on CI, 32-bit ARM or the phone, and no host uses it yet |
 | `mid-ui-wasm` and `web/ui` | A browser playground that paints the draw list with Canvas 2D; 10 logic tests and 12 `node --test` tests [doc] |
 | `mid-editor` | 4,304 lines on a real `mid-ecs` world: panels, reflection-driven inspector rows, hierarchy paging, play mode with snapshot and restore; 127 tests; its own paint list of five kinds, 36 bytes each [doc] |
@@ -112,9 +113,12 @@ the roadmap, section "Decisions needed from the maintainer".
    maintainer's yes): style sheets and span resolution in `mid-text` (`styles.rs`), the layout of spans with mixed fonts and
    sizes (`rich.rs`), and the reader in `mid-text-mdix`; 96 tests in `mid-text`, 75 in `mid-text-mdix`, mutants caught [run]. Built 2026-12-10, second slice:
    the lowering of spans to paint items (`lower_spans` in `mid-paint-cpu`, 12 tests, drawn and checked pixel by pixel) and the
-   `spans` key of a node in `mid-ui-mxui` (the maintainer chose a key over an inline list). Next in that line: a text measure
-   for `mid-ui` nodes from `mid-text` and the playground drawing through the CPU backend (`web/mid-ui-wasm`, which today
-   draws node text with the browser's `fillText` and lays out with no text measure), then a host that reads a `.mdix` font file.
+   `spans` key of a node in `mid-ui-mxui` (the maintainer chose a key over an inline list). Built 2026-12-11, third slice: `mid-ui-text`
+   (`docs/mid-ui-text.md`): a book of spans behind the solver's content keys that is the solver's text measure, the paint list
+   of a laid out tree with its text lowered in place, and the file glue (`attach`), with `DrawCmd::Content` in `mid-ui` and
+   `width = "fit"` in `mid-ui-mxui`; 28 tests, 48 mutants caught, a real file solved and drawn to pixels checked by hand [run].
+   Next in that line: the playground (`web/mid-ui-wasm`, which today draws node text with the browser's `fillText` and lays out
+   with no text measure) building the book and drawing through the CPU backend, then a host that reads a `.mdix` font file.
 2. **A3, the speed of the CPU backend: parked by the owner on 2026-12-03.** The backend is wired into the Android host
    and runs on the phone (the 32-bit ARM build draws its self-test scene to the pinned hash, and its picture is right).
    It is 3 to 7 times slower than raylib's drawing there, about 9 times slower than the sandbox on every part, and the

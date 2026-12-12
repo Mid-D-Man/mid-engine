@@ -393,11 +393,13 @@ fn sizing<R: Real>(v: &MxValue, field: &str) -> Result<Sizing<R>, MxError> {
         return Ok(Sizing::Fixed(R::from_f64(n)));
     }
     match v {
+        MxValue::Str(s) if s == "fit" => Ok(Sizing::Fit),
+        MxValue::Str(_) => Err(MxError::field(field, MxErrorKind::BadSizing)),
         MxValue::Object(entries) => match entries.as_slice() {
             [(key, weight)] if key == "fill" => Ok(Sizing::Fill(number(weight, field)?)),
             _ => Err(MxError::field(field, MxErrorKind::BadSizing)),
         },
-        other => Err(wrong(field, "number or fill object", other)),
+        other => Err(wrong(field, "number, \"fit\" or fill object", other)),
     }
 }
 

@@ -37,6 +37,9 @@ to use.
   otherwise the error is `EnumNotDeclared`.
 - **Strict fields.** An unknown field on a node is an error at its own path,
   so `widht` is caught instead of silently ignored.
+- **`width = "fit"` (2026-12-11).** A text leaf has to size to its text, and a size could be only a number or `{ fill = weight }`.
+  `"fit"` is `Sizing::Fit` on either axis; any other string is `BadSizing`, and a value of another type is a wrong type that
+  names all three forms. Provisional: the spelling was chosen here, not by the maintainer. Tested in `tests/build.rs`.
 - **A node names its styled spans by key (maintainer, 2026-12-10).** `spans = "hint"` keeps the string `hint` in `NodeMeta::spans`
   and the loader reads nothing else: the list `hint::` of `{ text, style }` records is in the same file, read by `mid-text-mdix`
   (`docs/mid-text-mdix.md`), and a key the file does not have is an event of that crate for that key, not an error here. The
@@ -86,7 +89,7 @@ table. A node is an object; every field is optional.
 | `bind` | string binding key (metadata, hashed) |
 | `anchor` | `UiAnchor` value, or its integer |
 | `flow` | `UiFlow` value (`Stack`, `Row`, `Column`), or its integer |
-| `width`, `height` | number (fixed) or `{ fill = weight }` |
+| `width`, `height` | number (fixed), `"fit"` (as big as the content) or `{ fill = weight }` |
 | `margin`, `padding` | number, `[h, v]` or `[left, top, right, bottom]` |
 | `gap` | number |
 | `visible`, `interactive`, `clip` | bool |

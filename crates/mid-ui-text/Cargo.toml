@@ -1,0 +1,27 @@
+[package]
+name        = "mid-ui-text"
+version     = "0.1.0"
+edition     = "2021"
+description = "Text for mid-ui: a table of styled spans behind the solver's content keys that measures them, and the paint list of a laid out tree with its text drawn. The reader of a .mdix file is an optional feature."
+
+[lib]
+name = "mid_ui_text"
+crate-type = ["lib"]
+
+[features]
+default = ["mdix"]
+mdix    = ["dep:mid-ui-mxui", "dep:mid-text-mdix"]
+
+[dependencies]
+mid-ui        = { path = "../mid-ui" }
+mid-text      = { path = "../mid-text" }
+mid-paint-cpu = { path = "../mid-paint-cpu" }
+mid-ui-mxui   = { path = "../mid-ui-mxui", optional = true }
+mid-text-mdix = { path = "../mid-text-mdix", optional = true }
+
+[dev-dependencies]
+mid-raster = { path = "../mid-raster" }
+mid-math   = { path = "../mid-math" }
+
+[lints]
+workspace = true

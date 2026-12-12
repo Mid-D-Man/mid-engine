@@ -265,16 +265,24 @@ pointer event to a game world).
 
 ### `draw.rs`
 
-**What it does:** `DrawCmd` (`FillRect`, `PushClip`, `PopClip`) and
+**What it does:** `DrawCmd` (`FillRect`, `PushClip`, `PopClip`, and since 2026-12-11 `Content`) and
 `build_draw_list`, which appends to a caller-owned buffer.
 
 **Decisions:**
 - Pre-order paint; a node's own fill comes before its children, and a
   clipping node's `PushClip` follows its own fill.
+- **`Content { key, rect }` says where a leaf's content (its text) goes, not what it is (2026-12-11).** It follows the node's
+  own fill and clip, so a clipping node clips its own text, and comes before its children. `rect` is the node's content box,
+  its rectangle less its padding, which is the width the solver gave `Measure::wrapped_height`. A node with no key, a hidden
+  node and a content box with no room produce none. What the key means is the host's table (`mid-ui-text`,
+  `docs/mid-ui-text.md`). `DrawCmd` is non-exhaustive, and the two consumers that existed (the editor and the playground's
+  JSON) ignore commands they do not know.
 - Transparent and zero-size fills are skipped. `PushClip`/`PopClip` are always
   balanced; the backend intersects nested clips.
 
-**Tests:** `tests/hit_draw.rs`.
+**Tests:** `tests/hit_draw.rs`, 21 tests; the five for `Content` check its place among the fills and children, a clipping node
+clipping its own content, no command for a missing key, a hidden node or no room, the box inside the padding (and no content when
+padding takes it all), and a cleared key taking the command away.
 
 ## Not built yet
 
