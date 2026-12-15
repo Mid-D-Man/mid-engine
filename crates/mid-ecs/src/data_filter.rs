@@ -81,9 +81,9 @@
 use std::any::TypeId;
 
 use crate::access::FilteredAccess;
-use crate::archetype::TableAccess;
+use crate::archetype::{OffBits, TableAccess};
 use crate::component::ComponentId;
-use crate::filter::{IncludeDisabled, Or, QueryFilter, With, Without};
+use crate::filter::{IncludeDisabled, IncludeToggled, Or, QueryFilter, With, Without};
 use crate::query_data::{Added, Changed};
 use crate::tick::{ComponentTicks, Tick};
 use crate::world::Entity;
@@ -173,12 +173,30 @@ pub trait DataFilter: sealed::Sealed {
     #[doc(hidden)]
     fn bind_shell(state: &mut Self::State, live: &dyn Fn(TypeId) -> bool);
 
-    /// Whether the Shell can change what this filter keeps: some member is
-    /// bound to a type that is live in it. When `false` the filter is
-    /// decided per archetype and the iterators walk every row, exactly as
-    /// before the Shell was visible to it.
+    /// Whether the Shell or a switched-off component can change what this
+    /// filter keeps: some member is bound to a type that is live in the
+    /// Shell, or to a toggleable type that has an off row (`bind_toggles`).
+    /// When `false` the filter is decided per archetype and the iterators
+    /// walk every row, exactly as before either was visible to it.
     #[doc(hidden)]
     fn shell_active(state: &Self::State) -> bool;
+
+    /// Records, once per query and before `matches_component_set` is first
+    /// asked, which of this filter's types are toggleable *and* have a row
+    /// switched off right now, and so make `With`/`Without` a per-row
+    /// decision (`off_live` answers by `TypeId`, already false for a type
+    /// the query lifts with `IncludeToggled`). A filter that is never bound
+    /// ignores toggles, which is what every state starts as.
+    #[doc(hidden)]
+    #[inline]
+    fn bind_toggles(_state: &mut Self::State, _off_live: &dyn Fn(TypeId) -> bool) {}
+
+    /// Pushes the id of every toggleable component this filter lifts the
+    /// skip of ([`IncludeToggled`]); the same answer
+    /// [`QueryFilter::collect_lifted_toggles`] gives. Called once per query.
+    #[doc(hidden)]
+    #[inline]
+    fn collect_lifted_toggles(_state: &Self::State, _out: &mut Vec<TypeId>) {}
 
     /// The default-skip bits (`disabled.rs`) this filter lifts: the same
     /// answer [`QueryFilter::lifted`] gives for the same filter. Called
@@ -247,6 +265,11 @@ macro_rules! impl_data_filter_via_query_filter {
                 fn lifted() -> u8 {
                     <$ty as QueryFilter>::lifted()
                 }
+
+                #[inline]
+                fn collect_lifted_toggles(state: &Self::State, out: &mut Vec<TypeId>) {
+                    <$ty as QueryFilter>::collect_lifted_toggles(state, out);
+                }
             }
         )+
     };
@@ -255,6 +278,7 @@ macro_rules! impl_data_filter_via_query_filter {
 impl_data_filter_via_query_filter! {
     impl[] (), |_access| {};
     impl[] IncludeDisabled, |_access| {};
+    impl[T: 'static] IncludeToggled<T>, |_access| {};
 }
 
 // ── With<T> and Without<T>: the Archetype Core, then the Sparse Shell ─
@@ -268,6 +292,9 @@ impl_data_filter_via_query_filter! {
 pub struct ShellTerm {
     core: Option<ComponentId>,
     shell: bool,
+    /// `T` is toggleable and some row of it is off right now (gap 6b): the
+    /// Archetype Core's answer is per row too. `false` until bound.
+    off: bool,
 }
 
 /// One archetype's worth of a [`With`]/[`Without`]: whether the archetype
@@ -278,6 +305,13 @@ pub struct ShellTermFetch<'a, T> {
     core_has: bool,
     entities: &'a [Entity],
     set: Option<&'a SparseSet<Entity, T>>,
+    /// The Shell's entities whose `T` is switched off, only when the term
+    /// is bound to a live toggle and some entity has one off.
+    shell_off: Option<&'a SparseSet<Entity, ()>>,
+    /// The archetype's off bits for `T` (and the first row's bit), only
+    /// when the term is bound to a live toggle and this archetype has an
+    /// off row of `T`.
+    off: Option<(&'a OffBits, usize)>,
 }
 
 impl<T> ShellTermFetch<'_, T> {
@@ -286,9 +320,19 @@ impl<T> ShellTermFetch<'_, T> {
     #[inline]
     fn in_shell(&self, row: usize) -> bool {
         match (self.set, self.entities.get(row)) {
-            (Some(set), Some(&entity)) => set.contains(entity),
+            (Some(set), Some(&entity)) => {
+                set.contains(entity) && !self.shell_off.is_some_and(|off| off.contains(entity))
+            }
             _ => false,
         }
+    }
+
+    /// Whether the entity in `row` has a `T` that counts: one the
+    /// Archetype Core holds and has not switched off, or one in the Shell.
+    #[inline]
+    fn present(&self, row: usize) -> bool {
+        (self.core_has && !self.off.is_some_and(|(bits, base)| bits.is_off(base + row)))
+            || self.in_shell(row)
     }
 }
 
@@ -304,6 +348,15 @@ fn shell_term_fetch<'a, T: 'static>(
             table.shell().column::<T>()
         } else {
             None
+        },
+        shell_off: if state.shell && state.off {
+            table.shell().off_set::<T>()
+        } else {
+            None
+        },
+        off: match state.core {
+            Some(id) if state.off => table.off_bits(id),
+            _ => None,
         },
     }
 }
@@ -331,6 +384,7 @@ impl<T: 'static> DataFilter for With<T> {
         ShellTerm {
             core: resolve(TypeId::of::<T>()),
             shell: false,
+            off: false,
         }
     }
 
@@ -354,7 +408,7 @@ impl<T: 'static> DataFilter for With<T> {
 
     #[inline]
     fn matches_row(fetch: &Self::Fetch<'_>, row: usize) -> bool {
-        fetch.core_has || fetch.in_shell(row)
+        fetch.present(row)
     }
 
     #[inline]
@@ -364,7 +418,12 @@ impl<T: 'static> DataFilter for With<T> {
 
     #[inline]
     fn shell_active(state: &Self::State) -> bool {
-        state.shell
+        state.shell || state.off
+    }
+
+    #[inline]
+    fn bind_toggles(state: &mut Self::State, off_live: &dyn Fn(TypeId) -> bool) {
+        state.off = off_live(TypeId::of::<T>());
     }
 
     #[inline]
@@ -386,12 +445,15 @@ impl<T: 'static> DataFilter for Without<T> {
         ShellTerm {
             core: resolve(TypeId::of::<T>()),
             shell: false,
+            off: false,
         }
     }
 
     #[inline]
     fn matches_component_set(state: &Self::State, contains: &impl Fn(ComponentId) -> bool) -> bool {
-        !state.core.is_some_and(contains)
+        // An archetype that holds a toggleable `T` with an off row keeps
+        // those rows, so only the row test can rule it out.
+        state.off || !state.core.is_some_and(contains)
     }
 
     #[inline]
@@ -409,11 +471,12 @@ impl<T: 'static> DataFilter for Without<T> {
 
     #[inline]
     fn matches_row(fetch: &Self::Fetch<'_>, row: usize) -> bool {
-        // Only asked of an archetype `matches_component_set` accepted, one
-        // that does not itself hold `T`: the Shell is all that is left to
-        // rule a row out. (`Or` asks a member only after its archetype
-        // test passed, too.)
-        !fetch.in_shell(row)
+        // Only asked of an archetype `matches_component_set` accepted: one
+        // that does not itself hold `T` (the Shell is all that is left to
+        // rule a row out), or, for a toggle that is live, any archetype
+        // (its off rows are the ones that count as lacking `T`). (`Or`
+        // asks a member only after its archetype test passed, too.)
+        !fetch.present(row)
     }
 
     #[inline]
@@ -423,7 +486,12 @@ impl<T: 'static> DataFilter for Without<T> {
 
     #[inline]
     fn shell_active(state: &Self::State) -> bool {
-        state.shell
+        state.shell || state.off
+    }
+
+    #[inline]
+    fn bind_toggles(state: &mut Self::State, off_live: &dyn Fn(TypeId) -> bool) {
+        state.off = off_live(TypeId::of::<T>());
     }
 
     #[inline]
@@ -440,6 +508,9 @@ pub struct TickFilterFetch<'a> {
     ticks: &'a [ComponentTicks],
     last_run: Tick,
     this_run: Tick,
+    /// The archetype's off bits for the component, when some row of it is
+    /// off: such a row has no `T`, so it is neither added nor changed.
+    off: Option<(&'a OffBits, usize)>,
 }
 
 macro_rules! impl_tick_filter {
@@ -491,13 +562,22 @@ macro_rules! impl_tick_filter {
                     },
                     last_run: table.last_run(),
                     this_run: table.this_run(),
+                    off: match *state {
+                        Some(id) => table.off_bits(id),
+                        None => None,
+                    },
                 }
             }
 
             #[inline]
             fn matches_row(fetch: &Self::Fetch<'_>, row: usize) -> bool {
                 match fetch.ticks.get(row) {
-                    Some(ticks) => ticks.$check(fetch.last_run, fetch.this_run),
+                    Some(ticks) => {
+                        ticks.$check(fetch.last_run, fetch.this_run)
+                            && !fetch
+                                .off
+                                .is_some_and(|(bits, base)| bits.is_off(base + row))
+                    }
                     None => false,
                 }
             }
@@ -593,6 +673,20 @@ macro_rules! impl_data_filter_for_tuple {
             fn lifted() -> u8 {
                 0 $(| $F::lifted())+
             }
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn bind_toggles(state: &mut Self::State, off_live: &dyn Fn(TypeId) -> bool) {
+                let ($($F,)+) = state;
+                $($F::bind_toggles($F, off_live);)+
+            }
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn collect_lifted_toggles(state: &Self::State, out: &mut Vec<TypeId>) {
+                let ($($F,)+) = state;
+                $($F::collect_lifted_toggles($F, out);)+
+            }
         }
     };
 }
@@ -645,6 +739,10 @@ pub trait DataOrGroup: sealed::OrSealed {
     /// The union of the members' [`DataFilter::lifted`] bits.
     #[doc(hidden)]
     fn lifted() -> u8;
+    #[doc(hidden)]
+    fn bind_toggles(state: &mut Self::State, off_live: &dyn Fn(TypeId) -> bool);
+    #[doc(hidden)]
+    fn collect_lifted_toggles(state: &Self::State, out: &mut Vec<TypeId>);
 }
 
 macro_rules! impl_data_or_group_for_tuple {
@@ -729,6 +827,20 @@ macro_rules! impl_data_or_group_for_tuple {
             fn lifted() -> u8 {
                 0 $(| $F::lifted())+
             }
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn bind_toggles(state: &mut Self::State, off_live: &dyn Fn(TypeId) -> bool) {
+                let ($($F,)+) = state;
+                $($F::bind_toggles($F, off_live);)+
+            }
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn collect_lifted_toggles(state: &Self::State, out: &mut Vec<TypeId>) {
+                let ($($F,)+) = state;
+                $($F::collect_lifted_toggles($F, out);)+
+            }
         }
     };
 }
@@ -794,6 +906,16 @@ impl<T: DataOrGroup> DataFilter for Or<T> {
     #[inline]
     fn lifted() -> u8 {
         T::lifted()
+    }
+
+    #[inline]
+    fn bind_toggles(state: &mut Self::State, off_live: &dyn Fn(TypeId) -> bool) {
+        T::bind_toggles(state, off_live);
+    }
+
+    #[inline]
+    fn collect_lifted_toggles(state: &Self::State, out: &mut Vec<TypeId>) {
+        T::collect_lifted_toggles(state, out);
     }
 }
 

@@ -53,6 +53,38 @@ fn hide_and_count(world: &mut World, boss: Entity) {
 }
 ```
 
-**Status:** the entity-level marker is done; the per-component toggle (`CanToggle`) is not built.
-Design write-up: `docs/mid-ecs-disabling.md`.
+**Status:** done. Design write-up: `docs/mid-ecs-disabling.md`. The per-component toggle follows.
+
+## Switching a component off
+
+`World::register_toggleable::<T>()` opts a type in, and `set_component_enabled::<T>(entity, false)`
+then makes that one component absent to every query while its value stays: a term that needs it
+skips the entity, `Without` matches it, an optional term reads `None`, and reading by handle still
+works. A switch off runs the removal hooks and observers, and a switch on runs the add hooks and
+observers and stamps the component as added and changed, so a change query sees it. A query that wants
+the off rows back adds `IncludeToggled<T>`; dynamic and JSON queries take `include_toggled`. It works
+for components in the Archetype Core and in the Sparse Shell. A world that never switches anything
+off runs every query as before, and the Core keeps one bit per row only for a column that has an off
+row. C has `mid_ecs_world_set_component_enabled`, the wire has `world.set_component_enabled`, and the
+editor's inspector has a checkbox.
+
+```rust,no_run
+use mid_ecs::{IncludeToggled, World};
+
+struct Shield(u32);
+
+fn switch_off(world: &mut World) {
+    world.register_toggleable::<Shield>().unwrap();
+    let e = world.spawn();
+    world.insert_static(e, Shield(3));
+
+    world.set_component_enabled::<Shield>(e, false).unwrap();
+    assert_eq!(world.query_data::<&Shield>().count(), 0);
+    assert!(world.get_static::<Shield>(e).is_some());
+    let all = world.query_data_filtered::<&Shield, IncludeToggled<Shield>>();
+    assert_eq!(all.count(), 1);
+}
+```
+
+**Status:** done. Design write-up: `docs/mid-ecs-toggle.md`.
 

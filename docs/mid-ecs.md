@@ -471,7 +471,9 @@ feature (`docs/mid-ecs-reflect.md`).
 entity holds, the registry of those archetypes, and the moves of an entity between them. Since gap 6
 (2026-12-11) each archetype also has a `hide_mask`, built from its signature, that says whether it holds
 `Disabled` or `InheritedDisabled`; the query iterators skip a hidden archetype unless the query lifts
-that bit (`docs/mid-ecs-disabling.md`). It also
+that bit (`docs/mid-ecs-disabling.md`). Since gap 6b (2026-12-14) a table also holds, per toggleable
+column, one off bit per row (`archetype/toggle_store.rs`), and the iterators walk runs of rows
+(`archetype/toggle_match.rs`) when something a query reads is off (`docs/mid-ecs-toggle.md`). It also
 backs `World::static_component_types` and `World::entities()` (`Archetypes::entities` walks every
 table), which the reflection bridge and the editor's play-mode snapshot use. Its other behavior is
 described in the sections of the features that use it; this file's section holds only what changed
@@ -493,9 +495,21 @@ a world; two tests cover it (every live entity once, and the despawned ones forg
 **What it does:** the markers `Disabled` and `InheritedDisabled`, `World::set_disabled`, `is_disabled`,
 `is_effectively_disabled` and `enable_disabling`, and the hooks that keep the inherited marker true
 below a disabled entity. Every query skips what they mark unless it names a marker or uses the
-`IncludeDisabled` filter. Built 2026-12-11 as gap 6a of `docs/research-ecs-comparison.md`. Lib tests:
-1,422 (1,571 with `reflect`, 1,576 with all features); 42 doctests (45 with `reflect`); sandbox,
-rustc 1.97. Full documentation: `docs/mid-ecs-disabling.md`.
+`IncludeDisabled` filter. Built 2026-12-11 as gap 6a of `docs/research-ecs-comparison.md`. Lib tests
+at that point: 1,422 (1,571 with `reflect`, 1,576 with all features); 42 doctests (45 with `reflect`);
+sandbox, rustc 1.97. Full documentation: `docs/mid-ecs-disabling.md`.
+
+### `toggle.rs`
+
+**What it does:** `World::register_toggleable::<T>()` (opt a type in, in either storage),
+`set_component_enabled::<T>(entity, bool)` and `is_component_enabled::<T>(entity)` (and the `_by_type`
+forms), `ToggleError`, and the filter `IncludeToggled<T>` (in `filter.rs`). A component that is switched
+off is absent to every query (a term that needs it skips the entity, `Without` matches, an optional term
+reads `None`) while its value, and the Core's change ticks, stay and a by-handle read still sees it. A
+switch off behaves like a removal (hooks, observers, the removal log) and a switch on like an add (hooks,
+observers, added and changed ticks). Built 2026-12-14 as gap 6b of `docs/research-ecs-comparison.md`. Lib
+tests: 1,476 (1,632 with `reflect`, 1,637 with all features); 43 doctests (46 with `reflect`); sandbox,
+rustc 1.97. Full documentation: `docs/mid-ecs-toggle.md`.
 
 ### `stats.rs`
 

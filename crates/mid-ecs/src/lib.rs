@@ -50,6 +50,7 @@ pub mod sync;
 pub mod system;
 pub mod system_param;
 pub mod tick;
+pub mod toggle;
 pub mod transform;
 pub mod world;
 pub mod world_cell;
@@ -72,7 +73,7 @@ pub use disabled::{Disabled, InheritedDisabled};
 pub use dyn_query::{DynQuery, DynQueryError, DynResult, DynRow, DynTerm, Storage};
 pub use entity_alloc::{RemoteAllocator, ReservedEntity};
 pub use entity_map::{EntityMap, EntityMapper, MapEntities, Outside};
-pub use filter::{IncludeDisabled, Or, QueryFilter, With, Without};
+pub use filter::{IncludeDisabled, IncludeToggled, Or, QueryFilter, With, Without};
 pub use hierarchy::{Ancestors, ChildOf, Children, Descendants, HierarchyError};
 pub use hooks::{ComponentHook, ComponentHooks, DeferredWorld, HookContext};
 pub use message::{MessageReader, MessageWriter, Messages};
@@ -103,6 +104,7 @@ pub use system_param::{
     SystemParamItem, SystemState,
 };
 pub use tick::{ChangeTracker, Mut, Ref, Tick, CHECK_TICK_THRESHOLD, MAX_CHANGE_AGE};
+pub use toggle::ToggleError;
 pub use transform::{GlobalTransform, GlobalTransformLWC, LocalTransform};
 pub use world::{Entity, World};
 pub use world_cell::WorldCell;

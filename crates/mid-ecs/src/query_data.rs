@@ -85,7 +85,7 @@ use std::any::{type_name, TypeId};
 use std::marker::PhantomData;
 
 use crate::access::FilteredAccess;
-use crate::archetype::TableAccess;
+use crate::archetype::{OffBits, TableAccess};
 use crate::component::ComponentId;
 use crate::tick::{ComponentTicks, Mut, Ref, Tick};
 use crate::world::Entity;
@@ -394,7 +394,7 @@ impl<T: 'static> ReadOnlyQueryData for Option<&T> {}
 impl<T: 'static> QueryData for Option<&T> {
     type Item<'w> = Option<&'w T>;
     type State = Option<ComponentId>;
-    type Fetch<'w> = Option<&'w [T]>;
+    type Fetch<'w> = OptFetch<'w, &'w [T]>;
 
     #[inline]
     fn get_state(resolve: &dyn Fn(TypeId) -> Option<ComponentId>) -> Self::State {
@@ -424,14 +424,17 @@ impl<T: 'static> QueryData for Option<&T> {
         // Presence is the archetype's signature, not whether the column
         // object exists yet (see the `&T` impl).
         match *state {
-            Some(id) if table.contains(id) => Some(table.column::<T>(id).unwrap_or(&[])),
-            _ => None,
+            Some(id) if table.contains(id) => OptFetch::new(
+                Some(table.column::<T>(id).unwrap_or(&[])),
+                table.off_bits(id),
+            ),
+            _ => OptFetch::new(None, None),
         }
     }
 
     #[inline]
     fn clamp_len(fetch: &Self::Fetch<'_>, len: usize) -> usize {
-        match fetch {
+        match fetch.inner {
             Some(column) => len.min(column.len()),
             None => len,
         }
@@ -439,9 +442,40 @@ impl<T: 'static> QueryData for Option<&T> {
 
     #[inline]
     fn fetch<'w>(fetch: &mut Self::Fetch<'w>, row: usize) -> Self::Item<'w> {
-        match *fetch {
-            Some(column) => Some(&column[row]),
-            None => None,
+        match fetch.inner {
+            Some(column) if !fetch.off(row) => Some(&column[row]),
+            _ => None,
+        }
+    }
+}
+
+// ── Optional terms and switched-off components ───────────────────────
+
+/// One archetype's worth of an optional term (`Option<&T>`, `Has<T>`,
+/// `Option<Mut<T>>`, `Option<Ref<T>>`): what the term resolved to
+/// (`None` where the archetype lacks `T`) and, only when some row of a
+/// toggleable `T` is off in this archetype, those off bits. A row whose `T`
+/// is off reads as absent (gap 6b), exactly as if the archetype lacked it.
+/// For a table with no off row `off` is `None` and a row costs one more
+/// test of it.
+#[doc(hidden)]
+pub struct OptFetch<'w, F> {
+    inner: Option<F>,
+    off: Option<(&'w OffBits, usize)>,
+}
+
+impl<'w, F> OptFetch<'w, F> {
+    #[inline]
+    fn new(inner: Option<F>, off: Option<(&'w OffBits, usize)>) -> Self {
+        OptFetch { inner, off }
+    }
+
+    /// Whether the term's component is switched off in `row`.
+    #[inline]
+    fn off(&self, row: usize) -> bool {
+        match self.off {
+            Some((bits, base)) => bits.is_off(base + row),
+            None => false,
         }
     }
 }
@@ -454,7 +488,7 @@ impl<T: 'static> ReadOnlyQueryData for Has<T> {}
 impl<T: 'static> QueryData for Has<T> {
     type Item<'w> = bool;
     type State = Option<ComponentId>;
-    type Fetch<'w> = bool;
+    type Fetch<'w> = OptFetch<'w, ()>;
 
     #[inline]
     fn get_state(resolve: &dyn Fn(TypeId) -> Option<ComponentId>) -> Self::State {
@@ -477,7 +511,10 @@ impl<T: 'static> QueryData for Has<T> {
 
     #[inline]
     fn init_fetch<'w>(state: &Self::State, table: &mut TableAccess<'w>) -> Self::Fetch<'w> {
-        matches!(*state, Some(id) if table.contains(id))
+        match *state {
+            Some(id) if table.contains(id) => OptFetch::new(Some(()), table.off_bits(id)),
+            _ => OptFetch::new(None, None),
+        }
     }
 
     #[inline]
@@ -486,8 +523,8 @@ impl<T: 'static> QueryData for Has<T> {
     }
 
     #[inline]
-    fn fetch<'w>(fetch: &mut Self::Fetch<'w>, _row: usize) -> Self::Item<'w> {
-        *fetch
+    fn fetch<'w>(fetch: &mut Self::Fetch<'w>, row: usize) -> Self::Item<'w> {
+        fetch.inner.is_some() && !fetch.off(row)
     }
 }
 
@@ -595,7 +632,7 @@ impl<T: 'static> sealed::Sealed for Option<Mut<'_, T>> {}
 impl<T: 'static> QueryData for Option<Mut<'_, T>> {
     type Item<'w> = Option<Mut<'w, T>>;
     type State = Option<ComponentId>;
-    type Fetch<'w> = Option<MutFetch<'w, T>>;
+    type Fetch<'w> = OptFetch<'w, MutFetch<'w, T>>;
 
     #[inline]
     fn get_state(resolve: &dyn Fn(TypeId) -> Option<ComponentId>) -> Self::State {
@@ -623,22 +660,34 @@ impl<T: 'static> QueryData for Option<Mut<'_, T>> {
     #[inline]
     fn init_fetch<'w>(state: &Self::State, table: &mut TableAccess<'w>) -> Self::Fetch<'w> {
         match *state {
-            Some(id) if table.contains(id) => Some(mut_fetch::<T>(id, table)),
-            _ => None,
+            Some(id) if table.contains(id) => {
+                let off = table.off_bits(id);
+                OptFetch::new(Some(mut_fetch::<T>(id, table)), off)
+            }
+            _ => OptFetch::new(None, None),
         }
     }
 
     #[inline]
     fn clamp_len(fetch: &Self::Fetch<'_>, len: usize) -> usize {
-        match fetch {
-            Some(fetch) => mut_clamp(fetch, len),
+        match &fetch.inner {
+            Some(inner) => mut_clamp(inner, len),
             None => len,
         }
     }
 
     #[inline]
-    fn fetch<'w>(fetch: &mut Self::Fetch<'w>, _row: usize) -> Self::Item<'w> {
-        fetch.as_mut().map(mut_next)
+    fn fetch<'w>(fetch: &mut Self::Fetch<'w>, row: usize) -> Self::Item<'w> {
+        let off = fetch.off(row);
+        // The slices move past an off row too, so the next row lines up;
+        // the `Mut` of the skipped row is dropped unused, which stamps
+        // nothing.
+        let item = fetch.inner.as_mut().map(mut_next);
+        if off {
+            None
+        } else {
+            item
+        }
     }
 }
 
@@ -734,7 +783,7 @@ impl<T: 'static> ReadOnlyQueryData for Option<Ref<'_, T>> {}
 impl<T: 'static> QueryData for Option<Ref<'_, T>> {
     type Item<'w> = Option<Ref<'w, T>>;
     type State = Option<ComponentId>;
-    type Fetch<'w> = Option<RefFetch<'w, T>>;
+    type Fetch<'w> = OptFetch<'w, RefFetch<'w, T>>;
 
     #[inline]
     fn get_state(resolve: &dyn Fn(TypeId) -> Option<ComponentId>) -> Self::State {
@@ -762,22 +811,27 @@ impl<T: 'static> QueryData for Option<Ref<'_, T>> {
     #[inline]
     fn init_fetch<'w>(state: &Self::State, table: &mut TableAccess<'w>) -> Self::Fetch<'w> {
         match *state {
-            Some(id) if table.contains(id) => Some(ref_fetch::<T>(id, table)),
-            _ => None,
+            Some(id) if table.contains(id) => {
+                OptFetch::new(Some(ref_fetch::<T>(id, table)), table.off_bits(id))
+            }
+            _ => OptFetch::new(None, None),
         }
     }
 
     #[inline]
     fn clamp_len(fetch: &Self::Fetch<'_>, len: usize) -> usize {
-        match fetch {
-            Some(fetch) => ref_clamp(fetch, len),
+        match &fetch.inner {
+            Some(inner) => ref_clamp(inner, len),
             None => len,
         }
     }
 
     #[inline]
     fn fetch<'w>(fetch: &mut Self::Fetch<'w>, row: usize) -> Self::Item<'w> {
-        fetch.as_ref().map(|fetch| ref_at(fetch, row))
+        match &fetch.inner {
+            Some(inner) if !fetch.off(row) => Some(ref_at(inner, row)),
+            _ => None,
+        }
     }
 }
 

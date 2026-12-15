@@ -545,12 +545,16 @@ impl Archetypes {
                 .push(moved_ticks);
         }
         let old_last = from_archetype.table.entities.len() - 1;
+        let toggles = from_archetype
+            .table
+            .take_toggles(from_location.row, old_last);
         from_archetype.table.entities.swap_remove(from_location.row);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
         to_archetype.table.entities.push(entity);
+        to_archetype.table.put_toggles(new_row, toggles);
 
         self.locations.insert(
             entity,
@@ -668,12 +672,16 @@ impl Archetypes {
                 .push(moved_ticks);
         }
         let old_last = from_archetype.table.entities.len() - 1;
+        let toggles = from_archetype
+            .table
+            .take_toggles(from_location.row, old_last);
         from_archetype.table.entities.swap_remove(from_location.row);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
         to_archetype.table.entities.push(entity);
+        to_archetype.table.put_toggles(new_row, toggles);
         for ((id, bytes), writer) in entries.iter().zip(&writers) {
             assert!(
                 (writer.push)(&mut to_archetype.table, *id, bytes, this_run),

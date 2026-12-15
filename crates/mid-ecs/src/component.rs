@@ -206,6 +206,15 @@ pub struct SparseShell {
     /// records a plain string name a C caller *can* supply, resolved
     /// via [`Self::lookup_ffi_id`].
     ffi_names: HashMap<&'static str, ComponentId>,
+    /// Per toggleable Shell type, the entities whose component is switched
+    /// off (gap 6b, `toggle.rs`). The value stays in its column; this set
+    /// only says queries must read it as absent. Holds an entry only for a
+    /// type that was ever switched off, and every removal path clears the
+    /// entity's bit, so a reused slot never inherits one.
+    off: SparseSet<ComponentId, SparseSet<Entity, ()>>,
+    /// Whether anything was ever switched off here. Monotonic: every read
+    /// below takes one test of it while it is `false`.
+    any_off: bool,
 }
 
 impl SparseShell {
@@ -220,6 +229,8 @@ impl SparseShell {
             ffi_accessors: HashMap::new(),
             ffi_entity_accessors: HashMap::new(),
             ffi_names: HashMap::new(),
+            off: SparseSet::new(),
+            any_off: false,
         }
     }
 
@@ -324,12 +335,15 @@ impl SparseShell {
     /// Removes and returns `entity`'s `T` component, if attached.
     pub fn remove<T: 'static>(&mut self, entity: Entity) -> Option<T> {
         let id = self.existing_component_id::<T>()?;
-        self.columns
+        let removed = self
+            .columns
             .get_mut(id)?
             .as_any_mut()
             .downcast_mut::<SparseSet<Entity, T>>()
             .expect("ComponentId must always map to a column of its own registered type")
-            .remove(entity)
+            .remove(entity);
+        self.clear_off(id, entity);
+        removed
     }
 
     /// `T`'s column, if `T` was ever inserted. What a Shell-aware filter
@@ -422,6 +436,11 @@ impl SparseShell {
         for (_, column) in self.columns.iter_mut() {
             column.remove_entity(entity);
         }
+        if self.any_off {
+            for (_, set) in self.off.iter_mut() {
+                set.remove(entity);
+            }
+        }
     }
 
     /// Pushes the type of every component `entity` has here onto `out`
@@ -429,7 +448,8 @@ impl SparseShell {
     /// before the despawn happens.
     pub(crate) fn type_ids_of(&self, entity: Entity, out: &mut Vec<TypeId>) {
         for (id, column) in self.columns.iter() {
-            if column.contains_entity(entity) {
+            // A switched-off component already ran its removal hooks.
+            if column.contains_entity(entity) && !self.is_off_id(id, entity) {
                 if let Some(&type_id) = self.type_ids.get(id.as_u32() as usize) {
                     out.push(type_id);
                 }
@@ -447,10 +467,104 @@ impl SparseShell {
         removed: &mut Vec<TypeId>,
     ) {
         for (id, column) in self.columns.iter_mut() {
-            if column.remove_entity(entity) {
+            // A switched-off component already counted as removed when it
+            // was switched off.
+            let was_off = self.any_off && self.off.get(id).is_some_and(|set| set.contains(entity));
+            if column.remove_entity(entity) && !was_off {
                 if let Some(&type_id) = self.type_ids.get(id.as_u32() as usize) {
                     removed.push(type_id);
                 }
+            }
+        }
+        if self.any_off {
+            for (_, set) in self.off.iter_mut() {
+                set.remove(entity);
+            }
+        }
+    }
+
+    // ── Switched-off components (gap 6b, `toggle.rs`) ────────────────
+
+    /// Whether `entity`'s Shell component `id` is switched off.
+    #[inline]
+    pub(crate) fn is_off_id(&self, id: ComponentId, entity: Entity) -> bool {
+        self.any_off && self.off.get(id).is_some_and(|set| set.contains(entity))
+    }
+
+    /// Whether `entity`'s `T` is switched off.
+    #[inline]
+    pub(crate) fn is_off<T: 'static>(&self, entity: Entity) -> bool {
+        self.any_off
+            && self
+                .existing_component_id::<T>()
+                .is_some_and(|id| self.is_off_id(id, entity))
+    }
+
+    /// Switches `entity`'s `id` off or on. `Some(changed)` if the entity
+    /// holds that component, `None` if it does not.
+    pub(crate) fn set_off_id(
+        &mut self,
+        id: ComponentId,
+        entity: Entity,
+        off: bool,
+    ) -> Option<bool> {
+        if !self.contains_id(id, entity) {
+            return None;
+        }
+        if off {
+            self.any_off = true;
+            if self.off.get(id).is_none() {
+                self.off.insert(id, SparseSet::new());
+            }
+            let set = self
+                .off
+                .get_mut(id)
+                .expect("the set was just inserted if it was missing");
+            Some(set.insert(entity, ()).is_none())
+        } else {
+            Some(
+                self.off
+                    .get_mut(id)
+                    .is_some_and(|set| set.remove(entity).is_some()),
+            )
+        }
+    }
+
+    /// Whether any Shell component was ever switched off.
+    #[inline]
+    pub(crate) fn any_off(&self) -> bool {
+        self.any_off
+    }
+
+    /// Whether some entity has `type_id`'s Shell component switched off
+    /// right now: read once per query, like [`Self::is_live`].
+    pub(crate) fn has_off(&self, type_id: TypeId) -> bool {
+        self.any_off
+            && self
+                .component_ids
+                .get(&type_id)
+                .and_then(|&id| self.off.get(id))
+                .is_some_and(|set| !set.is_empty())
+    }
+
+    /// `T`'s off set, if some entity has it switched off. What a
+    /// Shell-aware filter asks once per archetype.
+    #[inline]
+    pub(crate) fn off_set<T: 'static>(&self) -> Option<&SparseSet<Entity, ()>> {
+        if !self.any_off {
+            return None;
+        }
+        let set = self.off.get(self.existing_component_id::<T>()?)?;
+        (!set.is_empty()).then_some(set)
+    }
+
+    /// Forgets `entity`'s off bit for `id`; called wherever its component
+    /// leaves the column.
+    #[inline]
+    fn clear_off(&mut self, id: ComponentId, entity: Entity) {
+        if self.any_off {
+            if let Some(set) = self.off.get_mut(id) {
+                set.remove(entity);
             }
         }
     }

@@ -5,6 +5,7 @@
 //! The editor: panels on `mid-ui`, the viewport, touch routing and the paint
 //! list for one frame.
 
+use std::any::TypeId;
 use std::time::Instant;
 
 use mid_ui::{draw, layout, Color32, DrawCmd, Flow, NodeId, Size, Sizing, Style, Tree};
@@ -81,6 +82,9 @@ enum Action {
     Select(Entity),
     /// Disables the entity, or enables it if it is disabled itself.
     ToggleDisabled(Entity),
+    /// Switches the entity's component of this type off, or on if it is off:
+    /// the checkbox on a component's line in the inspector.
+    ToggleComponent(Entity, TypeId),
     SetCount(usize),
 }
 
@@ -515,6 +519,29 @@ impl Editor {
                     self.log(line);
                 }
             }
+            Action::ToggleComponent(e, type_id) => {
+                if self.world.world().is_alive(e) {
+                    let on = self.world.world().is_component_enabled_by_type(e, type_id);
+                    if let Some(on) = on {
+                        // `Ok(false)` and an error both mean the state did not
+                        // change, which is all there is to say about them.
+                        let changed = self.world.set_component_enabled(e, type_id, !on);
+                        if changed == Ok(true) {
+                            let component = self
+                                .world
+                                .component_name(type_id)
+                                .unwrap_or_else(|| "component".to_string());
+                            let line = format!(
+                                "{} {} on {}",
+                                component,
+                                if on { "off" } else { "on" },
+                                self.world.name_of(e)
+                            );
+                            self.log(line);
+                        }
+                    }
+                }
+            }
             Action::SetCount(n) => {
                 self.world = EditorWorld::demo(n);
                 if self.mode == Mode::Play {
@@ -855,18 +882,73 @@ impl Editor {
                             if row.header {
                                 ui.out.rect(p.x + u, y, p.w - 2.0 * u, rh, BUTTON, 4.0 * u);
                             }
+                            // A component that can be switched off has a
+                            // checkbox at the right end of its line, and the
+                            // text stops short of it. One that is off is
+                            // dimmed: it is still there, but queries do not
+                            // see it.
+                            let check = row.toggle.map(|t| {
+                                (
+                                    Area {
+                                        x: p.x + p.w - u - rh,
+                                        y,
+                                        w: rh,
+                                        h: rh,
+                                    },
+                                    t,
+                                )
+                            });
+                            let right = check.map_or(inner.x + inner.w, |(a, _)| a.x - 4.0 * u);
                             let x = inner.x + 14.0 * u * f32::from(row.indent);
                             let ty = y + (rh - ts) * 0.5;
                             let label_w = if row.text.is_empty() {
-                                inner.x + inner.w - x
+                                right - x
                             } else {
                                 (value_x - x - 6.0 * u).max(0.0)
                             };
-                            let label_color = if row.header { TEXT } else { DIM };
+                            let off = row.toggle.is_some_and(|t| !t.on);
+                            let label_color = match (row.header, off) {
+                                (true, true) => DISABLED_TEXT,
+                                (true, false) => TEXT,
+                                (false, _) => DIM,
+                            };
                             ui.text_fit(x, ty, ts, label_color, label_w, &row.label);
                             if !row.text.is_empty() {
-                                let w = inner.x + inner.w - value_x;
-                                ui.text_fit(value_x, ty, ts, TEXT, w, &row.text);
+                                let w = (right - value_x).max(0.0);
+                                let value_color = if off { DISABLED_TEXT } else { TEXT };
+                                ui.text_fit(value_x, ty, ts, value_color, w, &row.text);
+                            }
+                            if let Some((hit, t)) = check {
+                                let side = 18.0 * u;
+                                let (bx, by) =
+                                    (hit.x + (hit.w - side) * 0.5, hit.y + (hit.h - side) * 0.5);
+                                ui.out.rect(
+                                    bx,
+                                    by,
+                                    side,
+                                    side,
+                                    if t.on { ACTIVE } else { DISABLED_TEXT },
+                                    4.0 * u,
+                                );
+                                ui.out.rect(
+                                    bx + 2.0 * u,
+                                    by + 2.0 * u,
+                                    side - 4.0 * u,
+                                    side - 4.0 * u,
+                                    PANEL,
+                                    3.0 * u,
+                                );
+                                if t.on {
+                                    ui.out.rect(
+                                        bx + 5.0 * u,
+                                        by + 5.0 * u,
+                                        side - 10.0 * u,
+                                        side - 10.0 * u,
+                                        ACTIVE,
+                                        2.0 * u,
+                                    );
+                                }
+                                ui.hot.push((hit, Action::ToggleComponent(e, t.type_id)));
                             }
                         }
                     }
@@ -977,6 +1059,108 @@ mod tests {
 
     fn editor() -> Editor {
         Editor::new(1080.0, 2408.0, Box::new(FixedWidth(0.5)))
+    }
+
+    /// The checkbox areas the inspector painted, with what a tap on each does.
+    fn checkboxes(e: &Editor) -> Vec<(Area, Entity, TypeId)> {
+        e.hot
+            .iter()
+            .filter_map(|(a, act)| match *act {
+                Action::ToggleComponent(entity, type_id) => Some((*a, entity, type_id)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn inspecting(name: &str) -> (Editor, Entity) {
+        let mut e = editor();
+        let target = e.world.find(name).unwrap();
+        e.perform(Action::Select(target));
+        e.perform(Action::SetTab(Tab::Inspector));
+        e.frame(0.016);
+        // The component lines that can be switched come last, below the
+        // fold of a phone-sized panel.
+        e.scroll = e.scroll_max;
+        e.frame(0.016);
+        (e, target)
+    }
+
+    #[test]
+    fn the_inspector_puts_a_checkbox_on_each_line_of_a_component_that_can_be_switched() {
+        let (e, target) = inspecting("Cube.001");
+        let boxes = checkboxes(&e);
+        let mut types: Vec<TypeId> = boxes
+            .iter()
+            .map(|(_, who, t)| {
+                assert_eq!(*who, target);
+                *t
+            })
+            .collect();
+        types.sort();
+        let mut want = vec![
+            TypeId::of::<crate::components::Bob>(),
+            TypeId::of::<crate::components::BoxShape>(),
+        ];
+        want.sort();
+        assert_eq!(types, want, "Bob and BoxShape, not LocalTransform or Name");
+    }
+
+    #[test]
+    fn tapping_a_checkbox_switches_the_component_and_says_so_in_the_log() {
+        let (mut e, target) = inspecting("Cube.001");
+        let bob = TypeId::of::<crate::components::Bob>();
+        let (area, _, _) = *checkboxes(&e).iter().find(|(_, _, t)| *t == bob).unwrap();
+        let (x, y) = (area.x + area.w * 0.5, area.y + area.h * 0.5);
+        e.apply(Gesture::Tap { x, y });
+        assert_eq!(
+            e.world.world().is_component_enabled_by_type(target, bob),
+            Some(false)
+        );
+        assert!(
+            e.log.iter().any(|l| l == "mid_editor::Bob off on Cube.001"),
+            "{:?}",
+            e.log
+        );
+        // The line stays, now off, and a second tap turns it back on.
+        e.frame(0.016);
+        let (area, _, _) = *checkboxes(&e).iter().find(|(_, _, t)| *t == bob).unwrap();
+        e.apply(Gesture::Tap {
+            x: area.x + area.w * 0.5,
+            y: area.y + area.h * 0.5,
+        });
+        assert_eq!(
+            e.world.world().is_component_enabled_by_type(target, bob),
+            Some(true)
+        );
+        assert!(e.log.iter().any(|l| l == "mid_editor::Bob on on Cube.001"));
+    }
+
+    #[test]
+    fn switching_a_boxshape_off_from_the_inspector_removes_the_box_from_the_viewport() {
+        let (mut e, target) = inspecting("Cube.001");
+        let before = e.world.box_count();
+        e.perform(Action::ToggleComponent(
+            target,
+            TypeId::of::<crate::components::BoxShape>(),
+        ));
+        e.frame(0.016);
+        assert_eq!(e.world.box_count(), before - 1);
+    }
+
+    #[test]
+    fn a_toggle_on_a_dead_entity_or_a_component_it_lacks_does_nothing() {
+        let mut e = editor();
+        let victim = e.world.find("Cube.002").unwrap();
+        let bob = TypeId::of::<crate::components::Bob>();
+        e.world.world_mut().despawn(victim);
+        let lines = e.log.len();
+        e.perform(Action::ToggleComponent(victim, bob));
+        let root = e.world.find("Cube").unwrap();
+        e.world
+            .world_mut()
+            .remove_static::<crate::components::Bob>(root);
+        e.perform(Action::ToggleComponent(root, bob));
+        assert_eq!(e.log.len(), lines, "nothing happened, so nothing is logged");
     }
 
     #[test]

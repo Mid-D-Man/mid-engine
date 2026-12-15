@@ -46,14 +46,15 @@
 use std::any::TypeId;
 use std::ops::Range;
 
-use super::iter_mut::select;
-use super::{Archetype, ArchetypeId, Archetypes, Column, RawColumn, Table};
+use super::iter_mut::{select, Runs};
+use super::{Archetype, ArchetypeId, Archetypes, Column, OffBits, RawColumn, Seg, Table};
 use crate::batching::{plan_batches, BatchingStrategy};
 use crate::component::{ComponentId, SparseShell};
 use crate::data_filter::DataFilter;
 use crate::query_data::{AccessEntry, QueryData, ReadOnlyQueryData};
 use crate::tick::{ComponentTicks, Tick};
 use crate::world::Entity;
+use mid_collections::SparseSet;
 
 /// How the mutable iterator holds one column of the current archetype.
 #[allow(clippy::borrowed_box)]
@@ -125,6 +126,10 @@ pub struct TableAccess<'w> {
     /// terms see rows `0..end - start` and need not know. `None`
     /// otherwise.
     window: Option<(usize, usize)>,
+    /// The off bits of this archetype's table (gap 6b), `Some` only while
+    /// some row of some toggleable column is off, so a table that has none
+    /// answers every `is_off` with a single `None` test.
+    off: Option<&'w SparseSet<ComponentId, OffBits>>,
 }
 
 impl<'w> TableAccess<'w> {
@@ -144,6 +149,10 @@ impl<'w> TableAccess<'w> {
             columns: Vec::new(),
             ticks: Vec::new(),
             window: None,
+            off: archetype
+                .table
+                .has_off_rows()
+                .then_some(&archetype.table.off),
         }
     }
 
@@ -158,6 +167,7 @@ impl<'w> TableAccess<'w> {
             columns: Vec::new(),
             ticks: Vec::new(),
             window: None,
+            off: None,
         }
     }
 
@@ -174,10 +184,12 @@ impl<'w> TableAccess<'w> {
             columns,
             ticks,
             entities,
+            off,
         } = table;
         self.signature = component_ids.as_slice();
         self.entities = entities.as_slice();
         self.window = None;
+        self.off = (!off.is_empty()).then_some(&*off);
         self.columns.clear();
         self.ticks.clear();
         for (id, column) in columns.iter_mut() {
@@ -219,6 +231,10 @@ impl<'w> TableAccess<'w> {
         self.signature = archetype.component_ids.as_slice();
         self.entities = archetype.table.entities.as_slice();
         self.window = None;
+        self.off = archetype
+            .table
+            .has_off_rows()
+            .then_some(&archetype.table.off);
         self.columns.clear();
         self.ticks.clear();
         for (id, column) in archetype.table.columns.iter() {
@@ -264,6 +280,10 @@ impl<'w> TableAccess<'w> {
         let (start, end) = (desc.rows.start, desc.rows.end);
         self.window = Some((start, end));
         self.signature = archetype.component_ids.as_slice();
+        self.off = archetype
+            .table
+            .has_off_rows()
+            .then_some(&archetype.table.off);
         let entities = archetype.table.entities.as_slice();
         let entity_end = end.min(entities.len());
         self.entities = &entities[start.min(entity_end)..entity_end];
@@ -328,6 +348,30 @@ impl<'w> TableAccess<'w> {
     #[inline]
     pub(crate) fn contains(&self, id: ComponentId) -> bool {
         self.signature.contains(&id)
+    }
+
+    /// The off bits of `id` in this archetype's table, with the row of the
+    /// first row this access shows (nonzero in a window): row `r` of this
+    /// access is bit `base + r`. `None` when no row of `id` is off here,
+    /// which is every archetype of a world that never toggles.
+    #[inline]
+    pub(crate) fn off_bits(&self, id: ComponentId) -> Option<(&'w OffBits, usize)> {
+        let bits = self.off?.get(id)?;
+        Some((bits, self.window.map_or(0, |(start, _)| start)))
+    }
+
+    /// Whether row `row` of this access has `id` switched off.
+    #[inline]
+    pub(crate) fn is_off(&self, id: ComponentId, row: usize) -> bool {
+        self.off_bits(id)
+            .is_some_and(|(bits, base)| bits.is_off(base + row))
+    }
+
+    /// Whether any of `ids` has an off row in this archetype.
+    #[inline]
+    pub(crate) fn has_off_among(&self, ids: &[ComponentId]) -> bool {
+        self.off
+            .is_some_and(|off| ids.iter().any(|&id| off.get(id).is_some()))
     }
 
     /// The world's tick as of query creation: what a write through a
@@ -490,19 +534,16 @@ impl<'w> TableAccess<'w> {
 }
 
 /// The matching archetypes for `Q` under filter `F`, plus `Q`'s resolved
-/// state. One pass over the archetypes and one small `Vec`; nothing here
-/// runs per row. Shared by both iterators, so pruning is decided in one
-/// place.
+/// state, the filter's, and the toggleable components `Q` requires that
+/// have an off row somewhere (gap 6b: an archetype that holds one may
+/// still have rows to skip, so those archetypes are row-selected). One
+/// pass over the archetypes and a few small `Vec`s; nothing here runs per
+/// row. Shared by both iterators, so pruning is decided in one place.
 fn plan_matches<Q: QueryData, F: DataFilter>(
     archetypes: &Archetypes,
     shell: &SparseShell,
-) -> (Q::State, F::State, Vec<ArchetypeId>) {
-    let resolve = |type_id| archetypes.component_ids.get(&type_id).copied();
-    let state = Q::get_state(&resolve);
-    let mut filter = F::get_state(&resolve);
-    if F::SHELL {
-        F::bind_shell(&mut filter, &|type_id| shell.is_live(type_id));
-    }
+) -> (Q::State, F::State, Vec<ArchetypeId>, Vec<ComponentId>) {
+    let (state, filter, toggled) = archetypes.query_states::<Q, F>(shell);
     let matched = if Q::is_satisfiable(&state) {
         let mut required = Vec::new();
         Q::collect_required(&state, &mut required);
@@ -510,20 +551,31 @@ fn plan_matches<Q: QueryData, F: DataFilter>(
     } else {
         Vec::new()
     };
-    (state, filter, matched)
+    (state, filter, matched, toggled)
 }
 
 /// Fills `rows` with the rows of the archetype `table` points at that
 /// filter `F` keeps, ascending. Runs once per archetype, before any `Mut`
 /// term takes a slice, so a filter may read the ticks of a component the
 /// same query writes. Only called when the filter decides per row: it is
-/// `F::TRACKED`, or `F::SHELL` with a type live in the Sparse Shell
-/// (`shell_rows`). Every other filter is fully decided at archetype level.
-fn select_rows<F: DataFilter>(filter: &F::State, table: &TableAccess<'_>, rows: &mut Vec<usize>) {
+/// `F::TRACKED`, or `F::SHELL` with a type live in the Sparse Shell or a
+/// toggle that has an off row (`shell_rows`), or the archetype has an off
+/// row among `toggled`, the toggleable components the query requires (such
+/// a row has no value for that term, so it is skipped). Every other
+/// filter is fully decided at archetype level.
+fn select_rows<F: DataFilter>(
+    filter: &F::State,
+    table: &TableAccess<'_>,
+    toggled: &[ComponentId],
+    rows: &mut Vec<usize>,
+) {
     rows.clear();
     let fetch = F::init_fetch(filter, table);
+    let skipping = !toggled.is_empty() && table.has_off_among(toggled);
     for row in 0..table.len() {
-        if F::matches_row(&fetch, row) {
+        if F::matches_row(&fetch, row)
+            && !(skipping && toggled.iter().any(|&id| table.is_off(id, row)))
+        {
             rows.push(row);
         }
     }
@@ -599,9 +651,18 @@ pub(crate) struct IterData<'w, Q: QueryData, F: DataFilter> {
     /// `With`/`Without` of the filter names a type the Shell holds, so rows
     /// are selected per archetype.
     shell_rows: bool,
+    /// The toggleable components the query requires that have an off row
+    /// somewhere (`plan_matches`); empty for every world that never turned
+    /// a component off.
+    toggled: Vec<ComponentId>,
     this_run: Tick,
     last_run: Tick,
-    matched: std::vec::IntoIter<ArchetypeId>,
+    /// The archetypes to visit, each with the rows of it to visit. Whole
+    /// archetypes unless a toggleable component the query requires is off
+    /// somewhere (`toggled`), in which case an archetype with an off row
+    /// is split into its runs of on rows; with `F::TRACKED` or `shell_rows`
+    /// the rows are chosen by `select_rows` and every segment is whole.
+    matched: std::vec::IntoIter<Seg>,
     /// The current archetype's resolved slices. `None` only before the
     /// first archetype is entered, when `len` is 0 and it is never read.
     fetch: Option<Q::Fetch<'w>>,
@@ -640,19 +701,19 @@ impl<'w, Q: QueryData, F: DataFilter> Iterator for IterData<'w, Q, F> {
                     }
                 }
             }
-            let archetype_id = self.matched.next()?;
-            let archetype = self.archetypes.archetypes.get(archetype_id).expect(
+            let seg = self.matched.next()?;
+            let archetype = self.archetypes.archetypes.get(seg.id).expect(
                 "query_data's precomputed matched list only ever contains real, currently-existing archetype ids",
             );
             let mut table =
                 TableAccess::shared(archetype, self.shell, self.this_run, self.last_run);
             let selecting = F::TRACKED || (F::SHELL && self.shell_rows);
             if selecting {
-                select_rows::<F>(&self.filter, &table, &mut self.rows);
+                select_rows::<F>(&self.filter, &table, &self.toggled, &mut self.rows);
                 self.next_selected = 0;
             }
             let fetch = Q::init_fetch(&self.state, &mut table);
-            self.len = Q::clamp_len(&fetch, table.len());
+            self.len = Q::clamp_len(&fetch, table.len()).min(seg.end as usize);
             if selecting {
                 let keep = self.rows.partition_point(|&row| row < self.len);
                 self.rows.truncate(keep);
@@ -662,7 +723,7 @@ impl<'w, Q: QueryData, F: DataFilter> Iterator for IterData<'w, Q, F> {
                 self.len = 0;
             }
             self.fetch = Some(fetch);
-            self.row = 0;
+            self.row = seg.start as usize;
         }
     }
 }
@@ -702,7 +763,7 @@ impl Archetypes {
         this_run: Tick,
         last_run: Tick,
     ) -> IterData<'w, Q, F> {
-        let (state, filter, matched) = plan_matches::<Q, F>(self, shell);
+        let (state, filter, matched, toggled) = plan_matches::<Q, F>(self, shell);
         let shell_rows = F::SHELL && F::shell_active(&filter);
         IterData {
             archetypes: self,
@@ -712,13 +773,68 @@ impl Archetypes {
             shell_rows,
             this_run,
             last_run,
-            matched: matched.into_iter(),
+            matched: self
+                .data_segments(matched, &toggled, F::TRACKED || shell_rows)
+                .into_iter(),
+            toggled,
             fetch: None,
             row: 0,
             len: 0,
             rows: Vec::new(),
             next_selected: 0,
         }
+    }
+
+    /// `matched` as [`Seg`]s for a shared data query. Whole archetypes,
+    /// except that an archetype with an off row among `toggled` (the
+    /// toggleable components the query requires) is cut into the runs of
+    /// rows where all of them are on. Not when `selecting`: `select_rows`
+    /// then skips those rows itself.
+    pub(super) fn data_segments(
+        &self,
+        matched: Vec<ArchetypeId>,
+        toggled: &[ComponentId],
+        selecting: bool,
+    ) -> Vec<Seg> {
+        if toggled.is_empty() || selecting {
+            return matched.into_iter().map(Seg::whole).collect();
+        }
+        let mut out = Vec::with_capacity(matched.len());
+        for id in matched {
+            let Some(archetype) = self.archetypes.get(id) else {
+                continue;
+            };
+            let table = &archetype.table;
+            if !toggled.iter().any(|&c| table.off_count(c) > 0) {
+                out.push(Seg::whole(id));
+                continue;
+            }
+            let len = table.len();
+            let mut start: Option<usize> = None;
+            for row in 0..len {
+                let on = toggled.iter().all(|&c| !table.is_off(c, row));
+                match (on, start) {
+                    (true, None) => start = Some(row),
+                    (false, Some(s)) => {
+                        out.push(Seg {
+                            id,
+                            start: s as u32,
+                            end: row as u32,
+                        });
+                        start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = start {
+                out.push(Seg {
+                    id,
+                    start: s as u32,
+                    end: len as u32,
+                });
+            }
+        }
+        out
     }
 }
 
@@ -741,14 +857,16 @@ pub(crate) trait ArchetypeSource<'w> {
 /// The safe source: the matching archetypes, taken mutably in dense order.
 pub(crate) struct ExclusiveSource<I>(I);
 
-impl<'w, I: Iterator<Item = &'w mut Archetype>> ArchetypeSource<'w> for ExclusiveSource<I> {
+impl<'w, I: Iterator<Item = (&'w mut Archetype, Runs)>> ArchetypeSource<'w> for ExclusiveSource<I> {
     fn load_next(
         &mut self,
         table: &mut TableAccess<'w>,
         plan: &[(ComponentId, bool, bool)],
     ) -> bool {
         match self.0.next() {
-            Some(archetype) => {
+            // The row runs are the raw family's (`toggle_match.rs`); this
+            // iterator selects its own rows per archetype instead.
+            Some((archetype, _runs)) => {
                 table.load(archetype, plan);
                 true
             }
@@ -799,6 +917,10 @@ pub(crate) struct IterDataMut<'w, Q: QueryData, F: DataFilter, S> {
     table: TableAccess<'w>,
     /// `F::SHELL && F::shell_active(filter)`: see `IterData`.
     shell_rows: bool,
+    /// See `IterData::toggled`.
+    toggled: Vec<ComponentId>,
+    /// See `IterData::selected`.
+    selected: bool,
     fetch: Option<Q::Fetch<'w>>,
     /// The next row `Q::fetch` will be called for. `Mut` terms hand their
     /// slices out one element per call, so every row up to the last
@@ -806,7 +928,7 @@ pub(crate) struct IterDataMut<'w, Q: QueryData, F: DataFilter, S> {
     /// (their items are dropped unused: dropping a `Mut` stamps nothing).
     row: usize,
     len: usize,
-    /// `F::TRACKED` or `shell_rows` only: see `IterData`.
+    /// `F::TRACKED` or `selected` only: see `IterData`.
     rows: Vec<usize>,
     next_selected: usize,
 }
@@ -846,7 +968,7 @@ impl<'w, Q: QueryData, F: DataFilter, S: ArchetypeSource<'w>> Iterator
                     self.row += 1;
                     return Some(item);
                 }
-            } else if F::SHELL && self.shell_rows {
+            } else if self.selected {
                 if let Some(item) = self.next_selected_item() {
                     return Some(item);
                 }
@@ -854,9 +976,12 @@ impl<'w, Q: QueryData, F: DataFilter, S: ArchetypeSource<'w>> Iterator
             if !self.source.load_next(&mut self.table, &self.plan) {
                 return None;
             }
-            let selecting = F::TRACKED || (F::SHELL && self.shell_rows);
+            let selecting = F::TRACKED
+                || self.shell_rows
+                || (!self.toggled.is_empty() && self.table.has_off_among(&self.toggled));
+            self.selected = selecting;
             if selecting {
-                select_rows::<F>(&self.filter, &self.table, &mut self.rows);
+                select_rows::<F>(&self.filter, &self.table, &self.toggled, &mut self.rows);
                 self.next_selected = 0;
             }
             let fetch = Q::init_fetch(&self.state, &mut self.table);
@@ -895,7 +1020,7 @@ impl Archetypes {
         this_run: Tick,
         last_run: Tick,
     ) -> impl Iterator<Item = Q::Item<'a>> + 'a {
-        let (state, filter, matched) = plan_matches::<Q, F>(self, shell);
+        let (state, filter, matched, toggled) = plan_matches::<Q, F>(self, shell);
         let mut entries = Vec::new();
         Q::collect_access(&state, &mut entries);
         validate_access("WorldCell::query_iter_mut", &entries);
@@ -912,6 +1037,8 @@ impl Archetypes {
             plan: build_plan(&entries, &filter_ticks),
             table: TableAccess::exclusive(shell, this_run, last_run),
             shell_rows,
+            toggled,
+            selected: false,
             fetch: None,
             row: 0,
             len: 0,
@@ -937,7 +1064,7 @@ impl Archetypes {
         this_run: Tick,
         last_run: Tick,
     ) -> impl Iterator<Item = Q::Item<'a>> + 'a {
-        let (state, filter, matched) = plan_matches::<Q, F>(self, shell);
+        let (state, filter, matched, toggled) = plan_matches::<Q, F>(self, shell);
         let mut entries = Vec::new();
         Q::collect_access(&state, &mut entries);
         validate_access("query_data_mut", &entries);
@@ -945,12 +1072,17 @@ impl Archetypes {
         F::collect_tick_reads(&filter, &mut filter_ticks);
         let shell_rows = F::SHELL && F::shell_active(&filter);
         IterDataMut::<Q, F, _> {
-            source: ExclusiveSource(select(&mut self.archetypes, matched)),
+            source: ExclusiveSource(select(
+                &mut self.archetypes,
+                matched.into_iter().map(Seg::whole).collect(),
+            )),
             state,
             filter,
             plan: build_plan(&entries, &filter_ticks),
             table: TableAccess::exclusive(shell, this_run, last_run),
             shell_rows,
+            toggled,
+            selected: false,
             fetch: None,
             row: 0,
             len: 0,
@@ -1113,7 +1245,7 @@ impl Archetypes {
         strategy: &BatchingStrategy,
         threads: usize,
     ) -> Vec<QueryBatch<'a, Q, F>> {
-        let (state, filter, matched) = plan_matches::<Q, F>(self, shell);
+        let (state, filter, matched, toggled) = plan_matches::<Q, F>(self, shell);
         let shell_rows = F::SHELL && F::shell_active(&filter);
         let mut entries = Vec::new();
         Q::collect_access(&state, &mut entries);
@@ -1168,6 +1300,8 @@ impl Archetypes {
                     plan: plan.clone(),
                     table: TableAccess::exclusive(shell, this_run, last_run),
                     shell_rows,
+                    toggled: toggled.clone(),
+                    selected: false,
                     fetch: None,
                     row: 0,
                     len: 0,
@@ -1226,17 +1360,50 @@ impl Archetypes {
     }
 
     /// The query's state and filter state, resolved against this world's
-    /// registered component types.
+    /// registered component types, and bound to the Sparse Shell and to
+    /// the toggles that are live (gap 6b). The third item is the
+    /// toggleable components the query *requires* that have an off row
+    /// somewhere and are not lifted by `IncludeToggled`: an archetype
+    /// holding one still has rows (the off ones) the query must skip. It
+    /// is empty for a world that never switched a component off, which is
+    /// what keeps every query on its old path.
     fn query_states<Q: QueryData, F: DataFilter>(
         &self,
         shell: &SparseShell,
-    ) -> (Q::State, F::State) {
+    ) -> (Q::State, F::State, Vec<ComponentId>) {
         let resolve = |type_id| self.component_ids.get(&type_id).copied();
         let mut filter = F::get_state(&resolve);
         if F::SHELL {
             F::bind_shell(&mut filter, &|type_id| shell.is_live(type_id));
         }
-        (Q::get_state(&resolve), filter)
+        let state = Q::get_state(&resolve);
+        let mut toggled = Vec::new();
+        if self.any_off() || shell.any_off() {
+            let mut lifted = Vec::new();
+            F::collect_lifted_toggles(&filter, &mut lifted);
+            let live = |id: ComponentId| {
+                self.is_toggleable(id)
+                    && !self
+                        .type_id_of(id)
+                        .is_some_and(|type_id| lifted.contains(&type_id))
+                    && self.id_has_off(id)
+            };
+            if F::SHELL {
+                // By type: a type in the Sparse Shell has no Core id, and
+                // only an entity that switched it off puts it in the
+                // Shell's off sets, so `has_off` is the opt-in and the
+                // liveness in one.
+                F::bind_toggles(&mut filter, &|type_id| {
+                    !lifted.contains(&type_id)
+                        && (resolve(type_id).is_some_and(live) || shell.has_off(type_id))
+                });
+            }
+            if Q::is_satisfiable(&state) {
+                Q::collect_required(&state, &mut toggled);
+                toggled.retain(|&id| live(id));
+            }
+        }
+        (state, filter, toggled)
     }
 
     /// The item query `Q` filtered by `F` yields for `entity`, if it yields
@@ -1266,7 +1433,7 @@ impl Archetypes {
         this_run: Tick,
         last_run: Tick,
     ) -> Result<Q::Item<'a>, LookupMiss> {
-        let (state, filter) = self.query_states::<Q, F>(shell);
+        let (state, filter, toggled) = self.query_states::<Q, F>(shell);
         let shell_rows = F::SHELL && F::shell_active(&filter);
         let mut entries = Vec::new();
         Q::collect_access(&state, &mut entries);
@@ -1292,6 +1459,8 @@ impl Archetypes {
             plan,
             table: TableAccess::exclusive(shell, this_run, last_run),
             shell_rows,
+            toggled,
+            selected: false,
             fetch: None,
             row: 0,
             len: 0,
@@ -1315,14 +1484,21 @@ impl Archetypes {
         this_run: Tick,
         last_run: Tick,
     ) -> bool {
-        let (state, filter) = self.query_states::<Q, F>(shell);
+        let (state, filter, toggled) = self.query_states::<Q, F>(shell);
         let Ok((archetype, row)) = self.locate_matching::<Q, F>(entity, &state, &filter) else {
             return false;
         };
-        if !(F::TRACKED || (F::SHELL && F::shell_active(&filter))) {
+        let row_filter = F::TRACKED || (F::SHELL && F::shell_active(&filter));
+        if !row_filter && toggled.is_empty() {
             return true;
         }
         let table = TableAccess::shared(archetype, shell, this_run, last_run);
+        if toggled.iter().any(|&id| table.is_off(id, row)) {
+            return false;
+        }
+        if !row_filter {
+            return true;
+        }
         let fetch = F::init_fetch(&filter, &table);
         F::matches_row(&fetch, row)
     }
@@ -1337,17 +1513,17 @@ impl Archetypes {
         this_run: Tick,
         last_run: Tick,
     ) -> usize {
-        let (_state, filter, matched) = plan_matches::<Q, F>(self, shell);
+        let (_state, filter, matched, toggled) = plan_matches::<Q, F>(self, shell);
         let selecting = F::TRACKED || (F::SHELL && F::shell_active(&filter));
         let mut total = 0;
         for id in matched {
             let archetype = self.archetypes.get(id).expect(
                 "the precomputed matched list only ever contains real, currently-existing archetype ids",
             );
-            if selecting {
-                let table = TableAccess::shared(archetype, shell, this_run, last_run);
+            let table = TableAccess::shared(archetype, shell, this_run, last_run);
+            if selecting || (!toggled.is_empty() && table.has_off_among(&toggled)) {
                 let mut rows = Vec::new();
-                select_rows::<F>(&filter, &table, &mut rows);
+                select_rows::<F>(&filter, &table, &toggled, &mut rows);
                 total += rows.len();
             } else {
                 total += archetype.table.entities.len();

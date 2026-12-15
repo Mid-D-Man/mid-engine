@@ -242,6 +242,8 @@ pub struct World {
     pub(crate) disabling_enabled: bool,
     /// The relationships whose hooks are registered (`relationship.rs`).
     pub(crate) relationships: crate::hash::TypeIdMap<()>,
+    /// Which component types can be switched off per entity (`toggle.rs`).
+    pub(crate) toggles: crate::toggle::ToggleRegistry,
     storage_claims: StorageClaims,
     change_tick: Tick,
     /// The change tick at which every stored tick was last clamped
@@ -266,6 +268,7 @@ impl World {
             hierarchy_enabled: false,
             disabling_enabled: false,
             relationships: Default::default(),
+            toggles: Default::default(),
             storage_claims: StorageClaims::default(),
             change_tick: Tick::new(1),
             last_check_tick: Tick::ZERO,
@@ -289,6 +292,7 @@ impl World {
             hierarchy_enabled: false,
             disabling_enabled: false,
             relationships: Default::default(),
+            toggles: Default::default(),
             storage_claims: StorageClaims::default(),
             change_tick: Tick::new(1),
             last_check_tick: Tick::ZERO,
@@ -389,6 +393,10 @@ impl World {
     fn record_despawn_removals(&mut self, entity: Entity) {
         let tick = self.change_tick;
         for &id in self.archetypes.components_of(entity) {
+            // A switched-off component was recorded when it was switched off.
+            if self.archetypes.is_off(entity, id) {
+                continue;
+            }
             if let Some(type_id) = self.archetypes.type_id_of(id) {
                 self.removals.record(type_id, entity, tick);
             }
@@ -443,6 +451,12 @@ impl World {
             return None;
         }
         self.storage_claims.claim::<T>(StorageKind::Sparse);
+        // A switched-off value is replaced in place and stays off; nothing
+        // fires, since to the hooks and observers the component is absent
+        // until it is switched back on (`toggle.rs`).
+        if self.components.is_off::<T>(entity) {
+            return self.components.insert(entity, component);
+        }
         let hooked = self.hooks.is_active();
         let type_id = TypeId::of::<T>();
         if hooked && self.components.get::<T>(entity).is_some() {
@@ -484,11 +498,12 @@ impl World {
             return None;
         }
         let hooked = self.hooks.is_active();
-        if hooked && self.components.get::<T>(entity).is_some() {
+        let was_off = self.components.is_off::<T>(entity);
+        if hooked && !was_off && self.components.get::<T>(entity).is_some() {
             self.fire_removed(entity, &[TypeId::of::<T>()], false);
         }
         let removed = self.components.remove(entity);
-        if removed.is_some() && self.removals.is_active() {
+        if removed.is_some() && !was_off && self.removals.is_active() {
             self.removals
                 .record(TypeId::of::<T>(), entity, self.change_tick);
         }
@@ -669,11 +684,14 @@ impl World {
         }
         let id = self.archetypes.existing_component_id::<T>()?;
         let hooked = self.hooks.is_active();
-        if hooked && self.archetypes.components_of(entity).contains(&id) {
+        // A component that is switched off already ran its removal hooks and
+        // was logged when it was switched off (`toggle.rs`).
+        let was_off = self.archetypes.is_off(entity, id);
+        if hooked && !was_off && self.archetypes.components_of(entity).contains(&id) {
             self.fire_removed(entity, &[TypeId::of::<T>()], false);
         }
         let removed = self.archetypes.remove(entity, id);
-        if removed.is_some() && self.removals.is_active() {
+        if removed.is_some() && !was_off && self.removals.is_active() {
             self.removals
                 .record(TypeId::of::<T>(), entity, self.change_tick);
         }
@@ -711,22 +729,20 @@ impl World {
                 // under: every member registered and present.
                 let have = self.archetypes.components_of(entity);
                 if ids.iter().all(|id| have.contains(id)) {
-                    let types: Vec<TypeId> = ids
-                        .iter()
-                        .filter_map(|&id| self.archetypes.type_id_of(id))
-                        .collect();
+                    let types = self.on_types_of_ids(entity, ids);
                     self.fire_removed(entity, &types, false);
                 }
             }
         }
+        // Read before the removal takes the off bits with the row.
+        let on_types = match &ids {
+            Some(ids) if self.removals.is_active() => self.on_types_of_ids(entity, ids),
+            _ => Vec::new(),
+        };
         let removed = self.archetypes.remove_bundle(entity);
         if removed.is_some() && self.removals.is_active() {
-            if let Some(ids) = ids {
-                for &id in ids.iter() {
-                    if let Some(type_id) = self.archetypes.type_id_of(id) {
-                        self.removals.record(type_id, entity, self.change_tick);
-                    }
-                }
+            for type_id in on_types {
+                self.removals.record(type_id, entity, self.change_tick);
             }
         }
         if hooked {
@@ -864,7 +880,7 @@ impl World {
 
     /// The hooks for components just added: every `on_add`, then every
     /// `on_insert`.
-    fn fire_added(&mut self, entity: Entity, types: &[TypeId]) {
+    pub(crate) fn fire_added(&mut self, entity: Entity, types: &[TypeId]) {
         for &type_id in types {
             self.run_hook(HookKind::Add, type_id, entity);
         }
@@ -876,7 +892,7 @@ impl World {
     /// The hooks for components about to be removed (still in place):
     /// for a despawn every `on_despawn`, then every `on_discard`, then
     /// every `on_remove`.
-    fn fire_removed(&mut self, entity: Entity, types: &[TypeId], despawn: bool) {
+    pub(crate) fn fire_removed(&mut self, entity: Entity, types: &[TypeId], despawn: bool) {
         if despawn {
             for &type_id in types {
                 self.run_hook(HookKind::Despawn, type_id, entity);
@@ -897,6 +913,17 @@ impl World {
             .collect()
     }
 
+    /// The types behind those of `ids` that `entity` holds *on*: a
+    /// component that is switched off has already run its removal hooks
+    /// and been logged as removed, so removing or despawning it again must
+    /// not (`toggle.rs`).
+    fn on_types_of_ids(&self, entity: Entity, ids: &[ComponentId]) -> Vec<TypeId> {
+        ids.iter()
+            .filter(|&&id| !self.archetypes.is_off(entity, id))
+            .filter_map(|&id| self.archetypes.type_id_of(id))
+            .collect()
+    }
+
     /// The types of the members of `B`, once they are registered.
     #[allow(private_bounds)]
     fn bundle_type_ids<B: Bundle>(&self) -> Vec<TypeId> {
@@ -906,7 +933,7 @@ impl World {
 
     /// Every component type `entity` has, in either storage.
     pub(crate) fn entity_type_ids(&self, entity: Entity) -> Vec<TypeId> {
-        let mut types = self.types_of_ids(self.archetypes.components_of(entity));
+        let mut types = self.on_types_of_ids(entity, self.archetypes.components_of(entity));
         self.components.type_ids_of(entity, &mut types);
         types
     }
@@ -1261,12 +1288,13 @@ impl World {
             return Err(ComponentFfiError::NotAlive);
         }
         let hooked = self.hooks.is_active();
-        if hooked && self.archetypes.would_remove_rows(entity, &[component_id]) {
+        let was_off = self.archetypes.is_off(entity, component_id);
+        if hooked && !was_off && self.archetypes.would_remove_rows(entity, &[component_id]) {
             let types = self.types_of_ids(&[component_id]);
             self.fire_removed(entity, &types, false);
         }
         let result = self.archetypes.remove_row(entity, component_id);
-        if result.is_ok() && self.removals.is_active() {
+        if result.is_ok() && !was_off && self.removals.is_active() {
             if let Some(type_id) = self.archetypes.type_id_of(component_id) {
                 self.removals.record(type_id, entity, self.change_tick);
             }
@@ -1352,16 +1380,14 @@ impl World {
             return Err(ComponentFfiError::NotAlive);
         }
         let hooked = self.hooks.is_active();
+        let on_types = self.on_types_of_ids(entity, ids);
         if hooked && self.archetypes.would_remove_rows(entity, ids) {
-            let types = self.types_of_ids(ids);
-            self.fire_removed(entity, &types, false);
+            self.fire_removed(entity, &on_types, false);
         }
         let result = self.archetypes.remove_many_rows(entity, ids);
         if result.is_ok() && self.removals.is_active() {
-            for &id in ids {
-                if let Some(type_id) = self.archetypes.type_id_of(id) {
-                    self.removals.record(type_id, entity, self.change_tick);
-                }
+            for type_id in on_types {
+                self.removals.record(type_id, entity, self.change_tick);
             }
         }
         if hooked {

@@ -77,7 +77,7 @@
 //! bundled change to the file that's already known to be tight on
 //! budget. See `benches/query2-ref-isolated` for that test.
 
-use super::{ArchetypeId, Archetypes, Column};
+use super::{Archetypes, Column, Seg};
 use crate::component::ComponentId;
 use crate::filter::QueryFilter;
 use crate::world::Entity;
@@ -98,7 +98,7 @@ use crate::world::Entity;
 pub(crate) struct Iter1<'a, T> {
     archetypes: &'a Archetypes,
     id: Option<ComponentId>,
-    matched: std::vec::IntoIter<ArchetypeId>,
+    matched: std::vec::IntoIter<Seg>,
     entities: &'a [Entity],
     column: &'a [T],
     row: usize,
@@ -110,7 +110,7 @@ impl<'a, T: 'static> Iter1<'a, T> {
     pub(crate) fn new(
         archetypes: &'a Archetypes,
         id: Option<ComponentId>,
-        matched: Vec<ArchetypeId>,
+        matched: Vec<Seg>,
     ) -> Self {
         Self {
             archetypes,
@@ -147,25 +147,77 @@ impl<'a, T: 'static> Iterator for Iter1<'a, T> {
                 return Some(item);
             }
             let id = self.id?;
-            let archetype_id = self.matched.next()?;
-            let archetype = self.archetypes.archetypes.get(archetype_id).expect(
-                "iter's precomputed matched list only ever contains real, currently-existing archetype ids",
-            );
-            let entities: &[Entity] = &archetype.table.entities;
-            let column: &[T] = match archetype.table.columns.get(id) {
-                Some(column) => column
-                    .as_any()
-                    .downcast_ref::<Vec<T>>()
-                    .expect("column type must match component_id's T")
-                    .as_slice(),
-                None => &[],
-            };
-            self.len = entities.len().min(column.len());
+            let seg = self.matched.next()?;
+            let (entities, column, row, len) = load_segment::<T>(self.archetypes, id, seg);
+            self.len = len;
             self.entities = entities;
             self.column = column;
-            self.row = 0;
+            self.row = row;
         }
     }
+}
+
+/// The cold half of [`Iter1`]'s advance, a free function so that the
+/// iterator itself is never borrowed by a call that is not inlined.
+#[cold]
+#[inline(never)]
+fn load_segment<T: 'static>(
+    archetypes: &Archetypes,
+    id: ComponentId,
+    seg: Seg,
+) -> (&[Entity], &[T], usize, usize) {
+    let archetype = archetypes.archetypes.get(seg.id).expect(
+        "iter's precomputed matched list only ever contains real, currently-existing archetype ids",
+    );
+    let entities: &[Entity] = &archetype.table.entities;
+    let column: &[T] = match archetype.table.columns.get(id) {
+        Some(column) => column
+            .as_any()
+            .downcast_ref::<Vec<T>>()
+            .expect("column type must match component_id's T")
+            .as_slice(),
+        None => &[],
+    };
+    let len = entities.len().min(column.len()).min(seg.end as usize);
+    (entities, column, seg.start as usize, len)
+}
+
+/// The cold half of the two-column iterators' advance: the same shape as
+/// [`load_segment`], for the iterators that read two columns.
+#[cold]
+#[inline(never)]
+fn load_segment2<A: 'static, B: 'static>(
+    archetypes: &Archetypes,
+    a_id: ComponentId,
+    b_id: ComponentId,
+    seg: Seg,
+) -> (&[Entity], &[A], &[B], usize, usize) {
+    let archetype = archetypes.archetypes.get(seg.id).expect(
+        "iter2's precomputed matched list only ever contains real, currently-existing archetype ids",
+    );
+    let entities: &[Entity] = &archetype.table.entities;
+    let a_col: &[A] = match archetype.table.columns.get(a_id) {
+        Some(column) => column
+            .as_any()
+            .downcast_ref::<Vec<A>>()
+            .expect("column type must match component_id's T")
+            .as_slice(),
+        None => &[],
+    };
+    let b_col: &[B] = match archetype.table.columns.get(b_id) {
+        Some(column) => column
+            .as_any()
+            .downcast_ref::<Vec<B>>()
+            .expect("column type must match component_id's T")
+            .as_slice(),
+        None => &[],
+    };
+    let len = entities
+        .len()
+        .min(a_col.len())
+        .min(b_col.len())
+        .min(seg.end as usize);
+    (entities, a_col, b_col, seg.start as usize, len)
 }
 
 /// Entity-free counterpart to [`Iter1`]: yields `&T` alone. Same
@@ -177,7 +229,7 @@ impl<'a, T: 'static> Iterator for Iter1<'a, T> {
 pub(crate) struct Iter1Ref<'a, T> {
     archetypes: &'a Archetypes,
     id: Option<ComponentId>,
-    matched: std::vec::IntoIter<ArchetypeId>,
+    matched: std::vec::IntoIter<Seg>,
     entities: &'a [Entity],
     column: &'a [T],
     row: usize,
@@ -189,7 +241,7 @@ impl<'a, T: 'static> Iter1Ref<'a, T> {
     pub(crate) fn new(
         archetypes: &'a Archetypes,
         id: Option<ComponentId>,
-        matched: Vec<ArchetypeId>,
+        matched: Vec<Seg>,
     ) -> Self {
         Self {
             archetypes,
@@ -214,23 +266,12 @@ impl<'a, T: 'static> Iterator for Iter1Ref<'a, T> {
                 return Some(item);
             }
             let id = self.id?;
-            let archetype_id = self.matched.next()?;
-            let archetype = self.archetypes.archetypes.get(archetype_id).expect(
-                "iter's precomputed matched list only ever contains real, currently-existing archetype ids",
-            );
-            let entities: &[Entity] = &archetype.table.entities;
-            let column: &[T] = match archetype.table.columns.get(id) {
-                Some(column) => column
-                    .as_any()
-                    .downcast_ref::<Vec<T>>()
-                    .expect("column type must match component_id's T")
-                    .as_slice(),
-                None => &[],
-            };
-            self.len = entities.len().min(column.len());
+            let seg = self.matched.next()?;
+            let (entities, column, row, len) = load_segment::<T>(self.archetypes, id, seg);
+            self.len = len;
             self.entities = entities;
             self.column = column;
-            self.row = 0;
+            self.row = row;
         }
     }
 }
@@ -293,7 +334,7 @@ impl<'a, T: 'static> Iterator for Iter1Ref<'a, T> {
 pub(crate) struct Iter2<'a, A, B> {
     archetypes: &'a Archetypes,
     ids: Option<(ComponentId, ComponentId)>,
-    matched: std::vec::IntoIter<ArchetypeId>,
+    matched: std::vec::IntoIter<Seg>,
     entities: &'a [Entity],
     a_col: &'a [A],
     b_col: &'a [B],
@@ -306,7 +347,7 @@ impl<'a, A: 'static, B: 'static> Iter2<'a, A, B> {
     pub(crate) fn new(
         archetypes: &'a Archetypes,
         ids: Option<(ComponentId, ComponentId)>,
-        matched: Vec<ArchetypeId>,
+        matched: Vec<Seg>,
     ) -> Self {
         Self {
             archetypes,
@@ -348,32 +389,14 @@ impl<'a, A: 'static, B: 'static> Iterator for Iter2<'a, A, B> {
                 return Some(item);
             }
             let (a_id, b_id) = self.ids?;
-            let archetype_id = self.matched.next()?;
-            let archetype = self.archetypes.archetypes.get(archetype_id).expect(
-                "iter2's precomputed matched list only ever contains real, currently-existing archetype ids",
-            );
-            let entities: &[Entity] = &archetype.table.entities;
-            let a_col: &[A] = match archetype.table.columns.get(a_id) {
-                Some(column) => column
-                    .as_any()
-                    .downcast_ref::<Vec<A>>()
-                    .expect("column type must match component_id's T")
-                    .as_slice(),
-                None => &[],
-            };
-            let b_col: &[B] = match archetype.table.columns.get(b_id) {
-                Some(column) => column
-                    .as_any()
-                    .downcast_ref::<Vec<B>>()
-                    .expect("column type must match component_id's T")
-                    .as_slice(),
-                None => &[],
-            };
-            self.len = entities.len().min(a_col.len()).min(b_col.len());
+            let seg = self.matched.next()?;
+            let (entities, a_col, b_col, row, len) =
+                load_segment2::<A, B>(self.archetypes, a_id, b_id, seg);
+            self.len = len;
             self.entities = entities;
             self.a_col = a_col;
             self.b_col = b_col;
-            self.row = 0;
+            self.row = row;
         }
     }
 }
@@ -393,7 +416,7 @@ impl<'a, A: 'static, B: 'static> Iterator for Iter2<'a, A, B> {
 pub(crate) struct Iter2Ref<'a, A, B> {
     archetypes: &'a Archetypes,
     ids: Option<(ComponentId, ComponentId)>,
-    matched: std::vec::IntoIter<ArchetypeId>,
+    matched: std::vec::IntoIter<Seg>,
     entities: &'a [Entity],
     a_col: &'a [A],
     b_col: &'a [B],
@@ -406,7 +429,7 @@ impl<'a, A: 'static, B: 'static> Iter2Ref<'a, A, B> {
     pub(crate) fn new(
         archetypes: &'a Archetypes,
         ids: Option<(ComponentId, ComponentId)>,
-        matched: Vec<ArchetypeId>,
+        matched: Vec<Seg>,
     ) -> Self {
         Self {
             archetypes,
@@ -432,32 +455,14 @@ impl<'a, A: 'static, B: 'static> Iterator for Iter2Ref<'a, A, B> {
                 return Some(item);
             }
             let (a_id, b_id) = self.ids?;
-            let archetype_id = self.matched.next()?;
-            let archetype = self.archetypes.archetypes.get(archetype_id).expect(
-                "iter2's precomputed matched list only ever contains real, currently-existing archetype ids",
-            );
-            let entities: &[Entity] = &archetype.table.entities;
-            let a_col: &[A] = match archetype.table.columns.get(a_id) {
-                Some(column) => column
-                    .as_any()
-                    .downcast_ref::<Vec<A>>()
-                    .expect("column type must match component_id's T")
-                    .as_slice(),
-                None => &[],
-            };
-            let b_col: &[B] = match archetype.table.columns.get(b_id) {
-                Some(column) => column
-                    .as_any()
-                    .downcast_ref::<Vec<B>>()
-                    .expect("column type must match component_id's T")
-                    .as_slice(),
-                None => &[],
-            };
-            self.len = entities.len().min(a_col.len()).min(b_col.len());
+            let seg = self.matched.next()?;
+            let (entities, a_col, b_col, row, len) =
+                load_segment2::<A, B>(self.archetypes, a_id, b_id, seg);
+            self.len = len;
             self.entities = entities;
             self.a_col = a_col;
             self.b_col = b_col;
-            self.row = 0;
+            self.row = row;
         }
     }
 }
@@ -481,7 +486,7 @@ impl<'a, A: 'static, B: 'static> Iterator for Iter2Ref<'a, A, B> {
 pub(crate) struct Iter2RefUncheckedAlways<'a, A, B> {
     archetypes: &'a Archetypes,
     ids: Option<(ComponentId, ComponentId)>,
-    matched: std::vec::IntoIter<ArchetypeId>,
+    matched: std::vec::IntoIter<Seg>,
     entities: &'a [Entity],
     a_col: &'a [A],
     b_col: &'a [B],
@@ -494,7 +499,7 @@ impl<'a, A: 'static, B: 'static> Iter2RefUncheckedAlways<'a, A, B> {
     pub(crate) fn new(
         archetypes: &'a Archetypes,
         ids: Option<(ComponentId, ComponentId)>,
-        matched: Vec<ArchetypeId>,
+        matched: Vec<Seg>,
     ) -> Self {
         Self {
             archetypes,
@@ -532,32 +537,14 @@ impl<'a, A: 'static, B: 'static> Iterator for Iter2RefUncheckedAlways<'a, A, B> 
                 return Some(item);
             }
             let (a_id, b_id) = self.ids?;
-            let archetype_id = self.matched.next()?;
-            let archetype = self.archetypes.archetypes.get(archetype_id).expect(
-                "iter2's precomputed matched list only ever contains real, currently-existing archetype ids",
-            );
-            let entities: &[Entity] = &archetype.table.entities;
-            let a_col: &[A] = match archetype.table.columns.get(a_id) {
-                Some(column) => column
-                    .as_any()
-                    .downcast_ref::<Vec<A>>()
-                    .expect("column type must match component_id's T")
-                    .as_slice(),
-                None => &[],
-            };
-            let b_col: &[B] = match archetype.table.columns.get(b_id) {
-                Some(column) => column
-                    .as_any()
-                    .downcast_ref::<Vec<B>>()
-                    .expect("column type must match component_id's T")
-                    .as_slice(),
-                None => &[],
-            };
-            self.len = entities.len().min(a_col.len()).min(b_col.len());
+            let seg = self.matched.next()?;
+            let (entities, a_col, b_col, row, len) =
+                load_segment2::<A, B>(self.archetypes, a_id, b_id, seg);
+            self.len = len;
             self.entities = entities;
             self.a_col = a_col;
             self.b_col = b_col;
-            self.row = 0;
+            self.row = row;
         }
     }
 }
@@ -572,8 +559,8 @@ impl<'a, A: 'static, B: 'static> Iterator for Iter2RefUncheckedAlways<'a, A, B> 
 impl Archetypes {
     pub(crate) fn iter_ref<T: 'static>(&self) -> Iter1Ref<'_, T> {
         let id = self.existing_component_id::<T>();
-        let matched: Vec<ArchetypeId> = match id {
-            Some(id) => self.archetypes_visible_with(id).collect(),
+        let matched: Vec<Seg> = match id {
+            Some(id) => self.matched_one(id),
             None => Vec::new(),
         };
         Iter1Ref::new(self, id, matched)
@@ -583,15 +570,8 @@ impl Archetypes {
         let ids = self
             .existing_component_id::<A>()
             .zip(self.existing_component_id::<B>());
-        let matched: Vec<ArchetypeId> = match ids {
-            Some((a_id, b_id)) => self
-                .archetypes_visible_with(a_id)
-                .filter(|&archetype_id| {
-                    self.archetypes
-                        .get(archetype_id)
-                        .is_some_and(|archetype| archetype.component_ids.contains(&b_id))
-                })
-                .collect(),
+        let matched: Vec<Seg> = match ids {
+            Some((a_id, b_id)) => self.matched_two(a_id, b_id),
             None => Vec::new(),
         };
         Iter2Ref::new(self, ids, matched)
@@ -603,15 +583,8 @@ impl Archetypes {
         let ids = self
             .existing_component_id::<A>()
             .zip(self.existing_component_id::<B>());
-        let matched: Vec<ArchetypeId> = match ids {
-            Some((a_id, b_id)) => self
-                .archetypes_visible_with(a_id)
-                .filter(|&archetype_id| {
-                    self.archetypes
-                        .get(archetype_id)
-                        .is_some_and(|archetype| archetype.component_ids.contains(&b_id))
-                })
-                .collect(),
+        let matched: Vec<Seg> = match ids {
+            Some((a_id, b_id)) => self.matched_two(a_id, b_id),
             None => Vec::new(),
         };
         Iter2RefUncheckedAlways::new(self, ids, matched)
@@ -628,28 +601,6 @@ impl Archetypes {
 /// as the filter visits exactly the unfiltered archetype set, in the same
 /// order (pinned by a test in `query.rs`).
 impl Archetypes {
-    /// Every archetype whose signature contains all of `required` *and*
-    /// satisfies filter `F`, in the same dense order `archetypes_with`
-    /// enumerates. One pass, one `Vec`; nothing here runs per row.
-    pub(super) fn matched_filtered<F: QueryFilter>(
-        &self,
-        required: &[ComponentId],
-    ) -> Vec<ArchetypeId> {
-        let state = F::get_state(&|type_id| self.component_ids.get(&type_id).copied());
-        // The default-skip bits this filter names or lifts (`disabled.rs`).
-        let lifted = F::lifted();
-        self.archetypes
-            .iter()
-            .filter_map(|(id, archetype)| {
-                let signature = &archetype.component_ids;
-                let keep = archetype.hide_mask & !lifted == 0
-                    && required.iter().all(|c| signature.contains(c))
-                    && F::matches_component_set(&state, &|c| signature.contains(&c));
-                keep.then_some(id)
-            })
-            .collect()
-    }
-
     pub(crate) fn iter_filtered<T: 'static, F: QueryFilter>(&self) -> Iter1<'_, T> {
         let id = self.existing_component_id::<T>();
         let matched = match id {

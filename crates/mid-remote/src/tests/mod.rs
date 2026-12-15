@@ -11,6 +11,7 @@ mod framing;
 mod names;
 mod resources;
 mod serving;
+mod toggled;
 mod watching;
 
 use mid_ecs::reflect::{

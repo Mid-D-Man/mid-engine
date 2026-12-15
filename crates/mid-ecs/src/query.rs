@@ -52,10 +52,15 @@ impl World {
     /// `query_data_filtered::<(Entity, &T), IncludeDisabled>`.
     pub fn query<T: 'static>(&self) -> impl Iterator<Item = (Entity, &T)> + '_ {
         let rows = self.components.iter::<T>();
-        if self.archetypes.any_hidden() {
+        let hidden = self.archetypes.any_hidden();
+        // Entities whose `T` is switched off (`toggle.rs`), if any.
+        let off = self.components.off_set::<T>();
+        if hidden || off.is_some() {
             let archetypes = &self.archetypes;
-            Box::new(rows.filter(move |(entity, _)| !archetypes.is_hidden(*entity)))
-                as Box<dyn Iterator<Item = (Entity, &T)> + '_>
+            Box::new(rows.filter(move |(entity, _)| {
+                !(hidden && archetypes.is_hidden(*entity))
+                    && !off.is_some_and(|off| off.contains(*entity))
+            })) as Box<dyn Iterator<Item = (Entity, &T)> + '_>
         } else {
             rows
         }
@@ -76,8 +81,16 @@ impl World {
     /// cost model (a plain `filter_map` while nothing has been disabled).
     pub fn query2<A: 'static, B: 'static>(&self) -> impl Iterator<Item = (Entity, &A, &B)> + '_ {
         let skip = self.archetypes.any_hidden();
+        // Entities whose `A` or `B` is switched off (`toggle.rs`), if any.
+        let off_a = self.components.off_set::<A>();
+        let off_b = self.components.off_set::<B>();
         self.components.iter::<A>().filter_map(move |(entity, a)| {
             if skip && self.archetypes.is_hidden(entity) {
+                return None;
+            }
+            if off_a.is_some_and(|off| off.contains(entity))
+                || off_b.is_some_and(|off| off.contains(entity))
+            {
                 return None;
             }
             self.components.get::<B>(entity).map(|b| (entity, a, b))
@@ -684,12 +697,19 @@ impl World {
                 .archetypes
                 .rows_with_ticks::<T>(archetype_id, id)
                 .expect("every archetype in matched was just confirmed to hold this component");
+            // The rows of this archetype whose `T` is switched off, if any
+            // (`toggle.rs`): such a row has no `T` to have been added.
+            let off = self.archetypes.off_bits_of(archetype_id, id);
             entities
                 .iter()
                 .copied()
                 .zip(values.iter())
                 .zip(ticks.iter())
-                .filter_map(move |((entity, value), row_ticks)| {
+                .enumerate()
+                .filter_map(move |(row, ((entity, value), row_ticks))| {
+                    if off.is_some_and(|bits| bits.is_off(row)) {
+                        return None;
+                    }
                     let keep = if added_only {
                         row_ticks.is_added(last_run, this_run)
                     } else {

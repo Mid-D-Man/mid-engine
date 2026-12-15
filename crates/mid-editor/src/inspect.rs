@@ -5,6 +5,8 @@
 //! The inspector's rows: an entity's components and their fields, read
 //! through reflection and turned into lines of text.
 
+use std::any::TypeId;
+
 use mid_ecs::{Entity, World};
 use mid_name::WorldNames;
 use mid_reflect::{Kind, Reflect, Registration, Ty, TypeRegistry, Value};
@@ -28,6 +30,33 @@ pub struct Row {
     pub text: String,
     /// Whether the line names a component rather than a field.
     pub header: bool,
+    /// For the line of a component that can be switched off and on (its type
+    /// was opted in with `World::register_toggleable`), the type and whether
+    /// the component is on; `None` for any other line.
+    pub toggle: Option<Toggle>,
+}
+
+/// The state of a component that can be switched off, as a line shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Toggle {
+    /// The component's type, what `World::set_component_enabled_by_type` takes.
+    pub type_id: TypeId,
+    /// Whether the component is on. An off component is still listed, with
+    /// its value, because by handle it is still there.
+    pub on: bool,
+}
+
+/// The toggle state of `entity`'s component registered as `name`, if its
+/// type can be switched.
+fn toggle_of(world: &World, registry: &TypeRegistry, name: &str, entity: Entity) -> Option<Toggle> {
+    let type_id = registry.get(name)?.type_id();
+    if !world.is_toggleable_type(type_id) {
+        return None;
+    }
+    Some(Toggle {
+        type_id,
+        on: world.is_component_enabled_by_type(entity, type_id)?,
+    })
 }
 
 /// The name a component is shown under: the registered name without its
@@ -52,6 +81,7 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
                     label: short(name).to_string(),
                     text: format!("pos {text}"),
                     header: true,
+                    toggle: toggle_of(world, registry, name, entity),
                 });
                 continue;
             }
@@ -62,6 +92,7 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
                 label: short(name).to_string(),
                 text,
                 header: true,
+                toggle: toggle_of(world, registry, name, entity),
             }),
             None => {
                 out.push(Row {
@@ -69,6 +100,7 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
                     label: short(name).to_string(),
                     text: String::new(),
                     header: true,
+                    toggle: toggle_of(world, registry, name, entity),
                 });
                 fields(world, registry, &ty, value, 1, &mut out);
             }
@@ -80,6 +112,7 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
             label: format!("{} more not shown", reflection.unreflected),
             text: String::new(),
             header: false,
+            toggle: None,
         });
     }
     out
@@ -138,6 +171,7 @@ fn fields(
                         label: field.name.clone(),
                         text,
                         header: false,
+                        toggle: None,
                     }),
                     None => {
                         out.push(Row {
@@ -145,6 +179,7 @@ fn fields(
                             label: field.name.clone(),
                             text: String::new(),
                             header: false,
+                            toggle: None,
                         });
                         fields(world, registry, &field.ty, v, indent + 1, out);
                     }

@@ -56,6 +56,12 @@ Set `run_tests` to `off` to go straight to the APK.
   from play; the rows stay in the hierarchy, dimmed, and the inspector's button then says **Enable**.
   A cube that is disabled only through its parent also shows **Disable** (it can be disabled itself)
   and lists the engine's `InheritedDisabled` among its components.
+- **Component checkboxes** (gap 6b, 2026-12-14). On the line of a component that can be switched off, the
+  inspector draws a checkbox at the right end; a tap switches that component off or on for the selected
+  entity and logs it (`Bob off on Cube.001`). The component stays in the list, with its text dimmed
+  while it is off, and queries stop seeing it: switching a cube's `BoxShape` off removes the box from
+  the viewport, switching its `Bob` off stops play from moving it. In the demo scene `Bob` and
+  `BoxShape` can be switched (`docs/mid-ecs-toggle.md`); the other components have no checkbox.
 
 The 5000-cube chip is the bench that was missing: it shows what the CPU-projected viewport costs on
 the phone (`docs/mid-engine-app.md`, "The viewport").
@@ -137,7 +143,7 @@ All proposals, for the maintainer to confirm or change.
   | An entity tree with a dropdown and a search field | The tree is there; no search, no dropdown |
   | A selected entity with its name and number | The inspector title, `name  #n` |
   | Components grouped by module, each group folding | Components listed flat, with no module groups or folds |
-  | Editable numeric fields per component | Read-only text; the one write is the Disable/Enable button (gap 6) |
+  | Editable numeric fields per component | Read-only text; the writes are the Disable/Enable button and the component checkboxes (gap 6) |
   | An Add Component button | Not built |
   | A Disable button on the selected entity | Built, in the inspector (gap 6, 2026-12-11) |
   | A left icon rail for tools (entities, query, charts, tables) | Not built |
@@ -242,6 +248,11 @@ boxes to draw, the hierarchy rows and the play-mode snapshot.
 - `set_disabled(entity, bool)`, `is_disabled` and `is_effectively_disabled` (gap 6, `docs/mid-ecs-disabling.md`)
   go through `world_mut`, so the next `refresh` rebuilds the boxes. `HierarchyRow::disabled` is the
   effective state, so a child of a disabled entity is dimmed too.
+- `set_component_enabled(entity, type_id, bool)` switches one component (the `Result<bool,
+  ToggleError>` of the world, through `world_mut`, so the next `refresh` rebuilds the boxes),
+  `component_name(type_id)` names it for the log, and `inspect` gives a component's header row a
+  `Toggle { type_id, on }` when its type is toggleable (gap 6b, `docs/mid-ecs-toggle.md`). The demo
+  registers `Bob` and `BoxShape` as toggleable.
 
 **Decisions:** those under "Decisions" above. Also: a mismatch of handles is possible because every
 `World` allocates entity numbers from zero, so an `Entity` from one world can equal one in another;
@@ -252,8 +263,13 @@ drawn, and play's systems do not move them; the hierarchy rows come from the tre
 disabled entity would also stop it being found to enable). The play snapshot keeps `Disabled` and
 leaves `InheritedDisabled` out (the hooks put it back as the parents are linked, so it is recomputed
 and never stored); a disabled parent that play despawned comes back disabled with its child.
+For toggling (2026-12-14): the boxes come from a query, so an entity whose `BoxShape` is off is not
+drawn and its row stays; `Bob` off stops play moving it. The play snapshot records which components
+were off (`Saved.off`) and restores the switches after the values, so an exit from play puts a
+component back off even when play changed its value, and even when play removed it (the revived
+component is switched off again).
 
-**Tests:** 37 unit tests (44 with the seven for disabling: the box hidden and the row kept; a row's flag
+**Tests:** 37 unit tests (44 with the seven for disabling; 51 with the seven for toggling: a `BoxShape` switched off hiding the box and keeping the row and the value, only the two demo components being toggleable, an inspector line saying whether its component is on, play not moving a cube whose `Bob` is off, and leaving play putting the switches back in three cases: unchanged, a value play changed, a component play removed. The seven for disabling: the box hidden and the row kept; a row's flag
 through itself and through an ancestor; `find` on a disabled entity; play not moving it; leaving play
 restoring the state, with the inherited one recomputed; a disabled parent despawned in play coming back
 disabled with its child; the inherited marker not part of a snapshot): rows, paging, tree order, drawables and their scale, play, restore in each
@@ -346,7 +362,7 @@ of a disabled entity, and its title in the inspector, are drawn in a dimmer text
   so that leaving play can move it to the entity's replacement (`world.rs`). The log line after a
   restore adds `(N revived, N removed, N failed)` only when one of them is not zero.
 
-**Tests:** 8 unit tests (5 for the selection and the log line across a restore), and `tests/editor.rs`, 41 tests through the public interface (the last eight are for disabling: the button toggling and reading back, a disabled cube and its children not drawn while the list keeps them, dimmed rows, a child that is disabled only through its parent offering **Disable** and naming `InheritedDisabled`, a disabled root's subtree not moving in play, play restoring the state, the toggle on a cube disabled only through its parent, and the dimmed inspector title): the layouts, every tab,
+**Tests:** 12 unit tests (5 for the selection and the log line across a restore, 4 for the component checkboxes: a checkbox on each line of a component that can be switched and on no other, a tap switching it and logging it, the box leaving the viewport when a `BoxShape` is switched off, and a tap on a dead entity or a component it lacks doing nothing), and `tests/editor.rs`, 41 tests through the public interface (the last eight are for disabling: the button toggling and reading back, a disabled cube and its children not drawn while the list keeps them, dimmed rows, a child that is disabled only through its parent offering **Disable** and naming `InheritedDisabled`, a disabled root's subtree not moving in play, play restoring the state, the toggle on a cube disabled only through its parent, and the dimmed inspector title): the layouts, every tab,
 selection from the hierarchy and from the viewport, orbit, pinch, 2D, play and edit, the cube-count
 chips, the statistics, text that must fit the screen at several sizes, indentation, scrolling to the
 end and back, selecting after a scroll, the inspector's components and scroll, play and restore with
@@ -595,6 +611,16 @@ Sandbox, rustc 1.97.1, x86_64.
   survives and is defensive: the selected entity is alive whenever the button is drawn. Clippy reports what it
   reports on main; `rustfmt` is clean on the files that were clean.
   [sandbox only; no phone, no CI run]
+- **Toggling, 2026-12-14 (gap 6b).** `mid-editor` 174 tests (133 unit, 41 integration), all passing
+  (before, 122 and 41); `mid-editor-ffi` 8, `mid-paint-cpu` 69 (68 tests and a doctest) and `mid-app`
+  64 are unchanged. The golden scenes are unchanged, hash and signature: in the pinned "selected"
+  scene the inspector shows the first screenful of the selected cube, and the lines with a checkbox
+  (`Bob`, `BoxShape`) are below it. A scrolled copy of that scene, rendered once in a temporary test
+  that was removed, draws the checkbox. Mutation testing of the editor's part, 4 hand-made mutants
+  (the play restore forgetting the switches, the capture recording the components that are on, a tap
+  that does not flip, an inspector box that shows "on" for an off component): all caught. Clippy
+  reports what it reports on main; `rustfmt` is clean on the changed lines. [sandbox only; no phone,
+  no CI run]
 - **The CPU path on the phone (2026-12-01 and 2026-12-02):** the APK built, installed and ran twice, the CPU path drew
   frames, its picture matches raylib's, the 32-bit ARM build drew the backend's own scene to the pinned hash, the
   three-finger switch worked, and the split line was written [phone]. Its speed is in `docs/mid-paint-cpu.md`, section

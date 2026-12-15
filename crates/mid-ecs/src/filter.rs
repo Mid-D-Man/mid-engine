@@ -74,6 +74,21 @@ pub trait QueryFilter: sealed::Sealed {
     fn lifted() -> u8 {
         0
     }
+
+    /// Pushes the id of every component whose presence this filter tests
+    /// (`With`, `Without`, through tuples and `Or`), once per query. A
+    /// toggled-off component (`toggle.rs`) can change the answer only for
+    /// the ids listed here, so a query consults the off bits of those and no
+    /// others.
+    #[inline]
+    fn collect_ids(_state: &Self::State, _out: &mut Vec<ComponentId>) {}
+
+    /// Pushes the type of every toggleable component this filter lifts the
+    /// skip of ([`IncludeToggled`]), once per query: a row whose component
+    /// is off still counts as having it. By type, not id: a type in the
+    /// Sparse Shell has no Archetype Core id to name.
+    #[inline]
+    fn collect_lifted_toggles(_state: &Self::State, _out: &mut Vec<TypeId>) {}
 }
 
 /// Lifts the default skip of disabled entities: a query whose filter
@@ -137,6 +152,11 @@ impl<T: 'static> QueryFilter for With<T> {
     fn lifted() -> u8 {
         crate::disabled::lift_bit::<T>()
     }
+
+    #[inline]
+    fn collect_ids(state: &Self::State, out: &mut Vec<ComponentId>) {
+        out.extend(*state);
+    }
 }
 
 /// Keeps only archetypes that do *not* contain `T`. Never constructed;
@@ -167,6 +187,11 @@ impl<T: 'static> QueryFilter for Without<T> {
     #[inline]
     fn lifted() -> u8 {
         crate::disabled::lift_bit::<T>()
+    }
+
+    #[inline]
+    fn collect_ids(state: &Self::State, out: &mut Vec<ComponentId>) {
+        out.extend(*state);
     }
 }
 
@@ -220,6 +245,20 @@ macro_rules! impl_query_filter_for_tuple {
             fn lifted() -> u8 {
                 0 $(| $F::lifted())+
             }
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn collect_ids(state: &Self::State, out: &mut Vec<ComponentId>) {
+                let ($($F,)+) = state;
+                $($F::collect_ids($F, out);)+
+            }
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn collect_lifted_toggles(state: &Self::State, out: &mut Vec<TypeId>) {
+                let ($($F,)+) = state;
+                $($F::collect_lifted_toggles($F, out);)+
+            }
         }
     };
 }
@@ -245,6 +284,10 @@ pub trait OrFilterGroup: sealed::OrSealed {
     fn any_matches(state: &Self::State, contains: &impl Fn(ComponentId) -> bool) -> bool;
     /// The union of the members' [`QueryFilter::lifted`] bits.
     fn lifted() -> u8;
+    /// The members' [`QueryFilter::collect_ids`].
+    fn collect_ids(state: &Self::State, out: &mut Vec<ComponentId>);
+    /// The members' [`QueryFilter::collect_lifted_toggles`].
+    fn collect_lifted_toggles(state: &Self::State, out: &mut Vec<TypeId>);
 }
 
 macro_rules! impl_or_filter_group_for_tuple {
@@ -269,6 +312,20 @@ macro_rules! impl_or_filter_group_for_tuple {
             #[inline]
             fn lifted() -> u8 {
                 0 $(| $F::lifted())+
+            }
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn collect_ids(state: &Self::State, out: &mut Vec<ComponentId>) {
+                let ($($F,)+) = state;
+                $($F::collect_ids($F, out);)+
+            }
+
+            #[inline]
+            #[allow(non_snake_case)]
+            fn collect_lifted_toggles(state: &Self::State, out: &mut Vec<TypeId>) {
+                let ($($F,)+) = state;
+                $($F::collect_lifted_toggles($F, out);)+
             }
         }
     };
@@ -309,6 +366,48 @@ impl<T: OrFilterGroup> QueryFilter for Or<T> {
     #[inline]
     fn lifted() -> u8 {
         T::lifted()
+    }
+
+    #[inline]
+    fn collect_ids(state: &Self::State, out: &mut Vec<ComponentId>) {
+        T::collect_ids(state, out);
+    }
+
+    #[inline]
+    fn collect_lifted_toggles(state: &Self::State, out: &mut Vec<TypeId>) {
+        T::collect_lifted_toggles(state, out);
+    }
+}
+
+/// Lifts the skip of rows whose toggleable component `T` is switched off
+/// (`toggle.rs`): a query with `IncludeToggled<T>` in its filter sees an
+/// entity whose `T` is off as having it, and `T` terms of its item read the
+/// value. It matches every archetype and adds nothing to the item. It names
+/// one type; several are `(IncludeToggled<A>, IncludeToggled<B>)`. Never
+/// constructed; a type-level marker only.
+pub struct IncludeToggled<T>(PhantomData<fn() -> T>);
+
+impl<T: 'static> sealed::Sealed for IncludeToggled<T> {}
+
+impl<T: 'static> QueryFilter for IncludeToggled<T> {
+    type State = TypeId;
+
+    #[inline]
+    fn get_state(_resolve: &dyn Fn(TypeId) -> Option<ComponentId>) -> Self::State {
+        TypeId::of::<T>()
+    }
+
+    #[inline]
+    fn matches_component_set(
+        _state: &Self::State,
+        _contains: &impl Fn(ComponentId) -> bool,
+    ) -> bool {
+        true
+    }
+
+    #[inline]
+    fn collect_lifted_toggles(state: &Self::State, out: &mut Vec<TypeId>) {
+        out.push(*state);
     }
 }
 

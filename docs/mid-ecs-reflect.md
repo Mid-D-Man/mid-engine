@@ -13,7 +13,8 @@ Source: `crates/mid-ecs/src/reflect.rs` and `reflect_query.rs`, behind the `refl
 form of them, and one C function; see its section below. `entity_map.rs` and `reflect_clone.rs`
 (gap 7) add entity remapping and copying; see "Entity remapping and cloning". `Disabled` and
 `InheritedDisabled` (gap 6) are registered here, and `include_disabled` is a key of the query
-request; see `docs/mid-ecs-disabling.md`. The shape follows Bevy's
+request; see `docs/mid-ecs-disabling.md`. A component that was switched off (gap 6b) stays off in a
+copy, and `include_toggled` is another key of the query request; see `docs/mid-ecs-toggle.md`. The shape follows Bevy's
 `ReflectComponent` (read from the `Mid-D-Man/bevy` fork, `bevy_ecs/src/reflect/component.rs`): a
 table of function pointers per component type, attached to the type's registration as type data,
 with a constructor for hand-written tables. The differences are listed under "Decisions".
@@ -179,7 +180,7 @@ unknown key is an error, not ignored; `{}` matches every entity):
   "with": ["game::Health"], "without": [], "any_of": [],
   "added": [], "changed": [], "since": 0,
   "select": ["game::Health"], "has": ["game::Shield"],
-  "offset": 0, "limit": 100, "include_disabled": false
+  "offset": 0, "limit": 100, "include_disabled": false, "include_toggled": []
 }
 ```
 
@@ -187,6 +188,13 @@ unknown key is an error, not ignored; `{}` matches every entity):
 entities, and the entities below one, unless it is `true` or one of the name lists names
 `mid_ecs::Disabled` or `mid_ecs::InheritedDisabled` (`added` and `changed` count: they lift as
 `DynQuery` terms do). `total` follows the same rule. Anything but a boolean is `QueryError::Spec`.
+
+`include_toggled` (gap 6b, 2026-12-14) is a list of registered component names, empty when absent. A
+component that is switched off on an entity (`World::set_component_enabled`) is absent to the query,
+as if the entity did not hold it, unless the list names it: then the entity matches with the value
+present. A name that is not registered is `QueryError::UnknownComponent`, as in the other lists, and
+anything but a list of strings is `QueryError::Spec`. A name whose type was never opted in with
+`register_toggleable` has no effect. `total` follows the same rule (`docs/mid-ecs-toggle.md`).
 
 The five name lists are lists of strings; `since`, `offset` and `limit` are non-negative integers
 (`since` at most 4,294,967,295; `limit` may be `null`, meaning no limit). Anything else is
@@ -373,6 +381,9 @@ All of these were chosen by the maintainer on 2026-12-08.
   registry with no core components. Copying `Disabled` into a world that never enabled disabling
   turns it on there (the reflected insert registers the hooks), and the markers on the copies are then
   kept like any others (`docs/mid-ecs-disabling.md`).
+- A component that is switched off on the original (gap 6b, `docs/mid-ecs-toggle.md`) is copied with
+  its value, and the copy's is switched off after the values are in, when the destination opted the
+  type in. Otherwise the copy holds it on, and the report says `NotToggleableInDestination`.
 
 ### What comes back
 
@@ -383,6 +394,7 @@ All of these were chosen by the maintainer on 2026-12-08.
 |---|---|
 | `Unregistered { count }` | The entity holds `count` components the registry has no `ReflectComponent` for. They are counted, not named: the Archetype Core and the Sparse Shell can say how many types an entity holds, not which one a registry does not know |
 | `NotInDestination { component }` | Copying between worlds, and the destination's registry has no component of that name |
+| `NotToggleableInDestination { component }` | The original has the component switched off, the destination never opted the type in with `register_toggleable`, so the copy holds the value **on** (gap 6b) |
 | `Failed { component, error }` | The value was refused: a write the component's bridge does not allow, a value that did not fit, or `set_parent` failing |
 
 `is_complete()` is true when `skipped` is empty. `CloneError` (`NoRegistry`, `SourceNotAlive`,
@@ -526,6 +538,8 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
 - `.github/workflows/mid-disable-test.yml` (new, gap 6): manual dispatch only; it runs this crate's
   tests with and without `reflect`, the C program with `-DMID_ECS_REFLECT`, and the dependents
   (`docs/mid-ecs-disabling.md`, "CI and Workflows").
+- `.github/workflows/mid-toggle-test.yml` (new, gap 6b): manual dispatch only; the same shape as
+  `mid-disable-test.yml`, for the toggle (`docs/mid-ecs-toggle.md`, "CI and Workflows").
 - `.github/workflows/mid-remap-test.yml` (new, gap 7): manual dispatch only. Tests `mid-ecs` with
   and without `reflect`, `mid-remote` (with and without `app`) and `mid-editor` with `mid-editor-ffi`
   and `mid-paint-cpu`, whose golden images draw the hierarchy whose root order changed. Builds

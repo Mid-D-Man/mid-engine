@@ -49,7 +49,7 @@ for them, so that README line looks stale; how complete the addons are was not c
 | Scheduling | Graph with labels, run conditions, ambiguity detection, single and rayon executors [src] | The same family, single and multi-threaded executors [src] | Systems are entities in pipelines with phases, automatic sync points, worker threads [doc] |
 | Deferred work | A command queue; a deferred spawn returns a slot, not an `Entity` [src] | `Commands`; an `Entity` is allocated at once [src] | Operations are staged while the world is read only inside `progress` [doc] |
 | Names and paths | None [gap] | A `Name` component with a cached hash; no name index in `name.rs` [src] | Names, hierarchical paths and `lookup` [doc] |
-| Disabling | None at the time of reading; `Disabled` and `InheritedDisabled` since 2026-12-11 (`docs/mid-ecs-disabling.md`); the per-component toggle is not built | `Disabled` and `DefaultQueryFilters` [src] | `Disabled`, and `CanToggle` for one component [doc] |
+| Disabling | None at the time of reading; `Disabled` and `InheritedDisabled` since 2026-12-11 (`docs/mid-ecs-disabling.md`); the per-component toggle, `register_toggleable` and `set_component_enabled`, since 2026-12-14 (`docs/mid-ecs-toggle.md`) | `Disabled` and `DefaultQueryFilters` [src] | `Disabled`, and `CanToggle` for one component [doc] |
 | Templates | None [gap] | Required components (`#[require]`) [src] | Prefabs, `IsA` inheritance, overrides, variants [doc] |
 | Reflection | `mid-reflect` plus the bridge in `mid-ecs` [src] | `bevy_reflect`, `ReflectComponent` [src] | The meta addon with a JSON serializer [doc] |
 | Remote access | None at the time of reading; `mid-remote` since 2026-12-05 (`docs/mid-remote.md`) | `bevy_remote`: JSON-RPC 2.0 over HTTP, 20 methods [src] | A REST API, the explorer, statistics, alerts, shell sessions [doc] |
@@ -231,7 +231,9 @@ None of these exist in mid-ecs [gap]; each is planned elsewhere or not planned.
   per-row cost stays zero; a design that changed the iterators would touch the inlining behaviour
   that `docs/mid-ecs.md` records as fragile. Built as gap 6a on 2026-12-11 on exactly that plan
   (`docs/mid-ecs-disabling.md`); the Sparse Shell, which has no archetypes, pays a per-row check once
-  an archetype with a hide bit exists.
+  an archetype with a hide bit exists. Flecs' `CanToggle` switches one component of one entity; built as
+  gap 6b on 2026-12-14 (`docs/mid-ecs-toggle.md`) as an opt-in per type, with the off state a bit per row
+  in the Core's tables, which turns the matched archetypes into runs of rows once something is off.
 - **Templates.** Bevy has required components (`#[require(B)]` inserts `B` with `A`, recursively)
   and a `template.rs`; flecs has prefabs with `IsA` inheritance, overrides and variants
   [src, doc]. The editor's Add Component and any scene format want one of these.
@@ -335,7 +337,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 | 3 | A remote protocol over the reflect API (JSON-RPC 2.0, stdio first) (**built 2026-12-05**) | `bevy_remote`; flecs REST | The command line's world commands, a desktop editor attached to a game, `+watch` | M |
 | 4 | Names and paths (**built 2026-12-07**) | Flecs; Bevy has `Name` only | Addressing in the protocol, the inspector title, scenes (also `mid-nodes` N3) | M |
 | 5 | Reserved entity ids in `Commands` (**built 2026-11-30**) | Bevy; flecs | Handing a new id on within one system, spawning from other threads | M |
-| 6 | Disabling an entity (**6a built 2026-12-11**: `Disabled`, `InheritedDisabled`; **6b**, the per-component `CanToggle`, is next) | Bevy; flecs | The explorer's Disable button, Unity-style active toggles | S to M |
+| 6 | Disabling an entity (**6a built 2026-12-11**: `Disabled`, `InheritedDisabled`; **6b built 2026-12-14**: the per-component toggle, `register_toggleable` and `set_component_enabled`) | Bevy; flecs | The explorer's Disable button, Unity-style active toggles | S to M |
 | 7 | Entity remapping and cloning (**built 2026-12-08**) | Bevy `map_entities`, `clone_entities` | Scene files, restoring a despawned entity after play, undo | M |
 | 8 | A `Relationship` trait over the hooks (**built 2026-12-01**) | Bevy | Custom relations next to `ChildOf`, `linked_spawn` cleanup | M |
 | 9 | Required components or templates | Bevy `#[require]`; flecs prefabs | Add Component, spawning a configured object, a scene format | M to L |
@@ -446,9 +448,19 @@ that stood here before.
    `is_disabled`, `is_effectively_disabled`; three C functions; the JSON-RPC method `world.set_disabled`
    and an `include_disabled` key; clone and play-restore copy `Disabled` and recompute the inherited
    marker; the editor's Disable/Enable button and dimmed rows (`docs/mid-ecs-disabling.md`,
-   `docs/mid-remote.md`, `docs/mid-editor.md`, `docs/mid-name.md`). Gap 6b, the per-component
-   `CanToggle`, is in scope and not built, and needs its own design questions. The order from here is
-   6b.
+   `docs/mid-remote.md`, `docs/mid-editor.md`, `docs/mid-name.md`).
+   Gap 6b (built 2026-12-14): the per-component toggle, flecs' `CanToggle`, for both storages. A type is
+   opted in with `World::register_toggleable::<T>()`; `set_component_enabled::<T>(entity, bool)` then
+   makes `T` absent to every query (a term that needs it skips the entity, `Without` matches, an optional
+   term reads `None`) while the value, and the Core's ticks, stay and a by-handle read still sees it. A
+   switch behaves like a removal and an add (hooks, observers, the removal log, added and changed
+   ticks). The Core keeps one bit per row per toggleable column, and a query that mentions a type with an
+   off row visits the runs of on rows (`archetype/toggle_match.rs`); a world that never switches
+   anything off runs the code it ran before. A query opts back in per type with `IncludeToggled<T>`.
+   Two C functions, the JSON-RPC method `world.set_component_enabled`, an `include_toggled` key, clone
+   and play-restore carrying the off state, and an inspector checkbox (`docs/mid-ecs-toggle.md`,
+   `docs/mid-remote.md`, `docs/mid-editor.md`). The order agreed for the ECS work (3, 4, 7, 6) is
+   complete; gaps 9, 11, 12 and 13 wait for the maintainer's go-ahead.
 
 
 ## Addendum: blaze-ecs (2026-11-25)

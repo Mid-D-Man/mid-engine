@@ -37,29 +37,70 @@ use std::any::TypeId;
 use std::iter::{Copied, Zip};
 use std::slice::{Iter, IterMut};
 
-use super::{Archetype, ArchetypeId, Archetypes, Column, Table};
+use super::{Archetype, ArchetypeId, Archetypes, Column, Seg, Table};
 use crate::component::ComponentId;
 use crate::filter::QueryFilter;
 use crate::interior::Interior;
 use crate::tick::{ComponentTicks, Mut, Tick};
 use crate::world::Entity;
 
-/// The matching archetypes, mutably, in dense order. `matched` must be in
-/// dense order (as `matched_filtered` produces it); each archetype is
-/// taken when its id is the next one wanted.
+/// The rows of one archetype a query visits: `None` is all of them (the
+/// usual case, and what every archetype is while nothing is switched off),
+/// `Some` the ranges that remain after a toggled-off component rules rows
+/// out (`toggle_match.rs`), ascending and disjoint.
+pub(super) type Runs = Option<Vec<(u32, u32)>>;
+
+/// The matching archetypes, mutably, in dense order, each with the rows to
+/// visit. `matched` must be in dense order (as `matched_filtered` produces
+/// it); an archetype with several row ranges appears as consecutive
+/// segments with the same id, and is taken once.
 pub(super) fn select<'a>(
     archetypes: &'a mut mid_collections::SparseSet<ArchetypeId, Archetype>,
-    matched: Vec<ArchetypeId>,
-) -> impl Iterator<Item = &'a mut Archetype> + 'a {
+    matched: Vec<Seg>,
+) -> impl Iterator<Item = (&'a mut Archetype, Runs)> + 'a {
     let mut want = matched.into_iter().peekable();
     archetypes.iter_mut().filter_map(move |(id, archetype)| {
-        if want.peek() == Some(&id) {
-            want.next();
-            Some(archetype)
-        } else {
-            None
+        if want.peek().map(|seg| seg.id) != Some(id) {
+            return None;
         }
+        let first = want.next()?;
+        let more = want.peek().is_some_and(|seg| seg.id == id);
+        if first.is_whole() && !more {
+            return Some((archetype, None));
+        }
+        let mut runs = vec![(first.start, first.end)];
+        while let Some(seg) = want.next_if(|seg| seg.id == id) {
+            runs.push((seg.start, seg.end));
+        }
+        Some((archetype, Some(runs)))
     })
+}
+
+/// `runs` as row ranges clamped to a table of `len` rows, empty ones
+/// dropped.
+fn clamp_runs(runs: &[(u32, u32)], len: usize) -> Vec<(usize, usize)> {
+    runs.iter()
+        .map(|&(start, end)| ((start as usize).min(len), (end as usize).min(len)))
+        .filter(|&(start, end)| start < end)
+        .collect()
+}
+
+/// The mutable windows `runs` select out of `slice`, in order. `runs` must
+/// be ascending, disjoint and within the slice (what [`clamp_runs`]
+/// returns for a table of at most this length).
+fn carve<'a, X>(slice: &'a mut [X], runs: &[(usize, usize)]) -> Vec<&'a mut [X]> {
+    let mut windows = Vec::with_capacity(runs.len());
+    let mut rest = slice;
+    let mut consumed = 0usize;
+    for &(start, end) in runs {
+        let tail = std::mem::take(&mut rest);
+        let (_, tail) = tail.split_at_mut(start - consumed);
+        let (window, tail) = tail.split_at_mut(end - start);
+        windows.push(window);
+        rest = tail;
+        consumed = end;
+    }
+    windows
 }
 
 fn values_mut<'a, T: 'static>(column: Option<&'a mut Interior<Box<dyn Column>>>) -> &'a mut [T] {
@@ -166,10 +207,14 @@ pub(crate) struct IterMut1<'a, T, I> {
     id: Option<ComponentId>,
     this_run: Tick,
     rows: Rows1<'a, T>,
+    /// The row windows of the current archetype still to visit after
+    /// `rows`, last first. Empty (and never allocated) unless a toggled-off
+    /// component split the archetype's rows into several ranges.
+    pending: Vec<Rows1<'a, T>>,
 }
 
-impl<'a, T: 'static, I: Iterator<Item = &'a mut Archetype>> IterMut1<'a, T, I> {
-    fn load(&mut self, archetype: &'a mut Archetype) {
+impl<'a, T: 'static, I: Iterator<Item = (&'a mut Archetype, Runs)>> IterMut1<'a, T, I> {
+    fn load(&mut self, archetype: &'a mut Archetype, runs: Runs) {
         let id = self
             .id
             .expect("an archetype is only ever yielded when the component id exists");
@@ -177,39 +222,77 @@ impl<'a, T: 'static, I: Iterator<Item = &'a mut Archetype>> IterMut1<'a, T, I> {
             columns,
             ticks,
             entities,
+            ..
         } = &mut archetype.table;
-        self.rows = entities
+        let values = values_mut::<T>(columns.get_mut(id));
+        let tick_col = ticks_mut(ticks.get_mut(id));
+        let Some(runs) = runs else {
+            self.rows = entities
+                .iter()
+                .copied()
+                .zip(values.iter_mut())
+                .zip(tick_col.iter_mut());
+            return;
+        };
+        let entities: &'a [Entity] = entities.as_slice();
+        let runs = clamp_runs(&runs, entities.len().min(values.len()).min(tick_col.len()));
+        let values = carve(values, &runs);
+        let tick_col = carve(tick_col, &runs);
+        let mut windows: Vec<Rows1<'a, T>> = runs
             .iter()
-            .copied()
-            .zip(values_mut::<T>(columns.get_mut(id)).iter_mut())
-            .zip(ticks_mut(ticks.get_mut(id)).iter_mut());
+            .zip(values)
+            .zip(tick_col)
+            .map(|((&(start, end), value), tick)| {
+                entities[start..end]
+                    .iter()
+                    .copied()
+                    .zip(value.iter_mut())
+                    .zip(tick.iter_mut())
+            })
+            .collect();
+        windows.reverse();
+        self.pending = windows;
+        self.rows = self.pending.pop().unwrap_or_else(empty_rows1);
     }
 
-    /// Moves on to the next matching archetype that has a row. Kept out of
-    /// line and cold so `next()` stays small enough to inline into the
-    /// caller's loop.
+    /// Moves on to the next row window of the current archetype or, when
+    /// there is none, to the next matching archetype; `false` when there
+    /// is nothing left. Kept out of line and cold so `next()` stays small
+    /// enough to inline into the caller's loop. It does not fetch the
+    /// first row itself: `next()` has the one place that builds an item,
+    /// which is what lets an unused `Entity` drop out of the caller's loop.
     #[cold]
     #[inline(never)]
-    fn advance(&mut self) -> Option<(Entity, Mut<'a, T>)> {
-        loop {
-            let archetype = self.archetypes.next()?;
-            self.load(archetype);
-            if let Some(((entity, value), ticks)) = self.rows.next() {
-                return Some((entity, Mut::new(value, ticks, self.this_run)));
+    fn advance(&mut self) -> bool {
+        if let Some(window) = self.pending.pop() {
+            self.rows = window;
+            return true;
+        }
+        match self.archetypes.next() {
+            Some((archetype, runs)) => {
+                self.load(archetype, runs);
+                true
             }
+            None => false,
         }
     }
 }
 
-impl<'a, T: 'static, I: Iterator<Item = &'a mut Archetype>> Iterator for IterMut1<'a, T, I> {
+impl<'a, T: 'static, I: Iterator<Item = (&'a mut Archetype, Runs)>> Iterator
+    for IterMut1<'a, T, I>
+{
     type Item = (Entity, Mut<'a, T>);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(((entity, value), ticks)) = self.rows.next() {
-            return Some((entity, Mut::new(value, ticks, self.this_run)));
+        loop {
+            if let Some(((entity, value), ticks)) = self.rows.next() {
+                return Some((entity, Mut::new(value, ticks, self.this_run)));
+            }
+            if !self.advance() {
+                return None;
+            }
         }
-        self.advance()
     }
 
     fn fold<B, F: FnMut(B, Self::Item) -> B>(mut self, init: B, mut f: F) -> B {
@@ -220,8 +303,12 @@ impl<'a, T: 'static, I: Iterator<Item = &'a mut Archetype>> Iterator for IterMut
             acc = rows.fold(acc, |acc, ((entity, value), ticks)| {
                 f(acc, (entity, Mut::new(value, ticks, this_run)))
             });
+            if let Some(window) = self.pending.pop() {
+                self.rows = window;
+                continue;
+            }
             match self.archetypes.next() {
-                Some(archetype) => self.load(archetype),
+                Some((archetype, runs)) => self.load(archetype, runs),
                 None => return acc,
             }
         }
@@ -236,10 +323,14 @@ pub(crate) struct IterMut2<'a, A, B, I> {
     ids: Option<(ComponentId, ComponentId)>,
     this_run: Tick,
     rows: Rows2<'a, A, B>,
+    /// See [`IterMut1::pending`].
+    pending: Vec<Rows2<'a, A, B>>,
 }
 
-impl<'a, A: 'static, B: 'static, I: Iterator<Item = &'a mut Archetype>> IterMut2<'a, A, B, I> {
-    fn load(&mut self, archetype: &'a mut Archetype) {
+impl<'a, A: 'static, B: 'static, I: Iterator<Item = (&'a mut Archetype, Runs)>>
+    IterMut2<'a, A, B, I>
+{
+    fn load(&mut self, archetype: &'a mut Archetype, runs: Runs) {
         let (a_id, b_id) = self
             .ids
             .expect("an archetype is only ever yielded when both component ids exist");
@@ -247,25 +338,85 @@ impl<'a, A: 'static, B: 'static, I: Iterator<Item = &'a mut Archetype>> IterMut2
             columns,
             ticks,
             entities,
+            ..
         } = &mut archetype.table;
         let (col_a, col_b) = columns.get_disjoint_mut(a_id, b_id);
         let (ticks_a, ticks_b) = ticks.get_disjoint_mut(a_id, b_id);
-        self.rows = entities
+        let values_a = values_mut::<A>(col_a);
+        let values_b = values_mut::<B>(col_b);
+        let ticks_a = ticks_mut(ticks_a);
+        let ticks_b = ticks_mut(ticks_b);
+        let Some(runs) = runs else {
+            self.rows = entities
+                .iter()
+                .copied()
+                .zip(values_a.iter_mut())
+                .zip(values_b.iter_mut())
+                .zip(ticks_a.iter_mut())
+                .zip(ticks_b.iter_mut());
+            return;
+        };
+        let entities: &'a [Entity] = entities.as_slice();
+        let runs = clamp_runs(
+            &runs,
+            entities
+                .len()
+                .min(values_a.len())
+                .min(values_b.len())
+                .min(ticks_a.len())
+                .min(ticks_b.len()),
+        );
+        let values_a = carve(values_a, &runs);
+        let values_b = carve(values_b, &runs);
+        let ticks_a = carve(ticks_a, &runs);
+        let ticks_b = carve(ticks_b, &runs);
+        let mut windows: Vec<Rows2<'a, A, B>> = runs
             .iter()
-            .copied()
-            .zip(values_mut::<A>(col_a).iter_mut())
-            .zip(values_mut::<B>(col_b).iter_mut())
-            .zip(ticks_mut(ticks_a).iter_mut())
-            .zip(ticks_mut(ticks_b).iter_mut());
+            .zip(values_a)
+            .zip(values_b)
+            .zip(ticks_a)
+            .zip(ticks_b)
+            .map(|((((&(start, end), a), b), ta), tb)| {
+                entities[start..end]
+                    .iter()
+                    .copied()
+                    .zip(a.iter_mut())
+                    .zip(b.iter_mut())
+                    .zip(ta.iter_mut())
+                    .zip(tb.iter_mut())
+            })
+            .collect();
+        windows.reverse();
+        self.pending = windows;
+        self.rows = self.pending.pop().unwrap_or_else(empty_rows2);
     }
 
     /// See [`IterMut1::advance`].
     #[cold]
     #[inline(never)]
-    fn advance(&mut self) -> Option<(Entity, Mut<'a, A>, Mut<'a, B>)> {
+    fn advance(&mut self) -> bool {
+        if let Some(window) = self.pending.pop() {
+            self.rows = window;
+            return true;
+        }
+        match self.archetypes.next() {
+            Some((archetype, runs)) => {
+                self.load(archetype, runs);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl<'a, A: 'static, B: 'static, I: Iterator<Item = (&'a mut Archetype, Runs)>> Iterator
+    for IterMut2<'a, A, B, I>
+{
+    type Item = (Entity, Mut<'a, A>, Mut<'a, B>);
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
         loop {
-            let archetype = self.archetypes.next()?;
-            self.load(archetype);
             if let Some(((((entity, a), b), ta), tb)) = self.rows.next() {
                 return Some((
                     entity,
@@ -273,25 +424,10 @@ impl<'a, A: 'static, B: 'static, I: Iterator<Item = &'a mut Archetype>> IterMut2
                     Mut::new(b, tb, self.this_run),
                 ));
             }
+            if !self.advance() {
+                return None;
+            }
         }
-    }
-}
-
-impl<'a, A: 'static, B: 'static, I: Iterator<Item = &'a mut Archetype>> Iterator
-    for IterMut2<'a, A, B, I>
-{
-    type Item = (Entity, Mut<'a, A>, Mut<'a, B>);
-
-    #[inline]
-    fn next(&mut self) -> Option<Self::Item> {
-        if let Some(((((entity, a), b), ta), tb)) = self.rows.next() {
-            return Some((
-                entity,
-                Mut::new(a, ta, self.this_run),
-                Mut::new(b, tb, self.this_run),
-            ));
-        }
-        self.advance()
     }
 
     fn fold<Acc, F: FnMut(Acc, Self::Item) -> Acc>(mut self, init: Acc, mut f: F) -> Acc {
@@ -305,8 +441,12 @@ impl<'a, A: 'static, B: 'static, I: Iterator<Item = &'a mut Archetype>> Iterator
                     (entity, Mut::new(a, ta, this_run), Mut::new(b, tb, this_run)),
                 )
             });
+            if let Some(window) = self.pending.pop() {
+                self.rows = window;
+                continue;
+            }
             match self.archetypes.next() {
-                Some(archetype) => self.load(archetype),
+                Some((archetype, runs)) => self.load(archetype, runs),
                 None => return acc,
             }
         }
@@ -321,10 +461,14 @@ pub(crate) struct IterMut2Ref<'a, A, B, I> {
     ids: Option<(ComponentId, ComponentId)>,
     this_run: Tick,
     rows: Rows2Ref<'a, A, B>,
+    /// See [`IterMut1::pending`].
+    pending: Vec<Rows2Ref<'a, A, B>>,
 }
 
-impl<'a, A: 'static, B: 'static, I: Iterator<Item = &'a mut Archetype>> IterMut2Ref<'a, A, B, I> {
-    fn load(&mut self, archetype: &'a mut Archetype) {
+impl<'a, A: 'static, B: 'static, I: Iterator<Item = (&'a mut Archetype, Runs)>>
+    IterMut2Ref<'a, A, B, I>
+{
+    fn load(&mut self, archetype: &'a mut Archetype, runs: Runs) {
         let (a_id, b_id) = self
             .ids
             .expect("an archetype is only ever yielded when both component ids exist");
@@ -332,41 +476,83 @@ impl<'a, A: 'static, B: 'static, I: Iterator<Item = &'a mut Archetype>> IterMut2
             columns,
             ticks,
             entities,
+            ..
         } = &mut archetype.table;
         let (col_a, col_b) = columns.get_disjoint_mut(a_id, b_id);
-        self.rows = entities
+        let values_a = values_mut::<A>(col_a);
+        let values_b = values_ref::<B>(col_b);
+        let ticks_a = ticks_mut(ticks.get_mut(a_id));
+        let Some(runs) = runs else {
+            self.rows = entities
+                .iter()
+                .copied()
+                .zip(values_a.iter_mut())
+                .zip(values_b.iter())
+                .zip(ticks_a.iter_mut());
+            return;
+        };
+        let entities: &'a [Entity] = entities.as_slice();
+        let runs = clamp_runs(
+            &runs,
+            entities
+                .len()
+                .min(values_a.len())
+                .min(values_b.len())
+                .min(ticks_a.len()),
+        );
+        let values_a = carve(values_a, &runs);
+        let ticks_a = carve(ticks_a, &runs);
+        let mut windows: Vec<Rows2Ref<'a, A, B>> = runs
             .iter()
-            .copied()
-            .zip(values_mut::<A>(col_a).iter_mut())
-            .zip(values_ref::<B>(col_b).iter())
-            .zip(ticks_mut(ticks.get_mut(a_id)).iter_mut());
+            .zip(values_a)
+            .zip(ticks_a)
+            .map(|((&(start, end), a), ta)| {
+                entities[start..end]
+                    .iter()
+                    .copied()
+                    .zip(a.iter_mut())
+                    .zip(values_b[start..end].iter())
+                    .zip(ta.iter_mut())
+            })
+            .collect();
+        windows.reverse();
+        self.pending = windows;
+        self.rows = self.pending.pop().unwrap_or_else(empty_rows2_ref);
     }
 
     /// See [`IterMut1::advance`].
     #[cold]
     #[inline(never)]
-    fn advance(&mut self) -> Option<(Entity, Mut<'a, A>, &'a B)> {
-        loop {
-            let archetype = self.archetypes.next()?;
-            self.load(archetype);
-            if let Some((((entity, a), b), ta)) = self.rows.next() {
-                return Some((entity, Mut::new(a, ta, self.this_run), b));
+    fn advance(&mut self) -> bool {
+        if let Some(window) = self.pending.pop() {
+            self.rows = window;
+            return true;
+        }
+        match self.archetypes.next() {
+            Some((archetype, runs)) => {
+                self.load(archetype, runs);
+                true
             }
+            None => false,
         }
     }
 }
 
-impl<'a, A: 'static, B: 'static, I: Iterator<Item = &'a mut Archetype>> Iterator
+impl<'a, A: 'static, B: 'static, I: Iterator<Item = (&'a mut Archetype, Runs)>> Iterator
     for IterMut2Ref<'a, A, B, I>
 {
     type Item = (Entity, Mut<'a, A>, &'a B);
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some((((entity, a), b), ta)) = self.rows.next() {
-            return Some((entity, Mut::new(a, ta, self.this_run), b));
+        loop {
+            if let Some((((entity, a), b), ta)) = self.rows.next() {
+                return Some((entity, Mut::new(a, ta, self.this_run), b));
+            }
+            if !self.advance() {
+                return None;
+            }
         }
-        self.advance()
     }
 
     fn fold<Acc, F: FnMut(Acc, Self::Item) -> Acc>(mut self, init: Acc, mut f: F) -> Acc {
@@ -377,8 +563,12 @@ impl<'a, A: 'static, B: 'static, I: Iterator<Item = &'a mut Archetype>> Iterator
             acc = rows.fold(acc, |acc, (((entity, a), b), ta)| {
                 f(acc, (entity, Mut::new(a, ta, this_run), b))
             });
+            if let Some(window) = self.pending.pop() {
+                self.rows = window;
+                continue;
+            }
             match self.archetypes.next() {
-                Some(archetype) => self.load(archetype),
+                Some((archetype, runs)) => self.load(archetype, runs),
                 None => return acc,
             }
         }
@@ -404,6 +594,7 @@ impl Archetypes {
             id,
             this_run,
             rows: empty_rows1(),
+            pending: Vec::new(),
         }
     }
 
@@ -430,6 +621,7 @@ impl Archetypes {
             ids,
             this_run,
             rows: empty_rows2(),
+            pending: Vec::new(),
         }
     }
 
@@ -457,6 +649,7 @@ impl Archetypes {
             ids,
             this_run,
             rows: empty_rows2_ref(),
+            pending: Vec::new(),
         }
     }
 }

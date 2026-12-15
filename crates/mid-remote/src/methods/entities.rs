@@ -143,6 +143,9 @@ fn clone_report(source: Entity, report: &CloneReport) -> Value {
                 Value::from(match s.reason {
                     SkipReason::Unregistered { .. } => "unregistered",
                     SkipReason::NotInDestination { .. } => "not_in_destination",
+                    SkipReason::NotToggleableInDestination { .. } => {
+                        "not_toggleable_in_destination"
+                    }
                     SkipReason::Failed { .. } => "failed",
                 }),
             ),
@@ -151,7 +154,9 @@ fn clone_report(source: Entity, report: &CloneReport) -> Value {
             SkipReason::Unregistered { count } => {
                 entries.push(("count", Value::from_u64(*count as u64)));
             }
-            SkipReason::NotInDestination { component } | SkipReason::Failed { component, .. } => {
+            SkipReason::NotInDestination { component }
+            | SkipReason::NotToggleableInDestination { component }
+            | SkipReason::Failed { component, .. } => {
                 entries.push(("component", Value::from(component.as_str())));
             }
         }

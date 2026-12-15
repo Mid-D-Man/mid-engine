@@ -101,6 +101,12 @@ pub struct DynQuery {
     /// other. Without it a query skips them, except for the marker a term of
     /// `with`, `without`, `any_of`, `added` or `changed` names itself.
     pub include_disabled: bool,
+    /// Lifts the skip of switched-off components (`toggle.rs`) for each of
+    /// these types: an entity whose `T` is off still counts as having it in
+    /// `with`, `without`, `any_of`, `added`, `changed` and `has`. Without it
+    /// an off component is absent to the query, like a removed one. A term
+    /// that is not toggleable, or `Unseen`, is ignored.
+    pub include_toggled: Vec<DynTerm>,
     /// How many matching entities to skip before the first one returned.
     pub offset: usize,
     /// How many matching entities to return at most; `None` is all of them.
@@ -389,7 +395,37 @@ impl World {
         let mut out = DynResult::default();
         let lifted = self.dyn_lifted(query);
 
-        for archetype in self.archetypes_matching_static(&plan.core_with, &plan.core_without, &[]) {
+        // Switched-off components (`toggle.rs`). While nothing was ever
+        // switched off this is all `false`/empty and the walk below is the
+        // one it was before toggles existed.
+        let live_off = self.archetypes.any_off() || self.components.any_off();
+        let lifted_core: Vec<ComponentId> = query
+            .include_toggled
+            .iter()
+            .filter_map(|term| match *term {
+                DynTerm::Core(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        let lifted_shell: Vec<ComponentId> = query
+            .include_toggled
+            .iter()
+            .filter_map(|term| match *term {
+                DynTerm::Shell(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+        // A toggleable `without` term cannot prune a table: its off rows
+        // lack the component. The rest prune as before.
+        let (without_pruned, without_soft): (Vec<ComponentId>, Vec<ComponentId>) = if live_off {
+            plan.core_without
+                .iter()
+                .partition(|&&id| !self.archetypes.is_toggleable(id) || lifted_core.contains(&id))
+        } else {
+            (plan.core_without.clone(), Vec::new())
+        };
+
+        for archetype in self.archetypes_matching_static(&plan.core_with, &without_pruned, &[]) {
             if !self.archetypes.visible_to(archetype, lifted) {
                 continue;
             }
@@ -407,7 +443,27 @@ impl World {
             if plan.any_required && !any_core_hit && plan.any_shell.is_empty() {
                 continue;
             }
-            let any_per_row = plan.any_required && !any_core_hit;
+            // With switched-off components a Core member in the signature
+            // settles nothing: its row may be the one that is off.
+            let any_per_row = plan.any_required && (live_off || !any_core_hit);
+
+            // Whether `id` counts as held in `row` of this table: in its
+            // signature and not switched off (unless the query lifts that).
+            let core_on = |id: ComponentId, row: usize| {
+                signature.contains(&id)
+                    && (!live_off
+                        || lifted_core.contains(&id)
+                        || !self
+                            .archetypes
+                            .off_bits_of(archetype, id)
+                            .is_some_and(|bits| bits.is_off(row)))
+            };
+            let shell_on = |id: ComponentId, entity: Entity| {
+                self.components.contains_id(id, entity)
+                    && (!live_off
+                        || lifted_shell.contains(&id)
+                        || !self.components.is_off_id(id, entity))
+            };
 
             let mut rows = Rows::All(entities.len());
             for &(id, added_only) in &plan.ticks {
@@ -420,21 +476,20 @@ impl World {
                 continue;
             }
 
-            if !plan.shell_with.is_empty() || !plan.shell_without.is_empty() || any_per_row {
+            if !plan.shell_with.is_empty()
+                || !plan.shell_without.is_empty()
+                || any_per_row
+                || live_off
+            {
                 rows = rows.retain(|row| {
                     let entity = entities[row];
-                    plan.shell_with
-                        .iter()
-                        .all(|&id| self.components.contains_id(id, entity))
-                        && !plan
-                            .shell_without
-                            .iter()
-                            .any(|&id| self.components.contains_id(id, entity))
+                    (!live_off || plan.core_with.iter().all(|&id| core_on(id, row)))
+                        && plan.shell_with.iter().all(|&id| shell_on(id, entity))
+                        && !without_soft.iter().any(|&id| core_on(id, row))
+                        && !plan.shell_without.iter().any(|&id| shell_on(id, entity))
                         && (!any_per_row
-                            || plan
-                                .any_shell
-                                .iter()
-                                .any(|&id| self.components.contains_id(id, entity)))
+                            || plan.any_core.iter().any(|&id| core_on(id, row))
+                            || plan.any_shell.iter().any(|&id| shell_on(id, entity)))
                 });
             }
 
@@ -452,7 +507,11 @@ impl World {
                     has: query
                         .has
                         .iter()
-                        .map(|term| self.dyn_has(*term, signature, entity))
+                        .map(|term| match *term {
+                            DynTerm::Core(id) => core_on(id, rows.at(k)),
+                            DynTerm::Shell(id) => shell_on(id, entity),
+                            DynTerm::Unseen => false,
+                        })
                         .collect(),
                 });
             }
@@ -491,15 +550,6 @@ impl World {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    /// Whether `entity`, whose table has `signature`, has `term`.
-    fn dyn_has(&self, term: DynTerm, signature: &[ComponentId], entity: Entity) -> bool {
-        match term {
-            DynTerm::Core(id) => signature.contains(&id),
-            DynTerm::Shell(id) => self.components.contains_id(id, entity),
-            DynTerm::Unseen => false,
-        }
     }
 }
 

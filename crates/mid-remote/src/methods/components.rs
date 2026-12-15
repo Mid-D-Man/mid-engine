@@ -11,7 +11,7 @@ use mid_reflect::Value;
 
 use crate::bridge;
 use crate::jsonrpc::{code, RpcError};
-use crate::params::{optional, required, Context, Method, Params};
+use crate::params::{optional, required, wrong_kind, Context, Method, Params};
 
 pub(super) const METHODS: &[Method] = &[
     Method {
@@ -52,6 +52,16 @@ pub(super) const METHODS: &[Method] = &[
             required("value"),
         ],
         run: mutate,
+    },
+    Method {
+        name: "world.set_component_enabled",
+        summary: "Switches one of an entity's components off or on without removing it; queries skip an off component unless asked not to.",
+        params: &[
+            required("entity"),
+            required("component"),
+            required("enabled"),
+        ],
+        run: set_enabled,
     },
 ];
 
@@ -115,10 +125,17 @@ fn get(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
         )
         .with_data(Value::map([("missing", name_list(read.missing))])));
     }
+    // Only the components of a type opted in with `register_toggleable` can
+    // be off, and the key is left out when none is, so an answer from a world
+    // that never toggles anything is what it always was.
+    let off = off_names(context.world, entity, &read.components);
     let mut result = vec![
         ("components".to_string(), Value::Map(read.components)),
         ("missing".to_string(), name_list(read.missing)),
     ];
+    if !off.is_empty() {
+        result.push(("off".to_string(), name_list(off)));
+    }
     if let Some(unreflected) = read.unreflected {
         result.push((
             "unreflected".to_string(),
@@ -126,6 +143,26 @@ fn get(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
         ));
     }
     Ok(Value::Map(result))
+}
+
+/// The names in `components` that `entity` has switched off. They are read
+/// like any other (a component that is off is still held, by handle), so
+/// this is how a client tells them apart.
+fn off_names(world: &World, entity: Entity, components: &[(String, Value)]) -> Vec<String> {
+    let Ok(registry) = bridge::registry(world) else {
+        return Vec::new();
+    };
+    components
+        .iter()
+        .filter(|(name, _)| {
+            registry.get(name).is_some_and(|registration| {
+                let type_id = registration.type_id();
+                world.is_toggleable_type(type_id)
+                    && world.is_component_enabled_by_type(entity, type_id) == Some(false)
+            })
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 fn list(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
@@ -195,6 +232,22 @@ fn remove(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError>
         }
     }
     Ok(Value::map([("removed", name_list(removed))]))
+}
+
+/// `world.set_component_enabled`: `{"changed": bool}`, `false` when the
+/// component already was as asked.
+fn set_enabled(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
+    let entity = params.entity(context.world, "entity")?;
+    let component = bridge::component(context.world, params.string("component")?)?;
+    let value = params.value("enabled")?;
+    let enabled = value
+        .as_bool()
+        .ok_or_else(|| wrong_kind("enabled", "a boolean", value))?;
+    let changed = context
+        .world
+        .set_component_enabled_by_type(entity, component.type_id, enabled)
+        .map_err(|e| bridge::toggle_error(entity, &component.name, e))?;
+    Ok(Value::map([("changed", Value::Bool(changed))]))
 }
 
 fn mutate(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {

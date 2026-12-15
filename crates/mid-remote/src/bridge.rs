@@ -10,7 +10,7 @@ use std::any::TypeId;
 
 use mid_ecs::{
     ChildOf, CloneError, ComponentReflectError, DynTerm, Entity, HierarchyError, QueryError,
-    ReflectComponent, ReflectResource, ResourceReflectError, Storage, World,
+    ReflectComponent, ReflectResource, ResourceReflectError, Storage, ToggleError, World,
 };
 use mid_name::EntityPath;
 use mid_reflect::{ErrorKind, ReflectError, Registration, TypeRegistry, Value};
@@ -171,6 +171,19 @@ pub(crate) fn component_error(error: ComponentReflectError) -> RpcError {
         ComponentReflectError::Refused { .. } => RpcError::new(code::REFUSED, message),
         ComponentReflectError::Value(e) => value_error(e),
         ComponentReflectError::Hierarchy(e) => hierarchy_error(e),
+    }
+}
+
+/// A refused `set_component_enabled`: `component` is the name the request used.
+pub(crate) fn toggle_error(entity: Entity, component: &str, error: ToggleError) -> RpcError {
+    match error {
+        ToggleError::NotAlive => not_alive(entity),
+        ToggleError::NotPresent => {
+            RpcError::new(code::NOT_PRESENT, format!("{entity} lacks `{component}`"))
+        }
+        ToggleError::NotToggleable | ToggleError::StructuralType => {
+            RpcError::new(code::REFUSED, format!("`{component}`: {error}"))
+        }
     }
 }
 

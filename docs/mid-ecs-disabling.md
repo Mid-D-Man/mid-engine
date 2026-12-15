@@ -6,7 +6,7 @@ Disabling an entity: a marker component, `Disabled`, that makes every query skip
 its data stays in the world, and a second marker, `InheritedDisabled`, that the engine keeps on
 everything below a disabled entity. This is gap 6, part 6a, of `docs/research-ecs-comparison.md`
 (Bevy's `Disabled` and `DefaultQueryFilters`, Unity's `activeInHierarchy`). Part 6b, a per-component
-toggle (`CanToggle`), is in scope and is not built; see "Not built yet".
+toggle (`CanToggle`), was built on 2026-12-14: `docs/mid-ecs-toggle.md`.
 
 Source: `crates/mid-ecs/src/disabled.rs`, with the per-archetype skip in `archetype.rs`,
 `archetype/iter.rs`, `archetype/iter_data.rs`, `filter.rs`, `data_filter.rs`, `dyn_query.rs` and
@@ -242,9 +242,7 @@ passes and 1 so that the world's setup cancels. "main" is the tree this work sta
 
 ## Not built yet
 
-- **6b, a per-component toggle (`CanToggle`).** In scope. It needs its own design (opt-in per type or
-  any component, storage, what a toggled-off component means to each query family, reflection and
-  JSON, cost). Not started.
+- **6b, a per-component toggle (`CanToggle`).** Built on 2026-12-14: `docs/mid-ecs-toggle.md`.
 - **An opt-in on the plain Shell `query` and `query2`.** They skip and cannot be told not to
   (choice 1).
 - **Disabling that stops lifecycle events or systems.** A disabled entity still has its hooks and

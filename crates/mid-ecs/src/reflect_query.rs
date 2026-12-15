@@ -43,6 +43,7 @@
 //! assert!(json.starts_with(r#"{"total":1,"count":1,"rows":[{"entity":"#));
 //! ```
 
+use std::any::TypeId;
 use std::fmt;
 
 use mid_reflect::{Registration, TypeRegistry, Value};
@@ -85,6 +86,11 @@ pub struct ReflectQuery {
     /// [`DynQuery::include_disabled`]); naming either marker in
     /// `with`/`without`/`any_of` lifts only that marker's skip.
     pub include_disabled: bool,
+    /// Components whose switched-off state (`toggle.rs`) this query ignores
+    /// (see [`DynQuery::include_toggled`]): an entity that holds one off still
+    /// counts as having it in every list, and `select` returns its value.
+    /// Without it an off component is absent to the query.
+    pub include_toggled: Vec<String>,
 }
 
 /// One matching entity with what was asked about it.
@@ -151,8 +157,8 @@ impl std::error::Error for QueryError {}
 
 // ── request: JSON in ────────────────────────────────────────────────────────
 
-const KEYS: &str =
-    "with, without, any_of, added, changed, since, select, has, limit, offset, include_disabled";
+const KEYS: &str = "with, without, any_of, added, changed, since, select, has, limit, offset, \
+     include_disabled, include_toggled";
 
 fn spec_error(why: String) -> QueryError {
     QueryError::Spec(why)
@@ -208,7 +214,7 @@ impl ReflectQuery {
     ///
     /// # Errors
     /// [`QueryError::Spec`] for anything that is not a request: not a map, a
-    /// key that is not one of the eleven, a name list that is not a list of
+    /// key that is not one of the twelve, a name list that is not a list of
     /// strings, a count that is not a non-negative integer, a `since` above
     /// `u32::MAX`, an `include_disabled` that is not a boolean.
     pub fn from_value(value: &Value) -> Result<Self, QueryError> {
@@ -229,6 +235,7 @@ impl ReflectQuery {
                 "select" => query.select = names_of(key, value)?,
                 "has" => query.has = names_of(key, value)?,
                 "include_disabled" => query.include_disabled = flag_of(key, value)?,
+                "include_toggled" => query.include_toggled = names_of(key, value)?,
                 "since" => {
                     query.since = u32::try_from(count_of(key, value)?)
                         .map_err(|_| spec_error(format!("`since` must be at most {}", u32::MAX)))?;
@@ -264,13 +271,16 @@ impl ReflectQuery {
     ///   "with": ["game::Health"], "without": [], "any_of": [],
     ///   "added": [], "changed": [], "since": 0,
     ///   "select": ["game::Health"], "has": ["game::Shield"],
-    ///   "offset": 0, "limit": 100, "include_disabled": false
+    ///   "offset": 0, "limit": 100, "include_disabled": false,
+    ///   "include_toggled": ["game::Shield"]
     /// }
     /// ```
     ///
     /// `limit` may be `null` (no limit). `include_disabled` defaults to
-    /// `false`: disabled entities are skipped unless asked for. `{}` is the
-    /// query that matches every live, enabled entity.
+    /// `false`: disabled entities are skipped unless asked for.
+    /// `include_toggled` names the components whose switched-off state the
+    /// query ignores (none by default: a component that is off is absent to
+    /// the query). `{}` is the query that matches every live, enabled entity.
     ///
     /// # Errors
     /// [`QueryError::Spec`] if the text is not JSON or not a request.
@@ -333,6 +343,7 @@ impl QueryResponse {
 /// A name resolved against the registry and the world.
 struct Named<'r> {
     name: &'r str,
+    type_id: TypeId,
     term: DynTerm,
     data: &'r ReflectComponent,
 }
@@ -350,6 +361,7 @@ fn resolve<'r>(
         .ok_or_else(|| QueryError::NotAComponent(name.to_string()))?;
     Ok(Named {
         name: registration.name(),
+        type_id: registration.type_id(),
         term: world.dyn_term_for_type(registration.type_id()),
         data,
     })
@@ -408,6 +420,7 @@ impl World {
         let changed = resolve_all(self, registry, &query.changed)?;
         let select = first_occurrences(resolve_all(self, registry, &query.select)?);
         let has = first_occurrences(resolve_all(self, registry, &query.has)?);
+        let lifted = resolve_all(self, registry, &query.include_toggled)?;
 
         // By the registered storage as well as by what the world holds, so a
         // type no entity has been given yet is refused too.
@@ -428,6 +441,7 @@ impl World {
             offset: query.offset,
             limit: query.limit,
             include_disabled: query.include_disabled,
+            include_toggled: terms(&lifted),
         };
         let result = self.dyn_query(&dynamic).map_err(|e| match e {
             // Unreachable after the check above, kept as an error rather than
@@ -444,6 +458,15 @@ impl World {
                 components: select
                     .iter()
                     .filter_map(|named| {
+                        // A component that is switched off is absent to the
+                        // query, so its value is not returned, unless the
+                        // query lifts it (`toggle.rs`).
+                        let off = self.is_component_enabled_by_type(row.entity, named.type_id)
+                            == Some(false)
+                            && !lifted.iter().any(|l| l.type_id == named.type_id);
+                        if off {
+                            return None;
+                        }
                         named
                             .data
                             .get(self, row.entity)
@@ -642,6 +665,107 @@ mod tests {
             .iter()
             .find(|r| r.entity == entity)
             .unwrap_or_else(|| panic!("{entity:?} is in the response"))
+    }
+
+    // ── components switched off ─────────────────────────────────────────
+
+    #[test]
+    fn a_component_that_is_off_is_absent_to_a_query_unless_include_toggled_names_it() {
+        let mut f = fixture();
+        f.world.register_toggleable::<Health>().unwrap();
+        f.world.register_toggleable::<Mood>().unwrap();
+        f.world.set_component_enabled::<Health>(f.b, false).unwrap();
+        f.world.set_component_enabled::<Mood>(f.e, false).unwrap();
+
+        let health = ReflectQuery {
+            with: names(&["test::Health"]),
+            select: names(&["test::Health", "test::Mood"]),
+            has: names(&["test::Mood"]),
+            ..ReflectQuery::new()
+        };
+        let plain = run(&f, health.clone());
+        assert_eq!(
+            sorted_entities(&plain),
+            sorted(vec![f.a, f.e]),
+            "b's Health is off"
+        );
+        let e_row = row(&plain, f.e);
+        assert!(
+            e_row
+                .components
+                .iter()
+                .all(|(name, _)| name != "test::Mood"),
+            "e's Mood is off, so it is not selected"
+        );
+        assert_eq!(e_row.has, vec![("test::Mood".to_string(), false)]);
+
+        let lifted = run(
+            &f,
+            ReflectQuery {
+                include_toggled: names(&["test::Health", "test::Mood"]),
+                ..health
+            },
+        );
+        assert_eq!(sorted_entities(&lifted), sorted(vec![f.a, f.b, f.e]));
+        let e_row = row(&lifted, f.e);
+        assert!(e_row
+            .components
+            .iter()
+            .any(|(name, _)| name == "test::Mood"));
+        assert_eq!(e_row.has, vec![("test::Mood".to_string(), true)]);
+    }
+
+    #[test]
+    fn without_matches_the_entity_whose_component_is_off_and_a_shell_with_follows_it() {
+        let mut f = fixture();
+        f.world.register_toggleable::<Mood>().unwrap();
+        f.world.set_component_enabled::<Mood>(f.b, false).unwrap();
+        let without = run(
+            &f,
+            ReflectQuery {
+                without: names(&["test::Mood"]),
+                ..ReflectQuery::new()
+            },
+        );
+        assert_eq!(sorted_entities(&without), sorted(vec![f.a, f.b, f.d]));
+        let with = run(
+            &f,
+            ReflectQuery {
+                with: names(&["test::Mood"]),
+                ..ReflectQuery::new()
+            },
+        );
+        assert_eq!(sorted_entities(&with), sorted(vec![f.c, f.e]));
+        let lifted = run(
+            &f,
+            ReflectQuery {
+                with: names(&["test::Mood"]),
+                include_toggled: names(&["test::Mood"]),
+                ..ReflectQuery::new()
+            },
+        );
+        assert_eq!(sorted_entities(&lifted), sorted(vec![f.b, f.c, f.e]));
+    }
+
+    #[test]
+    fn include_toggled_names_are_checked_like_the_other_terms() {
+        let f = fixture();
+        let query = |name: &str| ReflectQuery {
+            include_toggled: names(&[name]),
+            ..ReflectQuery::new()
+        };
+        assert!(f
+            .world
+            .reflect_query(&f.registry, &query("test::Health"))
+            .is_ok());
+        assert!(f
+            .world
+            .reflect_query(&f.registry, &query("test::Nope"))
+            .is_err());
+        assert!(f
+            .world
+            .reflect_query(&f.registry, &query("test::Plain"))
+            .is_err());
     }
 
     // ── running a query ─────────────────────────────────────────────────
@@ -977,7 +1101,7 @@ mod tests {
         let query = ReflectQuery::from_json(
             r#"{"with":["a"],"without":["b"],"any_of":["c","d"],"added":["e"],"changed":["f"],
                 "since":12,"select":["g"],"has":["h"],"offset":3,"limit":4,
-                "include_disabled":true}"#,
+                "include_disabled":true,"include_toggled":["i","j"]}"#,
         )
         .unwrap();
         assert_eq!(
@@ -994,6 +1118,7 @@ mod tests {
                 offset: 3,
                 limit: Some(4),
                 include_disabled: true,
+                include_toggled: names(&["i", "j"]),
             }
         );
     }

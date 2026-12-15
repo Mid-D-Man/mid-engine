@@ -354,6 +354,14 @@ pub enum SkipReason {
         /// The registered component name.
         component: String,
     },
+    /// The original has this component switched off (`toggle.rs`) but the
+    /// destination world never opted the type in with
+    /// [`World::register_toggleable`], so the copy holds it **on**. The
+    /// value was copied.
+    NotToggleableInDestination {
+        /// The registered component name.
+        component: String,
+    },
     /// Reading the value into the destination, or setting a parent, failed.
     Failed {
         /// The registered component name.
@@ -372,6 +380,11 @@ impl fmt::Display for SkipReason {
             SkipReason::NotInDestination { component } => {
                 write!(f, "`{component}` is not registered in the destination")
             }
+            SkipReason::NotToggleableInDestination { component } => write!(
+                f,
+                "`{component}` is switched off in the original, but the destination does not \
+                 make it toggleable: the copy holds it on"
+            ),
             SkipReason::Failed { component, error } => write!(f, "`{component}`: {error}"),
         }
     }
@@ -413,6 +426,7 @@ impl CloneReport {
 
 struct PlannedComponent {
     name: String,
+    type_id: TypeId,
     data: ReflectComponent,
 }
 
@@ -456,6 +470,7 @@ impl ClonePlan {
             by_name.insert(r.name().to_string(), components.len());
             components.push(PlannedComponent {
                 name: r.name().to_string(),
+                type_id: r.type_id(),
                 data: data.clone(),
             });
         }
@@ -504,6 +519,9 @@ impl fmt::Debug for ClonePlan {
 struct Member<'p> {
     source: Entity,
     values: Vec<(&'p str, Value)>,
+    /// The components of `values` the original holds switched off
+    /// (`toggle.rs`): the copy switches them off too.
+    off: Vec<&'p str>,
     unregistered: usize,
 }
 
@@ -552,6 +570,16 @@ fn gather<'p>(
             .iter()
             .filter_map(|c| c.data.get(world, entity).map(|v| (c.name.as_str(), v)))
             .collect();
+        let off = plan
+            .components
+            .iter()
+            .filter(|c| world.is_component_enabled_by_type(entity, c.type_id) == Some(false))
+            .map(|c| c.name.as_str())
+            .collect();
+        // `entity_type_ids` leaves out what is switched off (it already ran
+        // its removal), so those are counted here: a registered one is in
+        // `plan.known`, an unregistered one cannot be told apart and is not
+        // counted, as for any component the registry does not know.
         let unregistered = world
             .entity_type_ids(entity)
             .iter()
@@ -560,6 +588,7 @@ fn gather<'p>(
         members.push(Member {
             source: entity,
             values,
+            off,
             unregistered,
         });
     }
@@ -630,14 +659,30 @@ fn place(
                 .map_named(name, &mut value, &mut map)
                 .map_err(ComponentReflectError::from)
                 .and_then(|()| plan.components[index].data.insert(dest, copy, &value));
-            if let Err(error) = result {
-                skipped.push(Skipped {
+            match result {
+                Err(error) => skipped.push(Skipped {
                     source: member.source,
                     reason: SkipReason::Failed {
                         component: name.to_string(),
                         error,
                     },
-                });
+                }),
+                // Carry the off state (`toggle.rs`): the copy was inserted on.
+                Ok(()) if member.off.contains(&name) => {
+                    let type_id = plan.components[index].type_id;
+                    if dest
+                        .set_component_enabled_by_type(copy, type_id, false)
+                        .is_err()
+                    {
+                        skipped.push(Skipped {
+                            source: member.source,
+                            reason: SkipReason::NotToggleableInDestination {
+                                component: name.to_string(),
+                            },
+                        });
+                    }
+                }
+                Ok(()) => {}
             }
         }
     }
@@ -1582,6 +1627,104 @@ mod tests {
             component: "x::Y".to_string(),
         };
         assert!(skip.to_string().contains("x::Y"));
+    }
+
+    // ── switched-off components ────────────────────────────────────────
+
+    #[test]
+    fn a_clone_keeps_a_component_off_that_was_off_in_the_original() {
+        let mut w = world();
+        w.register_toggleable::<Health>().unwrap();
+        w.register_toggleable::<Shelf>().unwrap();
+        let a = with_health(&mut w, 4);
+        let target = w.spawn();
+        w.insert(a, Shelf(target));
+        let kept_on = w.spawn();
+        w.insert_static(kept_on, health(9));
+
+        w.set_component_enabled::<Health>(a, false).unwrap();
+        w.set_component_enabled::<Shelf>(a, false).unwrap();
+
+        let report = w
+            .clone_entities(&[a, kept_on], &CloneOptions::default())
+            .unwrap();
+        assert!(report.is_complete(), "{:?}", report.skipped);
+        let (a2, on2) = (report.copy_of(a).unwrap(), report.copy_of(kept_on).unwrap());
+        assert_eq!(w.get_static::<Health>(a2), Some(&health(4)), "value copied");
+        assert_eq!(w.is_component_enabled::<Health>(a2), Some(false));
+        assert_eq!(w.is_component_enabled::<Shelf>(a2), Some(false));
+        assert_eq!(w.is_component_enabled::<Health>(on2), Some(true));
+        // Each copy is its own: switching the original back on leaves it off.
+        w.set_component_enabled::<Health>(a, true).unwrap();
+        assert_eq!(w.is_component_enabled::<Health>(a2), Some(false));
+        // And a query sees the original and the second copy only.
+        assert_eq!(w.query_data::<&Health>().count(), 3);
+    }
+
+    #[test]
+    fn a_copy_between_worlds_carries_the_off_state_when_the_destination_allows_it() {
+        let mut src = world();
+        src.register_toggleable::<Health>().unwrap();
+        let a = with_health(&mut src, 6);
+        src.set_component_enabled::<Health>(a, false).unwrap();
+
+        let mut dst = world();
+        dst.register_toggleable::<Health>().unwrap();
+        let report = dst
+            .copy_entities_from(&src, &[a], &CloneOptions::default())
+            .unwrap();
+        assert!(report.is_complete(), "{:?}", report.skipped);
+        let a2 = report.copy_of(a).unwrap();
+        assert_eq!(dst.get_static::<Health>(a2), Some(&health(6)));
+        assert_eq!(dst.is_component_enabled::<Health>(a2), Some(false));
+        assert_eq!(dst.query_data::<&Health>().count(), 0);
+    }
+
+    #[test]
+    fn a_copy_into_a_world_that_cannot_switch_the_type_holds_it_on_and_says_so() {
+        let mut src = world();
+        src.register_toggleable::<Health>().unwrap();
+        let a = with_health(&mut src, 6);
+        src.set_component_enabled::<Health>(a, false).unwrap();
+
+        let mut dst = world();
+        let report = dst
+            .copy_entities_from(&src, &[a], &CloneOptions::default())
+            .unwrap();
+        let a2 = report.copy_of(a).unwrap();
+        assert_eq!(
+            dst.get_static::<Health>(a2),
+            Some(&health(6)),
+            "the value is there"
+        );
+        assert_eq!(dst.is_component_enabled::<Health>(a2), Some(true), "and on");
+        assert_eq!(report.skipped.len(), 1);
+        assert_eq!(report.skipped[0].source, a);
+        assert_eq!(
+            report.skipped[0].reason,
+            SkipReason::NotToggleableInDestination {
+                component: "test::Health".to_string()
+            }
+        );
+        assert!(!report.is_complete());
+        assert!(report.skipped[0]
+            .reason
+            .to_string()
+            .contains("test::Health"));
+    }
+
+    #[test]
+    fn a_source_that_cannot_switch_a_type_has_nothing_to_carry() {
+        let mut src = world();
+        let a = with_health(&mut src, 2);
+        let mut dst = world();
+        dst.register_toggleable::<Health>().unwrap();
+        let report = dst
+            .copy_entities_from(&src, &[a], &CloneOptions::default())
+            .unwrap();
+        assert!(report.is_complete());
+        let a2 = report.copy_of(a).unwrap();
+        assert_eq!(dst.is_component_enabled::<Health>(a2), Some(true));
     }
 
     // ── between worlds ─────────────────────────────────────────────────

@@ -67,6 +67,15 @@ Asked of the maintainer on 2026-12-09, for gap 6 (the rest is in `docs/mid-ecs-d
 | Queries over the wire | Skip disabled entities by default; `include_disabled: true` in `world.query` (and `world.query+watch`, my choice) brings them back, as does naming `mid_ecs::Disabled` or `mid_ecs::InheritedDisabled` in a term |
 | Reading and writing the marker | `Disabled` is an ordinary registered component, so `world.insert_components`, `world.remove_components`, `world.get_components` and `world.spawn_entity` can set and read it by name; `mid_ecs::InheritedDisabled` is engine-kept and every write to it is refused |
 
+Asked of the maintainer on 2026-12-11, for gap 6b (the rest is in `docs/mid-ecs-toggle.md`):
+
+| Question | Answer |
+|---|---|
+| Entry points | The Rust API, two C functions, and one method here: `world.set_component_enabled` |
+| Queries over the wire | A component that is off is absent: `world.query` skips an entity whose off component a term needs, `without` keeps it, and `select` and `has` read it as absent. `include_toggled: [name]` in `world.query` (and `world.query+watch`, my choice) brings the named ones back |
+| Reading the state | `world.get_components` reads an off component like any other and adds an `off` key with the names that are off (left out when there are none); `world.list_components` still names it |
+| What it cannot do | Opt a type in: `register_toggleable` is a decision of the code that registers the type, so a component that was not opted in is refused (`-32005`) |
+
 Asked of the maintainer on 2026-12-06, for gap 4 (the rest is in `docs/mid-name.md`):
 
 | Question | Answer |
@@ -141,8 +150,8 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `rpc.discover` | none | An OpenRPC 1.3.2 document listing the methods of this build and their parameter names |
 | `registry.schema` | none | `{name: description}` for every registered type, in registration order |
 | `world.stats` | none | `{tick, entities, archetypes, shell, resources, pause?}` |
-| `world.query` | `with?`, `without?`, `any_of?`, `added?`, `changed?`, `since?`, `select?`, `has?`, `offset?`, `limit?`, `include_disabled?`, `name?`, `with_path?` | `{total, count, rows: [{entity, path?, components, has}]}` |
-| `world.get_components` | `entity`, `components?`, `strict?` | `{components: {name: value}, missing: [name], unreflected?}` |
+| `world.query` | `with?`, `without?`, `any_of?`, `added?`, `changed?`, `since?`, `select?`, `has?`, `offset?`, `limit?`, `include_disabled?`, `include_toggled?`, `name?`, `with_path?` | `{total, count, rows: [{entity, path?, components, has}]}` |
+| `world.get_components` | `entity`, `components?`, `strict?` | `{components: {name: value}, missing: [name], unreflected?, off?: [name]}` |
 | `world.list_components` | `entity?` | The component names the entity holds, or every registered one |
 | `world.insert_components` | `entity`, `components: {name: value}` | `null` |
 | `world.remove_components` | `entity`, `components: [name]` | `{removed: [name]}` |
@@ -152,6 +161,7 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `world.reparent_entities` | `entities: [entity]`, `parent?` | `null`. Without `parent` the entities are detached |
 | `world.clone_entity` | `entity`, `subtree?`, `parent?` | `{entity, copies: [{from, to}], skipped: [..]}` |
 | `world.set_disabled` | `entity`, `disabled` | `null`. `disabled` must be a boolean; `-32001` for an entity that is not alive |
+| `world.set_component_enabled` | `entity`, `component`, `enabled` | `{changed: bool}`. `enabled` must be a boolean; `-32001` for an entity that is not alive, `-32004` when the entity lacks the component, `-32005` when the type was not opted in or is one the engine keeps structure for |
 | `world.resolve_path` | `path` | `{entity}`. `path` is a string or a list of names; `-32010` when nothing is there |
 | `world.entity_path` | `entity` | The names from the root down, as a list, or `null` when the entity or an ancestor has no name |
 | `world.list_resources` | none | Every registered resource name, present or not |
@@ -160,7 +170,7 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `world.remove_resources` | `resource` | `{removed: bool}` |
 | `world.mutate_resources` | `resource`, `path`, `value` | `null` |
 | `world.get_components+watch` | `entity`, `components?` | `{watch, components, missing}`, then notifications |
-| `world.query+watch` | `with?`, `without?`, `any_of?`, `select?`, `has?`, `include_disabled?` | `{watch, total, count, rows}`, then notifications |
+| `world.query+watch` | `with?`, `without?`, `any_of?`, `select?`, `has?`, `include_disabled?`, `include_toggled?` | `{watch, total, count, rows}`, then notifications |
 | `world.unwatch` | `watch` | `{removed: bool}` |
 | `world.pause` | none | `{paused, pending_steps}` (feature `app`) |
 | `world.resume` | none | `{paused, pending_steps}` (feature `app`) |
@@ -184,7 +194,11 @@ Notes by method:
   unnamed one. `select` and `has` read values only for the rows returned. A disabled entity, and
   every entity below one, is left out unless `include_disabled` is `true` (a boolean, otherwise
   `-32602`) or a term names `mid_ecs::Disabled` or `mid_ecs::InheritedDisabled`; `total` counts what
-  the query matched, so it follows the same rule.
+  the query matched, so it follows the same rule. A component that is switched off
+  (`world.set_component_enabled`) is absent to the query in the same way: `with`, `any_of`, `added`
+  and `changed` skip an entity whose component is off, `without` keeps it, and `select` and `has` read
+  it as absent, unless `include_toggled` (a list of registered component names, otherwise `-32602`)
+  names it.
 - **`world.get_components`.** Without `components`, every registered component the entity holds,
   and `unreflected` counts the Archetype Core ones that have no registration. With it, the names
   not held are listed in `missing`; `strict: true` turns that into a `-32004` error with
@@ -205,7 +219,8 @@ Notes by method:
   the entity asked for, `copies` is every `from` and `to` in the order copied (just the one pair
   unless `subtree`), and `skipped` is what was left out, each with the `entity` it concerns, a
   `kind` (`unregistered` with a `count`, `not_in_destination` with a `component`, which one world
-  cannot produce, or `failed` with a `component`) and a `message`. A dead `entity` or `parent` is
+  cannot produce, `not_toggleable_in_destination` with a `component`, which one world cannot produce
+  either, or `failed` with a `component`) and a `message`. A dead `entity` or `parent` is
   `-32001` and a world with no registry `-32007`; nothing changes then. A handle that points at an
   entity outside the copied set is kept (the copy stays in the same world). A copy of a named
   entity has the same name.
@@ -217,6 +232,16 @@ Notes by method:
   answer carries no state, since a hierarchy can make
   an entity disabled without its own marker: read `mid_ecs::Disabled` and `mid_ecs::InheritedDisabled`
   with `world.get_components` for that.
+- **`world.set_component_enabled`** is `World::set_component_enabled_by_type`
+  (`docs/mid-ecs-toggle.md`): `enabled: false` switches the component off, `true` back on, and the
+  answer says whether anything changed (`false` when it already was as asked, and nothing ran). It
+  runs the lifecycle of a removal or an add, so a component hook or observer sees it. `component` is a
+  registered name; `entity` is a number or a path. The type must have been opted in with
+  `register_toggleable` by the program that registered it (`-32005` otherwise, and for
+  `mid_ecs::Disabled`, `mid_ecs::InheritedDisabled` and the relationship types). `world.get_components`
+  still reads an off component and lists its name under `off`; `world.remove_components` removes it and
+  drops the off state; `world.insert_components` over an off component replaces the value and it stays
+  off.
 - **`world.resolve_path` and `world.entity_path`.** `resolve_path` follows `docs/mid-name.md`:
   roots first, lowest index among equal names, then children in order, first match, no
   backtracking. `entity_path` of an entity that is not alive is `-32001`. With twin names the path
@@ -520,7 +545,13 @@ select values of a disabled entity, the boolean check, `world.get_components`,
 `world.list_components`, inserting and removing `Disabled` by name, `InheritedDisabled` refused,
 spawning with `Disabled`, `world.stats`, a query watch seeing a disable as a departure and an enable as
 a new row (and not at all with `include_disabled`), and `rpc.discover` listing the method and the
-parameter.
+parameter. `toggled.rs` (16 tests) covers `world.set_component_enabled` and `include_toggled`: switching
+off and on and saying whether anything changed, a Sparse Shell component, each refusal with its own code
+(dead entity, component not held, type not opted in, the disabling markers), the parameter checks, a
+query treating an off component as absent unless `include_toggled` names it, `without` matching it,
+`select` and `has`, the `name` filter, the `include_toggled` list check, `world.get_components` and its
+`off` key, `world.list_components`, removing an off component, a query watch seeing the switch as a row
+leaving (and not with `include_toggled`), and `rpc.discover` listing the method and the parameter.
 
 ## Known limits
 
@@ -549,6 +580,9 @@ parameter.
 - **Disabling:** the answer to `world.set_disabled` is `null`, so a client reads the state back with
   `world.get_components`. A query watch with `include_disabled` false reports a disable as the entity
   leaving the rows and an enable as one arriving; there is no event that says "disabled".
+- **Toggling:** a `world.get_components+watch` does not report a switch (the component is still held);
+  a `world.query+watch` does, as a row leaving or arriving. There is no event that says "switched off".
+  Opting a type in is not available over the wire.
 - **The host registers `mid_name::Name`** (`mid_name::register_name`). A world without it answers
   `-32002` for that type name and cannot use the `name` filter; paths as parameters still work.
 
@@ -670,6 +704,23 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
 - **Clippy** reports exactly what it reports on main; `rustfmt` is clean on the new test file.
 - **Not verified:** `wasm32` and i686, macOS, Windows, Android; no workflow was run.
 
+### Toggling, 2026-12-14
+
+Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
+
+| | before | after |
+|---|---|---|
+| `mid-remote` lib tests, no features | 141 | 157 |
+| `mid-remote` lib tests, `--features app` | 150 | 166 |
+| `tests/toggled.rs` (part of the above) | | 16 |
+
+- **Mutation testing.** Four hand-made mutants of this crate, among the 84 listed in
+  `docs/mid-ecs-toggle.md`: "not toggleable" reported as "not present", the by-name query ignoring the
+  off state, the `off` list naming the components that are on, and `changed` always `true`. All
+  caught.
+- **Clippy** reports exactly what it reports on main; `rustfmt` is clean on the new test file.
+- **Not verified:** `wasm32` and i686, macOS, Windows, Android; no workflow was run.
+
 ## CI and Workflows
 
 - `.github/workflows/mid-remote-test.yml`: manual dispatch only. Tests `mid-remote` with and
@@ -683,6 +734,8 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
   compile-only, so its totals are lower than cargo's; such a failure still fails its step.
 - `.github/workflows/mid-disable-test.yml` runs `mid-remote`'s tests again with `mid-ecs` and
   `mid-editor`; see `docs/mid-ecs-disabling.md`, "CI and Workflows".
+- `.github/workflows/mid-toggle-test.yml` runs `mid-remote`'s tests again with `mid-ecs` and
+  `mid-editor`; see `docs/mid-ecs-toggle.md`, "CI and Workflows".
 - `.github/workflows/mid-name-test.yml` runs `mid-remote`'s tests again with `mid-name` and
   `mid-editor`; see `docs/mid-name.md`, "CI and Workflows".
 

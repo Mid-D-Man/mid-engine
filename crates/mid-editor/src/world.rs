@@ -7,6 +7,7 @@
 //! boxes the viewport draws, the hierarchy rows the panel lists, and the
 //! snapshot that play mode restores.
 
+use std::any::TypeId;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use mid_app::mid_time::Clock;
 use mid_app::{App, TransformPlugin, Update};
 use mid_ecs::{
     Entity, EntityMap, EntitySchema, GlobalTransform, GlobalTransformLWC, IncludeDisabled,
-    LocalTransform, Mut, Outside, ReflectComponent, With, World,
+    LocalTransform, Mut, Outside, ReflectComponent, ToggleError, With, World,
 };
 use mid_math::{Affine3, Quat, Vec3};
 use mid_name::{Name, WorldNames};
@@ -172,6 +173,10 @@ struct Saved {
     /// entities that no longer exist. (They stay in `components`, so they are
     /// not taken off as if play had added them.)
     left_alone: Vec<String>,
+    /// The components that were switched off (they are still held, and are
+    /// kept in `components` with their value). Only a type opted in with
+    /// `register_toggleable` can be.
+    off: Vec<String>,
 }
 
 struct Snapshot {
@@ -198,6 +203,14 @@ impl EditorWorld {
         let mut app = App::new();
         app.add_plugin(TransformPlugin);
         app.add_systems(Update, bob);
+        // The two components of the demo scene that the inspector can switch
+        // off: no bob, and no box.
+        app.world
+            .register_toggleable::<Bob>()
+            .expect("an editor component carries no engine structure");
+        app.world
+            .register_toggleable::<BoxShape>()
+            .expect("an editor component carries no engine structure");
         spawn_demo(&mut app.world, count);
         let mut w = Self {
             app,
@@ -376,6 +389,31 @@ impl EditorWorld {
         self.app.world.is_effectively_disabled(entity)
     }
 
+    /// Switches `entity`'s component of type `type_id` off or on: the
+    /// inspector's checkbox. `Ok(true)` if the state changed. Everything
+    /// derived from the world is rebuilt at the next [`Self::refresh`], as
+    /// a box whose `BoxShape` is off is no longer drawn.
+    ///
+    /// # Errors
+    /// [`ToggleError`], see `World::set_component_enabled`.
+    pub fn set_component_enabled(
+        &mut self,
+        entity: Entity,
+        type_id: TypeId,
+        enabled: bool,
+    ) -> Result<bool, ToggleError> {
+        self.world_mut()
+            .set_component_enabled_by_type(entity, type_id, enabled)
+    }
+
+    /// The registered name of the component type `type_id`, for a log line.
+    pub fn component_name(&self, type_id: TypeId) -> Option<String> {
+        self.registry
+            .iter()
+            .find(|r| r.type_id() == type_id)
+            .map(|r| r.name().to_string())
+    }
+
     /// Where `entity`'s origin is in world space.
     pub fn position_of(&self, entity: Entity) -> Option<[f32; 3]> {
         self.app
@@ -438,9 +476,20 @@ impl EditorWorld {
             .collect()
     }
 
+    /// The registered components whose type can be switched off, by name.
+    fn toggleable(&self) -> Vec<(String, TypeId)> {
+        self.registry
+            .iter()
+            .filter(|r| r.data::<ReflectComponent>().is_some())
+            .filter(|r| self.app.world.is_toggleable_type(r.type_id()))
+            .map(|r| (r.name().to_string(), r.type_id()))
+            .collect()
+    }
+
     fn capture(&self) -> Snapshot {
         let world = &self.app.world;
         let capturable = self.capturable();
+        let toggleable = self.toggleable();
         let mut entities = Vec::with_capacity(world.entity_count());
         for entity in world.entities() {
             let mut components = Vec::new();
@@ -449,12 +498,20 @@ impl EditorWorld {
                     components.push((name.to_string(), value));
                 }
             }
+            let off = toggleable
+                .iter()
+                .filter(|(_, type_id)| {
+                    world.is_component_enabled_by_type(entity, *type_id) == Some(false)
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
             entities.push(Saved {
                 entity,
                 components,
                 had_global: world.has_static::<GlobalTransform>(entity),
                 had_global_lwc: world.has_static::<GlobalTransformLWC>(entity),
                 left_alone: Vec::new(),
+                off,
             });
         }
         Snapshot { entities }
@@ -467,6 +524,7 @@ impl EditorWorld {
             .map(|(n, d)| (n.to_string(), d.clone()))
             .collect();
         let find = |name: &str| capturable.iter().find(|(n, _)| n == name).map(|(_, d)| d);
+        let toggleable = self.toggleable();
         let schema = EntitySchema::new(&self.registry);
         let world = &mut self.app.world;
         let mut report = RestoreReport::default();
@@ -570,6 +628,23 @@ impl EditorWorld {
                     continue;
                 };
                 if data.insert(world, entity, value).is_err() {
+                    report.failed += 1;
+                }
+            }
+            // The values are back; now the switches. A component that was off
+            // goes off again, and one that play switched off comes back on.
+            // (Writing a value does not change which it is.)
+            for (name, type_id) in &toggleable {
+                if saved.left_alone.contains(name)
+                    || !saved.components.iter().any(|(n, _)| n == name)
+                {
+                    continue;
+                }
+                let on = !saved.off.contains(name);
+                if world
+                    .set_component_enabled_by_type(entity, *type_id, on)
+                    .is_err()
+                {
                     report.failed += 1;
                 }
             }
@@ -1213,6 +1288,155 @@ mod tests {
         }
         assert_eq!(w.position_of(four), rest_four);
         assert_ne!(w.position_of(five), rest_five);
+    }
+
+    // ── switching components off ───────────────────────────────────────
+
+    fn bob_type() -> TypeId {
+        TypeId::of::<Bob>()
+    }
+
+    fn shape_type() -> TypeId {
+        TypeId::of::<BoxShape>()
+    }
+
+    #[test]
+    fn switching_a_boxshape_off_hides_the_box_and_keeps_the_row_and_the_value() {
+        let mut w = EditorWorld::demo(4);
+        let before = w.box_count();
+        let rows = w.row_count();
+        let two = w.find("Cube.002").unwrap();
+        assert_eq!(w.set_component_enabled(two, shape_type(), false), Ok(true));
+        w.refresh();
+        assert_eq!(
+            w.box_count(),
+            before - 1,
+            "that cube only: its child keeps its own"
+        );
+        assert_eq!(w.row_count(), rows);
+        assert!(
+            w.world().get_static::<BoxShape>(two).is_some(),
+            "still held, by handle"
+        );
+        assert_eq!(w.set_component_enabled(two, shape_type(), false), Ok(false));
+        assert_eq!(w.set_component_enabled(two, shape_type(), true), Ok(true));
+        w.refresh();
+        assert_eq!(w.box_count(), before);
+    }
+
+    #[test]
+    fn only_the_two_demo_components_can_be_switched() {
+        let mut w = EditorWorld::demo(2);
+        let one = w.find("Cube.001").unwrap();
+        let transform = TypeId::of::<LocalTransform>();
+        assert_eq!(
+            w.set_component_enabled(one, transform, false),
+            Err(ToggleError::NotToggleable)
+        );
+        assert_eq!(
+            w.component_name(bob_type()).as_deref(),
+            Some("mid_editor::Bob")
+        );
+        assert_eq!(w.component_name(TypeId::of::<u8>()), None);
+    }
+
+    #[test]
+    fn an_inspector_line_says_whether_its_component_is_on() {
+        let mut w = EditorWorld::demo(2);
+        let one = w.find("Cube.001").unwrap();
+        let toggles = |w: &EditorWorld| -> Vec<(String, Option<bool>)> {
+            w.inspect(one)
+                .into_iter()
+                .filter(|r| r.header)
+                .map(|r| (r.label, r.toggle.map(|t| t.on)))
+                .collect()
+        };
+        let at_first = toggles(&w);
+        assert!(
+            at_first.contains(&("Bob".to_string(), Some(true))),
+            "{at_first:?}"
+        );
+        assert!(at_first.contains(&("BoxShape".to_string(), Some(true))));
+        assert!(
+            at_first.contains(&("LocalTransform".to_string(), None)),
+            "a type that was not opted in has no switch"
+        );
+        w.set_component_enabled(one, bob_type(), false).unwrap();
+        let after = toggles(&w);
+        assert!(
+            after.contains(&("Bob".to_string(), Some(false))),
+            "an off component is still listed, as off: {after:?}"
+        );
+    }
+
+    #[test]
+    fn play_does_not_move_a_cube_whose_bob_is_off() {
+        let mut w = EditorWorld::demo(6);
+        let five = w.find("Cube.005").unwrap();
+        let four = w.find("Cube.004").unwrap();
+        w.set_component_enabled(four, bob_type(), false).unwrap();
+        w.refresh();
+        let (rest_four, rest_five) = (w.position_of(four), w.position_of(five));
+        w.enter_play();
+        for _ in 0..20 {
+            w.step(0.05);
+        }
+        assert_eq!(w.position_of(four), rest_four);
+        assert_ne!(w.position_of(five), rest_five);
+    }
+
+    #[test]
+    fn exit_play_puts_the_switches_back() {
+        let mut w = EditorWorld::demo(4);
+        let one = w.find("Cube.001").unwrap();
+        let two = w.find("Cube.002").unwrap();
+        let three = w.find("Cube.003").unwrap();
+        w.set_component_enabled(two, shape_type(), false).unwrap();
+        w.set_component_enabled(three, bob_type(), false).unwrap();
+        w.enter_play();
+        // Play flips them: the off ones come on, and others go off.
+        w.set_component_enabled(two, shape_type(), true).unwrap();
+        w.set_component_enabled(three, bob_type(), true).unwrap();
+        w.set_component_enabled(one, bob_type(), false).unwrap();
+        w.set_component_enabled(one, shape_type(), false).unwrap();
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.failed, 0);
+        let state = |e: Entity, t: TypeId| w.world().is_component_enabled_by_type(e, t);
+        assert_eq!(state(two, shape_type()), Some(false));
+        assert_eq!(state(three, bob_type()), Some(false));
+        assert_eq!(state(one, bob_type()), Some(true));
+        assert_eq!(state(one, shape_type()), Some(true));
+        assert_eq!(state(two, bob_type()), Some(true), "never touched");
+    }
+
+    #[test]
+    fn exit_play_restores_the_value_of_a_component_that_was_off_when_play_changed_it() {
+        let mut w = EditorWorld::demo(3);
+        let one = w.find("Cube.001").unwrap();
+        let original = *w.world().get_static::<Bob>(one).unwrap();
+        w.set_component_enabled(one, bob_type(), false).unwrap();
+        w.enter_play();
+        w.world_mut().get_static_mut::<Bob>(one).unwrap().phase = 99.0;
+        w.exit_play().unwrap();
+        assert_eq!(*w.world().get_static::<Bob>(one).unwrap(), original);
+        assert_eq!(w.world().is_component_enabled::<Bob>(one), Some(false));
+    }
+
+    #[test]
+    fn exit_play_puts_back_a_switched_off_component_that_play_removed() {
+        let mut w = EditorWorld::demo(3);
+        let one = w.find("Cube.001").unwrap();
+        w.set_component_enabled(one, bob_type(), false).unwrap();
+        w.enter_play();
+        w.world_mut().remove_static::<Bob>(one);
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.failed, 0);
+        assert!(w.world().get_static::<Bob>(one).is_some());
+        assert_eq!(
+            w.world().is_component_enabled::<Bob>(one),
+            Some(false),
+            "back, and off as it was"
+        );
     }
 
     #[test]

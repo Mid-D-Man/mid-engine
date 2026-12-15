@@ -7,6 +7,8 @@
 //! `with_path`, which belong to this method and not to the query type; the
 //! result is its response.
 
+use std::any::TypeId;
+
 use mid_ecs::{Entity, QueryError, QueryResponse, QueryRow, ReflectComponent, ReflectQuery, World};
 use mid_name::WorldNames;
 use mid_reflect::{TypeRegistry, Value};
@@ -31,6 +33,7 @@ pub(super) const METHODS: &[Method] = &[Method {
         optional("offset"),
         optional("limit"),
         optional("include_disabled"),
+        optional("include_toggled"),
         optional("name"),
         optional("with_path"),
     ],
@@ -115,6 +118,7 @@ fn response_value(world: &World, response: &QueryResponse, with_path: bool) -> V
 /// A component column of a query: its registered name and how to read it.
 struct Column<'r> {
     name: &'r str,
+    type_id: TypeId,
     data: &'r ReflectComponent,
 }
 
@@ -132,6 +136,7 @@ fn columns<'r>(registry: &'r TypeRegistry, names: &[String]) -> Result<Vec<Colum
         if !kept.iter().any(|c| c.name == registration.name()) {
             kept.push(Column {
                 name: registration.name(),
+                type_id: registration.type_id(),
                 data,
             });
         }
@@ -179,6 +184,13 @@ fn run_named(world: &World, query: &ReflectQuery, name: &str) -> Result<QueryRes
     let registry = bridge::registry(world)?;
     let select = columns(registry, &query.select)?;
     let has = columns(registry, &query.has)?;
+    // A component that is off is absent here as it is in `reflect_query`,
+    // unless the request named its type in `include_toggled`.
+    let lifted = columns(registry, &query.include_toggled)?;
+    let visible = |column: &Column<'_>, entity: Entity| {
+        lifted.iter().any(|l| l.name == column.name)
+            || world.is_component_enabled_by_type(entity, column.type_id) != Some(false)
+    };
     let rows = matched
         .iter()
         .skip(query.offset)
@@ -187,6 +199,7 @@ fn run_named(world: &World, query: &ReflectQuery, name: &str) -> Result<QueryRes
             entity,
             components: select
                 .iter()
+                .filter(|column| visible(column, entity))
                 .filter_map(|column| {
                     column
                         .data
@@ -196,7 +209,12 @@ fn run_named(world: &World, query: &ReflectQuery, name: &str) -> Result<QueryRes
                 .collect(),
             has: has
                 .iter()
-                .map(|column| (column.name.to_string(), column.data.contains(world, entity)))
+                .map(|column| {
+                    (
+                        column.name.to_string(),
+                        visible(column, entity) && column.data.contains(world, entity),
+                    )
+                })
                 .collect(),
         })
         .collect();

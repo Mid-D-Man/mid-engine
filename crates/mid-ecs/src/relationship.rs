@@ -421,6 +421,12 @@ impl World {
         {
             return;
         }
+        self.toggles
+            .mark_structural(std::any::TypeId::of::<R>(), std::any::type_name::<R>());
+        self.toggles.mark_structural(
+            std::any::TypeId::of::<R::Target>(),
+            std::any::type_name::<R::Target>(),
+        );
         self.register_component_hooks::<R>()
             .on_insert(relationship_on_insert::<R>)
             .on_discard(relationship_on_discard::<R>);

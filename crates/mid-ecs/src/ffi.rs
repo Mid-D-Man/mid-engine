@@ -499,6 +499,116 @@ pub unsafe extern "C" fn mid_ecs_world_set_disabled(
     })
 }
 
+/// Switches the Archetype Core component `component_id` of `entity` off
+/// (`enabled` false) or back on (`enabled` true) without removing it. To the
+/// Rust-side queries a component that is off is absent: the entity is skipped
+/// by every term that needs it, and `Without` keeps it. Its value and change
+/// stamps stay, and the by-handle reads (`mid_ecs_world_static_component_read`
+/// and the like) still see it. Off runs the component's removal hooks and
+/// observers and is logged as a removal; on runs the add hooks and observers
+/// and stamps the component added and changed (see `docs/mid-ecs-toggle.md`).
+/// Setting the state it already has is not an error and runs nothing.
+///
+/// A component type must be opted in on the Rust side first, with
+/// `World::register_toggleable`, which a C caller cannot do: that is a
+/// decision of the code that registers the type.
+///
+/// The functions that enumerate storage (`mid_ecs_world_archetypes_*`, the raw
+/// spans, `mid_ecs_world_static_query_since`) do not skip off components, as
+/// they do not skip disabled entities; ask [`mid_ecs_world_is_component_enabled`]
+/// for the entity ids they hand back.
+///
+/// Returns `MidEcsStatus::Ok`, `NullPointer`, `NotAlive`, `NotFound` (the
+/// component id was never registered for FFI, or the entity is alive but does
+/// not hold the component) or `InvalidArgument` (the type was not opted in
+/// with `register_toggleable`, or is one the engine keeps structure for),
+/// checked in that order. Nothing changes on an error.
+///
+/// # Safety
+/// `world` must be a valid, non-null handle from `mid_ecs_world_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_set_component_enabled(
+    world: *mut MidEcsWorld,
+    entity: u64,
+    component_id: u32,
+    enabled: bool,
+) -> i32 {
+    ffi_guard(|| {
+        if world.is_null() {
+            return MidEcsStatus::NullPointer as i32;
+        }
+        let world = unsafe { &mut *world };
+        let entity = Entity::from_ffi(entity);
+        if !world.0.is_alive(entity) {
+            return MidEcsStatus::NotAlive as i32;
+        }
+        let id = ComponentId::from_u32(component_id);
+        if !world.0.archetypes.is_ffi_registered(id) {
+            return MidEcsStatus::NotFound as i32;
+        }
+        let Some(type_id) = world.0.archetypes.type_id_of(id) else {
+            return MidEcsStatus::NotFound as i32;
+        };
+        match world
+            .0
+            .set_component_enabled_by_type(entity, type_id, enabled)
+        {
+            Ok(_) => MidEcsStatus::Ok as i32,
+            Err(crate::toggle::ToggleError::NotAlive) => MidEcsStatus::NotAlive as i32,
+            Err(crate::toggle::ToggleError::NotPresent) => MidEcsStatus::NotFound as i32,
+            Err(
+                crate::toggle::ToggleError::NotToggleable
+                | crate::toggle::ToggleError::StructuralType,
+            ) => MidEcsStatus::InvalidArgument as i32,
+        }
+    })
+}
+
+/// Whether `entity` holds Archetype Core component `component_id` and has it
+/// switched on, written to `*out_enabled` (`true` for a component that is on,
+/// including one of a type that is not toggleable; `false` for one that is
+/// off). `*out_enabled` is written only when this returns `MidEcsStatus::Ok`.
+///
+/// Returns `MidEcsStatus::Ok`, `NullPointer` (`world` or `out_enabled`),
+/// `NotAlive`, or `NotFound` (the component id was never registered for FFI,
+/// or the entity does not hold the component).
+///
+/// # Safety
+/// `world` must be a valid, non-null handle from `mid_ecs_world_new`.
+/// `out_enabled` must be valid for writing one `bool`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_is_component_enabled(
+    world: *const MidEcsWorld,
+    entity: u64,
+    component_id: u32,
+    out_enabled: *mut bool,
+) -> i32 {
+    ffi_guard(|| {
+        if world.is_null() || out_enabled.is_null() {
+            return MidEcsStatus::NullPointer as i32;
+        }
+        let world = unsafe { &*world };
+        let entity = Entity::from_ffi(entity);
+        if !world.0.is_alive(entity) {
+            return MidEcsStatus::NotAlive as i32;
+        }
+        let id = ComponentId::from_u32(component_id);
+        if !world.0.archetypes.is_ffi_registered(id) {
+            return MidEcsStatus::NotFound as i32;
+        }
+        let Some(type_id) = world.0.archetypes.type_id_of(id) else {
+            return MidEcsStatus::NotFound as i32;
+        };
+        match world.0.is_component_enabled_by_type(entity, type_id) {
+            Some(enabled) => {
+                unsafe { *out_enabled = enabled };
+                MidEcsStatus::Ok as i32
+            }
+            None => MidEcsStatus::NotFound as i32,
+        }
+    })
+}
+
 /// Whether the entity itself was disabled with
 /// [`mid_ecs_world_set_disabled`]. `false` on a null `world`, a dead entity or
 /// a bogus value; never a crash. An entity that is only disabled because an
@@ -1528,6 +1638,39 @@ pub extern "C" fn mid_ecs_test_write_fixture_world_new() -> *mut MidEcsWorld {
     let third = world.spawn();
     world.insert_static(third, MidEcsTestHealthStatic { hp: 3 });
     world.increment_change_tick();
+    Box::into_raw(Box::new(MidEcsWorld(world)))
+}
+
+/// **Test-fixture only, like [`mid_ecs_test_fixture_world_new`].** A world
+/// for exercising [`mid_ecs_world_set_component_enabled`] and
+/// [`mid_ecs_world_is_component_enabled`] from a pure C program (C cannot
+/// call the generic `World::register_toggleable`): `"FfiHealthStatic"` is
+/// registered with the Archetype Core *and opted in* as toggleable,
+/// `"FfiFlagA"` is registered but *not* toggleable, and `"FfiFlagB"` is
+/// registered, toggleable and held by no entity. Three entities, spawned in
+/// this order: `{Health 1, FlagA 10}`, `{Health 2}`, `{FlagA 30}`. Never
+/// returns NULL.
+#[no_mangle]
+pub extern "C" fn mid_ecs_test_toggle_fixture_world_new() -> *mut MidEcsWorld {
+    let mut world = World::new();
+    world.register_ffi_static_component::<MidEcsTestHealthStatic>("FfiHealthStatic");
+    world.register_ffi_static_component::<MidEcsTestFlagA>("FfiFlagA");
+    world.register_ffi_static_component::<MidEcsTestFlagB>("FfiFlagB");
+    world
+        .register_toggleable::<MidEcsTestHealthStatic>()
+        .expect("a plain component type can be opted in");
+    world
+        .register_toggleable::<MidEcsTestFlagB>()
+        .expect("a plain component type can be opted in");
+    let first = world.spawn();
+    world.insert_bundle(
+        first,
+        (MidEcsTestHealthStatic { hp: 1 }, MidEcsTestFlagA { v: 10 }),
+    );
+    let second = world.spawn();
+    world.insert_static(second, MidEcsTestHealthStatic { hp: 2 });
+    let third = world.spawn();
+    world.insert_static(third, MidEcsTestFlagA { v: 30 });
     Box::into_raw(Box::new(MidEcsWorld(world)))
 }
 
@@ -10029,6 +10172,282 @@ mod tests {
             }
             free(world);
         }
+    }
+
+    // --- Toggling a component (`mid_ecs_world_set_component_enabled`) ---
+
+    /// The toggle fixture's three entities and its ids.
+    struct ToggleFixture {
+        world: *mut MidEcsWorld,
+        health: u32,
+        flag_a: u32,
+        flag_b: u32,
+        /// `{Health 1, FlagA 10}`, `{Health 2}`, `{FlagA 30}`.
+        entities: [u64; 3],
+    }
+
+    fn toggle_fixture() -> ToggleFixture {
+        let world = mid_ecs_test_toggle_fixture_world_new();
+        let health = static_id(world, "FfiHealthStatic");
+        let archetypes = matching_ids(world, &[health], &[]);
+        let mut with_health: Vec<u64> = archetypes
+            .iter()
+            .flat_map(|&a| entity_ids_of(world, a, health))
+            .collect();
+        with_health.sort_unstable();
+        let flag_a = static_id(world, "FfiFlagA");
+        let only_flag = {
+            let archetypes = matching_ids(world, &[flag_a], &[health]);
+            assert_eq!(archetypes.len(), 1);
+            entity_ids_of(world, archetypes[0], flag_a)[0]
+        };
+        assert_eq!(with_health.len(), 2);
+        // The first entity has both components, so its archetype is the one
+        // that holds `FlagA` and `Health`.
+        let both = matching_ids(world, &[health, flag_a], &[]);
+        assert_eq!(both.len(), 1);
+        let first = entity_ids_of(world, both[0], health)[0];
+        let second = *with_health.iter().find(|&&e| e != first).unwrap();
+        ToggleFixture {
+            world,
+            health,
+            flag_a,
+            flag_b: static_id(world, "FfiFlagB"),
+            entities: [first, second, only_flag],
+        }
+    }
+
+    fn is_enabled(world: *const MidEcsWorld, entity: u64, component: u32) -> Result<bool, i32> {
+        let mut out = true;
+        // SAFETY: `world` is a live handle and `out` is valid for one bool.
+        let status =
+            unsafe { mid_ecs_world_is_component_enabled(world, entity, component, &mut out) };
+        if status == MidEcsStatus::Ok as i32 {
+            Ok(out)
+        } else {
+            Err(status)
+        }
+    }
+
+    #[test]
+    fn set_component_enabled_switches_a_toggleable_component_off_and_on() {
+        let f = toggle_fixture();
+        let [first, second, _] = f.entities;
+        assert_eq!(is_enabled(f.world, first, f.health), Ok(true));
+
+        // SAFETY: `f.world` is a live handle.
+        let off = unsafe { mid_ecs_world_set_component_enabled(f.world, first, f.health, false) };
+        assert_eq!(off, MidEcsStatus::Ok as i32);
+        assert_eq!(is_enabled(f.world, first, f.health), Ok(false));
+        assert_eq!(
+            is_enabled(f.world, second, f.health),
+            Ok(true),
+            "only that entity"
+        );
+        assert_eq!(
+            is_enabled(f.world, first, f.flag_a),
+            Ok(true),
+            "its other component is untouched"
+        );
+
+        // To the Rust-side queries the component is gone; by handle it is not.
+        {
+            // SAFETY: `f.world` is live, and nothing else touches it here.
+            let world = unsafe { &mut *f.world };
+            let seen: Vec<u32> = world
+                .0
+                .query_static::<MidEcsTestHealthStatic>()
+                .map(|(_, h)| h.hp)
+                .collect();
+            assert_eq!(seen, vec![2], "the off component is skipped");
+            assert_eq!(
+                world
+                    .0
+                    .get_static::<MidEcsTestHealthStatic>(Entity::from_ffi(first))
+                    .map(|h| h.hp),
+                Some(1),
+                "and still readable by handle, value kept"
+            );
+        }
+
+        // SAFETY: as above.
+        let on = unsafe { mid_ecs_world_set_component_enabled(f.world, first, f.health, true) };
+        assert_eq!(on, MidEcsStatus::Ok as i32);
+        assert_eq!(is_enabled(f.world, first, f.health), Ok(true));
+        {
+            // SAFETY: as above.
+            let world = unsafe { &mut *f.world };
+            let mut seen: Vec<u32> = world
+                .0
+                .query_static::<MidEcsTestHealthStatic>()
+                .map(|(_, h)| h.hp)
+                .collect();
+            seen.sort_unstable();
+            assert_eq!(seen, vec![1, 2]);
+        }
+        // SAFETY: the handle came from the fixture.
+        unsafe { mid_ecs_world_free(f.world) };
+    }
+
+    #[test]
+    fn setting_the_state_it_already_has_is_ok_and_changes_nothing() {
+        let f = toggle_fixture();
+        let [first, ..] = f.entities;
+        // SAFETY: `f.world` is a live handle for the whole test.
+        unsafe {
+            assert_eq!(
+                mid_ecs_world_set_component_enabled(f.world, first, f.health, true),
+                MidEcsStatus::Ok as i32
+            );
+            assert_eq!(
+                mid_ecs_world_set_component_enabled(f.world, first, f.health, false),
+                MidEcsStatus::Ok as i32
+            );
+            assert_eq!(
+                mid_ecs_world_set_component_enabled(f.world, first, f.health, false),
+                MidEcsStatus::Ok as i32
+            );
+        }
+        assert_eq!(is_enabled(f.world, first, f.health), Ok(false));
+        // SAFETY: the handle came from the fixture.
+        unsafe { mid_ecs_world_free(f.world) };
+    }
+
+    #[test]
+    fn set_component_enabled_reports_each_refusal_with_its_own_status() {
+        let f = toggle_fixture();
+        let [first, second, only_flag] = f.entities;
+        // SAFETY: `f.world` is a live handle for the whole test.
+        unsafe {
+            assert_eq!(
+                mid_ecs_world_set_component_enabled(std::ptr::null_mut(), first, f.health, false),
+                MidEcsStatus::NullPointer as i32
+            );
+            assert_eq!(
+                mid_ecs_world_set_component_enabled(f.world, u64::MAX, f.health, false),
+                MidEcsStatus::NotAlive as i32,
+                "a bogus entity"
+            );
+            assert_eq!(
+                mid_ecs_world_set_component_enabled(f.world, first, 9999, false),
+                MidEcsStatus::NotFound as i32,
+                "a component id that was never registered"
+            );
+            assert_eq!(
+                mid_ecs_world_set_component_enabled(f.world, first, f.flag_a, false),
+                MidEcsStatus::InvalidArgument as i32,
+                "a registered type that was not opted in"
+            );
+            assert_eq!(
+                mid_ecs_world_set_component_enabled(f.world, second, f.flag_b, false),
+                MidEcsStatus::NotFound as i32,
+                "a toggleable type the entity does not hold"
+            );
+            assert_eq!(
+                mid_ecs_world_set_component_enabled(f.world, only_flag, f.health, false),
+                MidEcsStatus::NotFound as i32,
+                "an entity without the component"
+            );
+        }
+        assert_eq!(
+            is_enabled(f.world, first, f.flag_a),
+            Ok(true),
+            "refusals change nothing"
+        );
+        assert_eq!(is_enabled(f.world, first, f.health), Ok(true));
+        // SAFETY: the handle came from the fixture.
+        unsafe { mid_ecs_world_free(f.world) };
+    }
+
+    #[test]
+    fn is_component_enabled_reports_each_refusal_and_leaves_the_output_alone() {
+        let f = toggle_fixture();
+        let [first, _, only_flag] = f.entities;
+        let mut out = true;
+        // SAFETY: `f.world` is live; `out` is valid for one bool.
+        unsafe {
+            assert_eq!(
+                mid_ecs_world_is_component_enabled(std::ptr::null(), first, f.health, &mut out),
+                MidEcsStatus::NullPointer as i32
+            );
+            assert_eq!(
+                mid_ecs_world_is_component_enabled(f.world, first, f.health, std::ptr::null_mut()),
+                MidEcsStatus::NullPointer as i32
+            );
+            assert_eq!(
+                mid_ecs_world_is_component_enabled(f.world, u64::MAX, f.health, &mut out),
+                MidEcsStatus::NotAlive as i32
+            );
+            assert_eq!(
+                mid_ecs_world_is_component_enabled(f.world, first, 9999, &mut out),
+                MidEcsStatus::NotFound as i32
+            );
+            assert_eq!(
+                mid_ecs_world_is_component_enabled(f.world, only_flag, f.health, &mut out),
+                MidEcsStatus::NotFound as i32
+            );
+        }
+        assert!(out, "the output is written only on Ok");
+        // A component of a type that is not toggleable always reads on.
+        assert_eq!(is_enabled(f.world, first, f.flag_a), Ok(true));
+        // SAFETY: the handle came from the fixture.
+        unsafe { mid_ecs_world_free(f.world) };
+    }
+
+    #[test]
+    fn a_component_only_the_typed_api_registered_is_not_reachable_from_c() {
+        struct RustOnly(#[allow(dead_code)] u32);
+        let f = toggle_fixture();
+        // SAFETY: `f.world` is a live handle and nothing else uses it here.
+        let (entity, id) = unsafe {
+            let world = &mut (*f.world).0;
+            world.register_toggleable::<RustOnly>().unwrap();
+            let entity = world.spawn();
+            world.insert_static(entity, RustOnly(1));
+            (
+                entity.as_ffi(),
+                world.archetypes.component_id::<RustOnly>().as_u32(),
+            )
+        };
+        let mut out = true;
+        // SAFETY: `f.world` is live; `out` is valid for one bool.
+        unsafe {
+            assert_eq!(
+                mid_ecs_world_set_component_enabled(f.world, entity, id, false),
+                MidEcsStatus::NotFound as i32,
+                "no C accessor was registered for it"
+            );
+            assert_eq!(
+                mid_ecs_world_is_component_enabled(f.world, entity, id, &mut out),
+                MidEcsStatus::NotFound as i32
+            );
+        }
+        // SAFETY: still a live handle; the Rust side sees the component on.
+        unsafe {
+            assert_eq!(
+                (*f.world)
+                    .0
+                    .is_component_enabled::<RustOnly>(Entity::from_ffi(entity)),
+                Some(true)
+            );
+            mid_ecs_world_free(f.world);
+        }
+    }
+
+    #[test]
+    fn the_raw_enumerations_still_list_an_entity_whose_component_is_off() {
+        let f = toggle_fixture();
+        let [first, ..] = f.entities;
+        // SAFETY: `f.world` is a live handle.
+        unsafe { mid_ecs_world_set_component_enabled(f.world, first, f.health, false) };
+        let archetypes = matching_ids(f.world, &[f.health], &[]);
+        let listed: usize = archetypes
+            .iter()
+            .map(|&a| entity_ids_of(f.world, a, f.health).len())
+            .sum();
+        assert_eq!(listed, 2, "documented: raw spans are not filtered");
+        // SAFETY: the handle came from the fixture.
+        unsafe { mid_ecs_world_free(f.world) };
     }
 }
 

@@ -121,6 +121,38 @@ bool mid_ecs_world_is_disabled(const MidEcsWorld *world, uint64_t entity);
 // queries skip. false on a null world, a dead entity or a bogus value.
 bool mid_ecs_world_is_effectively_disabled(const MidEcsWorld *world, uint64_t entity);
 
+// Switches the Archetype Core component `component_id` of `entity` off
+// (enabled = false) or back on (true) without removing it. To the Rust-side
+// queries a component that is off is absent: the entity is skipped by every
+// term that needs it, and "without" keeps it. Its value and change stamps stay,
+// and the by-handle reads (mid_ecs_world_static_component_read and the like)
+// still see it. Off runs the component's removal hooks and observers and is
+// logged as a removal; on runs the add hooks and observers and stamps the
+// component added and changed. Setting the state it already has is not an
+// error and runs nothing.
+// A component type must be opted in on the Rust side first (World::register_
+// toggleable), which C cannot do: that is a decision of the code that
+// registers the type.
+// The functions that enumerate storage (mid_ecs_world_archetypes_*, the raw
+// spans, mid_ecs_world_static_query_since) do NOT skip off components, as they
+// do not skip disabled entities: ask mid_ecs_world_is_component_enabled for the
+// entity ids they return.
+// Returns, checked in this order: MID_ECS_OK, MID_ECS_NULL_POINTER,
+// MID_ECS_NOT_ALIVE, MID_ECS_NOT_FOUND (the component id was never registered
+// for FFI, or the entity is alive but does not hold the component) or
+// MID_ECS_INVALID_ARGUMENT (the type was not opted in, or is one the engine
+// keeps structure for). Nothing changes on an error.
+int32_t mid_ecs_world_set_component_enabled(MidEcsWorld *world, uint64_t entity, uint32_t component_id, bool enabled);
+
+// Whether `entity` holds Archetype Core component `component_id` and has it
+// switched on, written to *out_enabled (true for a component that is on,
+// including one of a type that is not toggleable; false for one that is off).
+// *out_enabled is written only when this returns MID_ECS_OK.
+// MID_ECS_OK, or MID_ECS_NULL_POINTER (world or out_enabled); MID_ECS_NOT_ALIVE;
+// MID_ECS_NOT_FOUND (the component id was never registered for FFI, or the
+// entity does not hold the component).
+int32_t mid_ecs_world_is_component_enabled(const MidEcsWorld *world, uint64_t entity, uint32_t component_id, bool *out_enabled);
+
 // Number of currently-live entities. 0 on a null world.
 size_t mid_ecs_world_entity_count(const MidEcsWorld *world);
 
@@ -922,6 +954,14 @@ int32_t mid_ecs_test_change_fixture_mutate(MidEcsWorld *world);
 // {Health} (entities 1 and 3, two rows) and {Health, FlagA} (entity 2, one
 // row). The tick is advanced once after building. Never returns NULL.
 MidEcsWorld *mid_ecs_test_write_fixture_world_new(void);
+
+// NOT a real part of the public API. A world for exercising
+// mid_ecs_world_set_component_enabled from C (which cannot opt a type in):
+// "FfiHealthStatic" is registered AND toggleable, "FfiFlagA" is registered but
+// NOT toggleable, and "FfiFlagB" is registered, toggleable and held by no
+// entity (each `{ uint32_t ...; }`). Three entities: {Health 1, FlagA 10},
+// {Health 2}, {FlagA 30}. Never returns NULL.
+MidEcsWorld *mid_ecs_test_toggle_fixture_world_new(void);
 
 // NOT a real part of the public API (and only in a `reflect` build). A world
 // for exercising mid_ecs_world_query_json: a registry holding two components,

@@ -49,6 +49,29 @@ static int u32_of(const MidEcsWorld *world, uint32_t component, uint64_t entity,
     return 0;
 }
 
+// The entity whose `component` value (its first 4 bytes, a uint32_t) is
+// `value`, found through the archetypes that hold the component. Returns 1 and
+// sets *out if there is one, else 0.
+static int entity_with_u32(const MidEcsWorld *world, uint32_t component, uint32_t value, uint64_t *out) {
+    uint32_t archetypes[8];
+    int32_t n = mid_ecs_world_archetypes_matching_static(world, &component, 1, NULL, 0, NULL, 0, archetypes, 8);
+    for (int32_t i = 0; i < n; i++) {
+        uint64_t ids[8];
+        MidEcsFfiSpan span;
+        int32_t count = mid_ecs_world_static_component_entity_ids(world, archetypes[i], component, ids, 8);
+        if (count < 0 || mid_ecs_world_static_component_raw_span(world, archetypes[i], component, &span) != MID_ECS_OK) {
+            continue;
+        }
+        for (int32_t r = 0; r < count; r++) {
+            if (*(const uint32_t *)((const uint8_t *)span.ptr + (size_t)r * span.stride) == value) {
+                *out = ids[r];
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 #ifdef MID_ECS_REFLECT
 // The n-th (from 0) `"entity":<digits>` in a query reply, as a number.
 static uint64_t nth_entity(const char *json, int n) {
@@ -1698,6 +1721,65 @@ int main(void) {
                   && mid_ecs_world_set_disabled(dw, top, false) == MID_ECS_NOT_ALIVE,
               "a despawned entity reads as not disabled, and set_disabled on it is MID_ECS_NOT_ALIVE");
         mid_ecs_world_free(dw);
+    }
+
+    // ---- Switching a component off ----
+    {
+        MidEcsWorld *tw = mid_ecs_test_toggle_fixture_world_new();
+        uint32_t t_health = mid_ecs_world_lookup_ffi_static_component_id(tw, "FfiHealthStatic");
+        uint32_t t_flag_a = mid_ecs_world_lookup_ffi_static_component_id(tw, "FfiFlagA");
+        uint32_t t_flag_b = mid_ecs_world_lookup_ffi_static_component_id(tw, "FfiFlagB");
+        CHECK(t_health != MID_ECS_INVALID_ID && t_flag_a != MID_ECS_INVALID_ID && t_flag_b != MID_ECS_INVALID_ID,
+              "toggle fixture: FfiHealthStatic / FfiFlagA / FfiFlagB resolve");
+        uint64_t t_first = 0, t_second = 0, t_flag_only = 0;
+        CHECK(entity_with_u32(tw, t_health, 1, &t_first) && entity_with_u32(tw, t_health, 2, &t_second)
+                  && entity_with_u32(tw, t_flag_a, 30, &t_flag_only),
+              "toggle fixture: the three entities are found by value");
+
+        bool on = false;
+        CHECK(mid_ecs_world_is_component_enabled(tw, t_first, t_health, &on) == MID_ECS_OK && on,
+              "a component is on until it is switched off");
+        CHECK(mid_ecs_world_set_component_enabled(tw, t_first, t_health, false) == MID_ECS_OK,
+              "set_component_enabled(false) switches a toggleable component off");
+        on = true;
+        CHECK(mid_ecs_world_is_component_enabled(tw, t_first, t_health, &on) == MID_ECS_OK && !on,
+              "it then reads off");
+        CHECK(mid_ecs_world_is_component_enabled(tw, t_second, t_health, &on) == MID_ECS_OK && on
+                  && mid_ecs_world_is_component_enabled(tw, t_first, t_flag_a, &on) == MID_ECS_OK && on,
+              "another entity's component, and the same entity's other component, are untouched");
+
+        uint32_t value = 0;
+        CHECK(u32_of(tw, t_health, t_first, &value) && value == 1,
+              "the raw spans still hold the off component's value (they are not filtered)");
+
+        CHECK(mid_ecs_world_set_component_enabled(tw, t_first, t_health, false) == MID_ECS_OK
+                  && mid_ecs_world_is_component_enabled(tw, t_first, t_health, &on) == MID_ECS_OK && !on,
+              "switching off an already off component is MID_ECS_OK and changes nothing");
+        CHECK(mid_ecs_world_set_component_enabled(tw, t_first, t_health, true) == MID_ECS_OK
+                  && mid_ecs_world_is_component_enabled(tw, t_first, t_health, &on) == MID_ECS_OK && on,
+              "set_component_enabled(true) switches it back on");
+        CHECK(u32_of(tw, t_health, t_first, &value) && value == 1,
+              "and the value survived the round trip");
+
+        CHECK(mid_ecs_world_set_component_enabled(NULL, t_first, t_health, false) == MID_ECS_NULL_POINTER
+                  && mid_ecs_world_is_component_enabled(NULL, t_first, t_health, &on) == MID_ECS_NULL_POINTER
+                  && mid_ecs_world_is_component_enabled(tw, t_first, t_health, NULL) == MID_ECS_NULL_POINTER,
+              "a NULL world or a NULL out pointer is MID_ECS_NULL_POINTER");
+        CHECK(mid_ecs_world_set_component_enabled(tw, 0xFFFFFFFFFFFFFFFFull, t_health, false) == MID_ECS_NOT_ALIVE
+                  && mid_ecs_world_is_component_enabled(tw, 0xFFFFFFFFFFFFFFFFull, t_health, &on) == MID_ECS_NOT_ALIVE,
+              "a bogus entity is MID_ECS_NOT_ALIVE");
+        CHECK(mid_ecs_world_set_component_enabled(tw, t_first, 9999, false) == MID_ECS_NOT_FOUND
+                  && mid_ecs_world_is_component_enabled(tw, t_first, 9999, &on) == MID_ECS_NOT_FOUND,
+              "an unregistered component id is MID_ECS_NOT_FOUND");
+        CHECK(mid_ecs_world_set_component_enabled(tw, t_first, t_flag_a, false) == MID_ECS_INVALID_ARGUMENT
+                  && mid_ecs_world_is_component_enabled(tw, t_first, t_flag_a, &on) == MID_ECS_OK && on,
+              "a registered type that was not opted in is MID_ECS_INVALID_ARGUMENT and stays on");
+        CHECK(mid_ecs_world_set_component_enabled(tw, t_second, t_flag_b, false) == MID_ECS_NOT_FOUND
+                  && mid_ecs_world_set_component_enabled(tw, t_flag_only, t_health, false) == MID_ECS_NOT_FOUND,
+              "a component the entity does not hold is MID_ECS_NOT_FOUND");
+        CHECK(mid_ecs_world_is_component_enabled(tw, t_first, t_health, &on) == MID_ECS_OK && on,
+              "none of the refusals changed anything");
+        mid_ecs_world_free(tw);
     }
 
 #ifdef MID_ECS_REFLECT

@@ -25,7 +25,9 @@ pub(super) const METHODS: &[Method] = &[
         // No `added`/`changed`/`since` and no `offset`/`limit`: a watch
         // reports changes itself, over every match. `include_disabled` is
         // kept: it decides which entities are matches at all, and a watch
-        // reports an entity that is disabled as one that left.
+        // reports an entity that is disabled as one that left. So is
+        // `include_toggled`, for the same reason: a component switched off
+        // makes an entity leave a query that needs it.
         params: &[
             optional("with"),
             optional("without"),
@@ -33,6 +35,7 @@ pub(super) const METHODS: &[Method] = &[
             optional("select"),
             optional("has"),
             optional("include_disabled"),
+            optional("include_toggled"),
         ],
         run: watch_query,
     },

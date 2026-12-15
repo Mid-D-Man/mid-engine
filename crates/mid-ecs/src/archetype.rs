@@ -125,6 +125,12 @@ mod iter_mut;
 // the iterators above: it walks `Archetypes::archetypes` and `Archetype`'s
 // fields, which are private to this module.
 mod stats;
+// The off bits of toggleable components (gap 6b), a child module for the
+// same reason: it adds methods to the private `Table` and `Archetypes`.
+mod toggle_match;
+mod toggle_store;
+pub(crate) use toggle_match::Seg;
+pub(crate) use toggle_store::OffBits;
 
 /// Dense identifier for one archetype (one exact component-type set).
 /// `ArchetypeId(0)` is always the empty archetype — every entity starts
@@ -265,6 +271,11 @@ pub(crate) struct Table {
     /// pushed, migrated, or swap-removed. See `tick.rs`.
     ticks: SparseSet<ComponentId, Interior<Vec<ComponentTicks>>>,
     entities: Vec<Entity>,
+    /// Per toggleable column, which rows have it switched off (gap 6b,
+    /// `archetype/toggle_store.rs`). Holds an entry only while some row of
+    /// that column is off, so it is empty in a world that never toggles.
+    /// Moves with the row at every place a row enters or leaves the table.
+    off: SparseSet<ComponentId, OffBits>,
 }
 
 impl Table {
@@ -273,6 +284,7 @@ impl Table {
             columns: SparseSet::new(),
             ticks: SparseSet::new(),
             entities: Vec::new(),
+            off: SparseSet::new(),
         }
     }
 
@@ -293,6 +305,8 @@ impl Table {
         for (_, ticks) in self.ticks.iter_mut() {
             ticks.swap_remove(row);
         }
+        // The row's off bits leave with it (a despawn keeps none).
+        drop(self.take_toggles(row, last));
         self.entities.swap_remove(row);
         if row == last {
             None
@@ -625,6 +639,18 @@ pub(crate) struct Archetypes {
     /// looking the archetype up. Ids are handed out one after another and
     /// archetypes are never removed, so index `n` is archetype `n`.
     hide_masks: Vec<u8>,
+    /// Which component ids were registered toggleable (`toggle_store.rs`),
+    /// indexed by the id's number; ids past the end are not toggleable.
+    toggleable: Vec<bool>,
+    /// The types registered toggleable, whether or not they have an id here
+    /// yet: a type kept in the Sparse Shell never gets one, and a type no
+    /// entity holds yet gets its id (and its flag in `toggleable`) when it is
+    /// first used.
+    toggle_types: TypeIdMap<()>,
+    /// Whether any toggleable component has ever been switched off. Only
+    /// goes from `false` to `true`; while it is `false` every query runs
+    /// exactly the code it ran before toggles existed.
+    any_off: bool,
 }
 
 const EMPTY_ARCHETYPE: ArchetypeId = ArchetypeId(0);
@@ -662,6 +688,9 @@ impl Archetypes {
             hide_ids: [None; 2],
             any_hidden: false,
             hide_masks: vec![0],
+            toggleable: Vec::new(),
+            toggle_types: TypeIdMap::default(),
+            any_off: false,
         }
     }
 
@@ -681,6 +710,9 @@ impl Archetypes {
                 crate::disabled::HIDE_OWN => self.hide_ids[0] = Some(id),
                 crate::disabled::HIDE_INHERITED => self.hide_ids[1] = Some(id),
                 _ => {}
+            }
+            if self.toggle_types.contains_key(&type_id) {
+                self.mark_toggleable(id);
             }
             id
         }
@@ -800,8 +832,8 @@ impl Archetypes {
     /// treated as a broken invariant.
     pub(crate) fn iter<T: 'static>(&self) -> Iter1<'_, T> {
         let id = self.existing_component_id::<T>();
-        let matched: Vec<ArchetypeId> = match id {
-            Some(id) => self.archetypes_visible_with(id).collect(),
+        let matched: Vec<Seg> = match id {
+            Some(id) => self.matched_one(id),
             None => Vec::new(),
         };
         Iter1::new(self, id, matched)
@@ -822,15 +854,8 @@ impl Archetypes {
         let ids = self
             .existing_component_id::<A>()
             .zip(self.existing_component_id::<B>());
-        let matched: Vec<ArchetypeId> = match ids {
-            Some((a_id, b_id)) => self
-                .archetypes_visible_with(a_id)
-                .filter(|&archetype_id| {
-                    self.archetypes
-                        .get(archetype_id)
-                        .is_some_and(|archetype| archetype.component_ids.contains(&b_id))
-                })
-                .collect(),
+        let matched: Vec<Seg> = match ids {
+            Some((a_id, b_id)) => self.matched_two(a_id, b_id),
             None => Vec::new(),
         };
         Iter2::new(self, ids, matched)
@@ -1269,12 +1294,16 @@ impl Archetypes {
                 .push(moved_ticks);
         }
         let old_last = from_archetype.table.entities.len() - 1;
+        let toggles = from_archetype
+            .table
+            .take_toggles(from_location.row, old_last);
         from_archetype.table.entities.swap_remove(from_location.row);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
         to_archetype.table.entities.push(entity);
+        to_archetype.table.put_toggles(new_row, toggles);
         ensure_column(&mut to_archetype.table.columns, component_id, || {
             Box::<Vec<T>>::default()
         });
@@ -1411,12 +1440,16 @@ impl Archetypes {
                 .push(moved_ticks);
         }
         let old_last = from_archetype.table.entities.len() - 1;
+        let toggles = from_archetype
+            .table
+            .take_toggles(from_location.row, old_last);
         from_archetype.table.entities.swap_remove(from_location.row);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
         to_archetype.table.entities.push(entity);
+        to_archetype.table.put_toggles(new_row, toggles);
 
         self.locations.insert(
             entity,
@@ -1583,12 +1616,16 @@ impl Archetypes {
                 .push(moved_ticks);
         }
         let old_last = from_archetype.table.entities.len() - 1;
+        let toggles = from_archetype
+            .table
+            .take_toggles(from_location.row, old_last);
         from_archetype.table.entities.swap_remove(from_location.row);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
         to_archetype.table.entities.push(entity);
+        to_archetype.table.put_toggles(new_row, toggles);
         bundle.push_into(&mut to_archetype.table, &ids, tick);
 
         self.locations.insert(
@@ -1685,12 +1722,16 @@ impl Archetypes {
         let result = B::take_direct(&mut from_archetype.table, &ids, from_location.row);
 
         let old_last = from_archetype.table.entities.len() - 1;
+        let toggles = from_archetype
+            .table
+            .take_toggles(from_location.row, old_last);
         from_archetype.table.entities.swap_remove(from_location.row);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
         to_archetype.table.entities.push(entity);
+        to_archetype.table.put_toggles(new_row, toggles);
 
         self.locations.insert(
             entity,
