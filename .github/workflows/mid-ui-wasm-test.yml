@@ -43,6 +43,14 @@ jobs:
           set -o pipefail
           cargo test --no-default-features --color=never --no-fail-fast 2>&1 | tee ../../logic-raw.txt
 
+      # The text path: a real file, a real font and the engine's own picture. The published dixscript
+      # needs rustc 1.85, past the workspace floor; @stable is always past that.
+      - name: Native logic and text tests (with DixScript)
+        working-directory: web/mid-ui-wasm
+        run: |
+          set -o pipefail
+          cargo test --color=never --no-fail-fast 2>&1 | tee -a ../../logic-raw.txt
+
       - name: Render module tests (node)
         run: |
           set -o pipefail
@@ -101,6 +109,14 @@ jobs:
             echo "- wasm: ${raw} bytes raw, ${gz} bytes gzip -9"
             echo "- glue: $(stat -c %s web/mid-ui-wasm/pkg/mid_ui_wasm.js) bytes"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # The module the page loads, called from Node: fonts in by name, the text built, the picture out. The only test that runs the wasm
+      # exports themselves (the native tests cannot reach them); its first run found a wrapping bug that no native test had.
+      - name: Build the same module for Node
+        run: wasm-pack build web/mid-ui-wasm --target nodejs --release --out-dir pkg-node
+
+      - name: Smoke test the module from Node
+        run: MID_UI_WASM_PKG=web/mid-ui-wasm/pkg-node/mid_ui_wasm.js node --test web/ui/wasm.smoke.test.mjs
 
       - name: Upload package
         uses: actions/upload-artifact@v4
