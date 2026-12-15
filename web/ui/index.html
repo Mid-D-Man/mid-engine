@@ -24,6 +24,9 @@
   .stage { overflow: auto; background: repeating-conic-gradient(#11161d 0% 25%, #0d1117 0% 50%) 0 0 / 16px 16px; border-radius: 6px; }
   canvas { display: block; max-width: 100%; height: auto; cursor: default; }
   #error { display: none; margin-top: 0.75rem; padding: 0.6rem 0.8rem; border: 1px solid var(--fail); border-radius: 6px; color: var(--fail); font-family: var(--font-mono); font-size: 0.8rem; white-space: pre-wrap; }
+  #textLog { margin-top: 0.5rem; }
+  #textLog summary { cursor: pointer; color: var(--text-muted); font-size: 0.8rem; }
+  #textLog pre { margin: 0.5rem 0 0; padding: 0.6rem; background: var(--bg); border: 1px solid var(--border-alt); border-radius: 6px; max-height: 12rem; overflow: auto; font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); white-space: pre-wrap; }
   #debug { display: none; margin-top: 0.5rem; }
   #debug summary { cursor: pointer; color: var(--text-muted); font-size: 0.8rem; }
   #debug pre { margin: 0.5rem 0 0; padding: 0.6rem; background: var(--bg); border: 1px solid var(--border-alt); border-radius: 6px; max-height: 18rem; overflow: auto; font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted); }
@@ -57,8 +60,10 @@
   <div class="page-head">
     <h1>🧩 UI Playground</h1>
     <p>Edit a <code>.mxui</code> file and watch <code>mid-ui</code> load, lay out and paint it. The
-       parser, layout, hit testing and draw list all run in WebAssembly; this page only
-       paints the draw list on a canvas.</p>
+       parser, layout, hit testing and draw list all run in WebAssembly. With <em>engine text</em> on and
+       fonts in the file, the engine's own text stack measures the text and its CPU backend draws the
+       whole picture, glyphs included; this page only puts those pixels on a canvas. With it off, this
+       page paints the draw list with Canvas 2D and the browser's text.</p>
   </div>
 
   <div id="fatal"></div>
@@ -72,29 +77,35 @@
           <option value="row_weights.mxui">row_weights.mxui — fill weights 1:3</option>
           <option value="minimal_table.mxui">minimal_table.mxui — root as a table</option>
           <option value="hud.mxui">hud.mxui — small HUD</option>
+          <option value="text.mxui">text.mxui — styled text, drawn by the engine</option>
         </select>
         <label for="vw">Viewport</label>
         <input type="number" id="vw" min="1" max="4096" value="800"> ×
         <input type="number" id="vh" min="1" max="4096" value="600">
       </div>
+      <div class="row">
+        <label for="engine"><input type="checkbox" id="engine" checked> Engine text (CPU backend)</label>
+      </div>
       <textarea id="source" spellcheck="false" aria-label=".mxui source"></textarea>
       <div id="error" role="alert"></div>
       <details id="debug"><summary>What the parser returned</summary><pre id="debugText"></pre></details>
+      <details id="textLog"><summary id="textSummary">Engine text</summary><pre id="textText"></pre></details>
     </div>
 
     <div class="panel">
       <div class="stage"><canvas id="canvas" width="800" height="600"></canvas></div>
       <div class="status" id="status">loading…</div>
       <pre id="nodes"></pre>
-      <div class="note">Text is drawn by this page on top of the draw list: the core has no text
-        backend yet. Hover a button to see hit testing; labels and panels let the pointer through.</div>
+      <div class="note">With engine text off, text is drawn by this page with the browser's fonts, buttons
+        centered; the engine's text is left aligned at the top of its box until widgets exist, so the
+        two differ. Hover a button to see hit testing; labels and panels let the pointer through.</div>
     </div>
   </div>
 
 </div>
 
 <script type="module">
-import { paint, toViewport } from './render.js';
+import { fontUrl, paint, paintEngine, toViewport } from './render.js';
 
 const $ = (id) => document.getElementById(id);
 const sizes = {
@@ -102,6 +113,7 @@ const sizes = {
   'row_weights.mxui': [250, 100],
   'minimal_table.mxui': [200, 100],
   'hud.mxui': [320, 200],
+  'text.mxui': [420, 240],
 };
 
 let wasm = null;
@@ -110,6 +122,9 @@ let nodes = [];
 let list = [];
 let hover = null;
 let debounce = 0;
+let loadToken = 0;
+let textMode = { engine: false, reason: 'not built yet' };
+const fontCache = new Map(); // font name -> Promise<Uint8Array>
 
 function fatal(message) {
   $('app').style.display = 'none';
@@ -124,12 +139,59 @@ function viewport() {
   return [w, h];
 }
 
+// The engine's picture when it is on and was built; false when the page has to paint it with Canvas 2D instead.
+function renderEngine(ctx, w, h) {
+  if (!$('engine').checked || !textMode.engine || !pg.has_text()) return false;
+  let rgba;
+  try { rgba = pg.render_rgba(w, h); } catch (e) { textMode = { engine: false, reason: String(e && e.message ? e.message : e) }; return false; }
+  return paintEngine(ctx, w, h, rgba, hover);
+}
+
 function render() {
   const [w, h] = viewport();
   const canvas = $('canvas');
   if (canvas.width !== w) canvas.width = w;
   if (canvas.height !== h) canvas.height = h;
-  paint(canvas.getContext('2d'), w, h, list, nodes, hover);
+  const ctx = canvas.getContext('2d');
+  if (!renderEngine(ctx, w, h)) paint(ctx, w, h, list, nodes, hover);
+  showTextMode();
+}
+
+function showTextMode() {
+  const on = $('engine').checked && textMode.engine;
+  const info = on && pg ? JSON.parse(pg.render_info_json()) : null;
+  $('textSummary').textContent = on
+    ? `Engine text: on (${info.glyphs} glyphs drawn${info.left_out ? `, ${info.left_out} left out` : ''}${info.dropped ? `, ${info.dropped} dropped` : ''})`
+    : `Engine text: off (${$('engine').checked ? textMode.reason : 'switched off here'})`;
+}
+
+// Fetches the fonts the file asks for (once for each name) and builds the engine's text from them. Never throws: what went wrong is
+// the reason the page paints with the browser's text instead.
+async function prepareText(next) {
+  let needs;
+  try { needs = JSON.parse(next.font_needs_json()); } catch (e) { return { engine: false, reason: String(e && e.message ? e.message : e), lines: [] }; }
+  if (!needs.length) return { engine: false, reason: 'the file lists no fonts (a fonts:: list)', lines: [] };
+  const lines = [];
+  for (const need of needs) {
+    const url = fontUrl(need.name);
+    if (url === null) { lines.push(`font '${need.id}': '${need.name}' goes up a directory; not fetched`); continue; }
+    if (!fontCache.has(need.name)) {
+      fontCache.set(need.name, fetch(url).then((r) => {
+        if (!r.ok) throw new Error(`${url}: HTTP ${r.status}`);
+        return r.arrayBuffer();
+      }).then((b) => new Uint8Array(b)));
+    }
+    try { next.set_font(need.name, await fontCache.get(need.name)); } catch (e) {
+      fontCache.delete(need.name);
+      lines.push(`font '${need.id}': ${String(e && e.message ? e.message : e)}`);
+    }
+  }
+  try {
+    lines.push(...JSON.parse(next.build_text(14)));
+    return { engine: true, reason: '', lines };
+  } catch (e) {
+    return { engine: false, reason: String(e && e.message ? e.message : e), lines };
+  }
 }
 
 function describeNodes() {
@@ -151,16 +213,21 @@ function relayout() {
   nodes = JSON.parse(pg.describe_json());
   list = JSON.parse(pg.draw_list_json());
   hover = null;
-  $('status').innerHTML = `<b>${pg.node_count()}</b> nodes · <b>${list.length}</b> draw commands · viewport <b>${w}×${h}</b>`;
+  $('status').innerHTML = `<b>${pg.node_count()}</b> nodes · <b>${list.length}</b> draw commands · viewport <b>${w}×${h}</b>${$('engine').checked && textMode.engine ? ' · text by the engine' : ''}`;
   describeNodes();
   render();
 }
 
-function load() {
+async function load() {
+  const token = ++loadToken;
   try {
     const next = new wasm.Playground($('source').value);
+    const text = await prepareText(next);
+    if (token !== loadToken) { next.free(); return; } // a newer edit started while fonts were fetched
     if (pg) pg.free();
     pg = next;
+    textMode = text;
+    $('textText').textContent = text.lines.join('\n');
     $('error').style.display = 'none';
     $('debug').style.display = 'none';
   } catch (e) {
@@ -182,12 +249,13 @@ async function loadExample(name) {
   $('source').value = await response.text();
   const size = sizes[name];
   if (size) { $('vw').value = size[0]; $('vh').value = size[1]; }
-  load();
+  await load();
 }
 
 $('example').addEventListener('change', (e) => loadExample(e.target.value).catch((err) => fatal(err.message)));
 $('source').addEventListener('input', () => { clearTimeout(debounce); debounce = setTimeout(load, 300); });
 for (const id of ['vw', 'vh']) $(id).addEventListener('input', () => { if (pg) relayout(); });
+$('engine').addEventListener('change', () => { if (pg) render(); });
 
 $('canvas').addEventListener('pointermove', (e) => {
   if (!pg) return;

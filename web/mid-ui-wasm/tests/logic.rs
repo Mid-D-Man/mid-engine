@@ -176,3 +176,38 @@ fn describe_json_free_function_matches_the_core_method() {
     let core = Core::new(loaded);
     assert_eq!(from_fn, core.describe_json());
 }
+
+#[test]
+fn content_commands_serialize_with_their_key_and_box() {
+    let list = [DrawCmd::Content { key: mid_ui::ContentKey(7), rect: Rect::new(1.5, 2.0, 30.0, 10.0) }];
+    let v = parse(&draw_list_json(&list));
+    assert_eq!(v, json!([{ "t": "content", "k": 7, "x": 1.5, "y": 2, "w": 30, "h": 10 }]));
+}
+
+#[test]
+fn unpremultiply_gives_straight_alpha_bytes() {
+    use mid_ui_wasm::text::unpremultiply;
+    // No alpha stays as it is, full alpha is unchanged, and the rest is divided by its alpha, rounded to nearest and capped.
+    let mut px = [0, 0, 0, 0, 10, 20, 30, 255, 64, 32, 0, 128, 100, 100, 100, 100, 1, 1, 1, 2, 200, 0, 0, 100];
+    unpremultiply(&mut px);
+    assert_eq!(&px[0..4], &[0, 0, 0, 0]);
+    assert_eq!(&px[4..8], &[10, 20, 30, 255]);
+    assert_eq!(&px[8..12], &[128, 64, 0, 128], "64 over 128 of 255 is 127.5, which rounds up; 32 is 64.25");
+    assert_eq!(&px[12..16], &[255, 255, 255, 100], "100 over 100 of 255 is full");
+    assert_eq!(&px[16..20], &[128, 128, 128, 2], "1 over 2 of 255 rounds to 128");
+    assert_eq!(&px[20..24], &[255, 0, 0, 100], "a channel larger than its alpha is capped, as a corrupt pixel would be");
+    // A length that is not a multiple of four leaves the tail alone.
+    let mut odd = [64, 32, 0, 128, 9, 9];
+    unpremultiply(&mut odd);
+    assert_eq!(odd, [128, 64, 0, 128, 9, 9]);
+}
+
+#[test]
+fn a_core_with_no_text_has_none_and_draws_no_picture() {
+    use mid_ui_wasm::text::MAX_SIDE;
+    let mut core = sample();
+    assert!(!core.has_text());
+    assert_eq!(core.render_rgba(10, 10, 0), None);
+    assert_eq!(parse(&core.render_info_json()), json!({ "glyphs": 0, "left_out": 0, "dropped": 0 }));
+    assert_eq!(MAX_SIDE, 4096);
+}

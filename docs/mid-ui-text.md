@@ -58,11 +58,12 @@ and glyphs; the playground itself is not wired yet (below).
 **What it does:** `TextBook` (a `FontLibrary` and one span list for each key): `add`, `plain`, `spans`, `len`, `is_empty`,
 `library`, `fonts`, and `impl Measure<R>` for `f32` and `f64`. Keys count up from zero in the order spans are added.
 
-**Tests:** `tests/book.rs`, 9 tests on a font written for the test (a pixel a letter at an em of 10, a line 11 high): the
+**Tests:** `tests/book.rs`, 10 tests on a font written for the test (a pixel a letter at an em of 10, a line 11 high): the
 three numbers of "ab cd efg" worked out by hand over ten widths (infinite, 9, 8, 5, 4, 0, negative, NaN); hard breaks and
 an empty line; spans of two sizes; keys the book does not have; a span in a font that is not loaded; the order of keys; the `f64`
 measure; and the solver on a real tree: a Fit leaf as big as its text, a fixed-width leaf wrapping to two lines, and padding
-coming off the width the text wraps in [run].
+coming off the width the text wraps in, and a Fit leaf with fractional padding (four fonts of odd advances, eight paddings) staying on
+one line [run].
 
 ### `paint.rs`
 
@@ -126,6 +127,16 @@ repeated or misspelled; no text node at all; and source DixScript refuses [run].
 - The first version of `DrawCmd::Content` carried the node's whole rectangle. It carries the content box (the rectangle less
   padding) instead, which is the width the solver gave `wrapped_height`, so a padded node's text wraps where its height was
   measured. Found by reading `solve.rs` before this crate was written, and pinned by a test with padding on each side [src].
+
+### `book.rs`
+
+- **A Fit leaf with fractional padding wrapped onto two lines (found 2026-12-11, fixed in `mid-text`).** The first run of the
+  playground's wasm module drew "Engine text" and a footer on two lines. The solver adds the padding to the measured width and
+  takes it off again to find the width the text wraps in; in f32 that comes back an ulp narrower for some values, and the last word
+  no longer fit. The tests of this crate used pixel-exact fonts, where the sums are exact, so none saw it. A test with fractional
+  advances and paddings (`a_fit_leaf_with_fractional_padding_stays_on_one_line`) failed first (a 137 unit font, 0.3 px of
+  padding, a height of 22.6 for one line of 11), then `wrap` got its rounding slack (`docs/mid-text.md`, section `layout.rs`) and
+  it passes. The measure and the paint were never at fault: both use the same layout, and it was the width they were given.
 
 ### `mdix.rs`
 

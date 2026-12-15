@@ -2,7 +2,7 @@
 name        = "mid-ui-wasm"
 version     = "0.1.0"
 edition     = "2021"
-description = "WASM bindings for the site's mid-ui playground (web/ui/) — a thin wrapper over mid-ui and mid-ui-mxui, no UI logic of its own"
+description = "WASM bindings for the site's mid-ui playground (web/ui/): a thin wrapper over mid-ui, mid-ui-mxui and mid-ui-text, no UI logic of its own"
 publish     = false
 
 [lib]
@@ -10,12 +10,18 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default   = ["dixscript"]
-dixscript = ["mid-ui-mxui/dixscript"]
+# Reading a .mxui file, and the fonts, styles and spans in it (the same file, mid-text-mdix).
+dixscript = ["mid-ui-mxui/dixscript", "mid-ui-text/mdix", "dep:mid-text-mdix"]
 
 [dependencies]
-mid-ui       = { path = "../../crates/mid-ui" }
-mid-ui-mxui  = { path = "../../crates/mid-ui-mxui", default-features = false }
-wasm-bindgen = "0.2"
+mid-ui        = { path = "../../crates/mid-ui" }
+mid-ui-mxui   = { path = "../../crates/mid-ui-mxui", default-features = false }
+mid-ui-text   = { path = "../../crates/mid-ui-text", default-features = false }
+mid-text      = { path = "../../crates/mid-text" }
+mid-text-mdix = { path = "../../crates/mid-text-mdix", optional = true }
+mid-paint-cpu = { path = "../../crates/mid-paint-cpu" }
+mid-raster    = { path = "../../crates/mid-raster" }
+wasm-bindgen  = "0.2"
 console_error_panic_hook = "0.1"
 
 [dev-dependencies]

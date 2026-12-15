@@ -1,0 +1,57 @@
+// Brought to u by MidManStudio
+// Styled text in one .mdix file: the tree, the font, the styles and the spans. In the playground (web/ui) the engine's own text stack
+// measures and draws it; the page fetches DejaVuSans (the raw block named below) and hands its bytes to the engine.
+// Plain keys first, group arrays after: DixScript 1.0.0 drops the whole data section when a plain key follows a group array.
+
+@CONFIG(
+  version  -> "1.0.0"
+  author   -> "MidManStudio"
+  features -> "quickfuncs,enums,data"
+)
+
+@ENUMS(
+  UiAnchor { TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight }
+  UiFlow   { Stack, Row, Column }
+)
+
+@QUICKFUNCS(
+  ~box<object>(_id<string>, _anchor<enum>, _flow<enum>, _width, _height, _pad, _bg, _children<array>) {
+    return { id = _id, anchor = _anchor, flow = _flow, width = _width, height = _height, padding = _pad, background = _bg, children = _children }
+  }
+  // A text that is as big as its spans, or wraps in a width and is as high as its lines.
+  ~note<object>(_id<string>, _spans<string>) { return { id = _id, spans = _spans, width = "fit", height = "fit", padding = 4 } }
+  ~para<object>(_id<string>, _width, _spans<string>) { return { id = _id, spans = _spans, width = _width, height = "fit", padding = 4 } }
+
+  // The pieces of a list of spans: one function for each style, and `plain` for the pieces with none.
+  ~plain<object>(t<string>) { return { text = t } }
+  ~key<object>(t<string>)   { return { text = t, style = "key" } }
+  ~bad<object>(t<string>)   { return { text = t, style = "bad" } }
+  ~big<object>(t<string>)   { return { text = t, style = "big" } }
+  ~dim<object>(t<string>)   { return { text = t, style = "dim" } }
+  ~gone<object>(t<string>)  { return { text = t, style = "gone" } }
+)
+
+@DATA(
+  fonts::
+    { id = "ui", source_raw = "DejaVuSans" }
+
+  styles::
+    { id = "key",  color = #ffc040, underline = true },
+    { id = "bad",  color = #ff7b72, highlight = #5c1a1a99 },
+    { id = "big",  color = #ffffff, scale = 1.6 },
+    { id = "dim",  color = #8b949e, scale = 0.85 },
+    { id = "gone", color = #8b949e, strike = true }
+
+  root::
+    box("panel", UiAnchor.TopLeft, UiFlow.Column, 420, 240, 12, #161b22, [
+      note("heading", "heading"),
+      note("hint", "hint"),
+      para("body", 380, "body"),
+      note("footer", "footer")
+    ])
+
+  heading:: big("Engine text")
+  hint::    plain("Press "), key("Esc"), plain(" to pause")
+  body::    plain("This paragraph wraps inside a box 380 pixels wide, and a word may run through "), bad("several"), plain(" spans. A "), gone("struck"), plain(" word and an "), key("underlined"), plain(" one sit on the same lines as the rest.")
+  footer::  dim("drawn by mid-ui-text through the CPU backend")
+)

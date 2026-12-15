@@ -8,20 +8,53 @@
 use mid_ui::{draw, hit, layout, DrawCmd, Point, Size};
 use mid_ui_mxui::Loaded;
 
+use crate::text::{render_rgba, TextState};
+
 /// A loaded `.mxui` tree plus the operations the page calls on it.
 pub struct Core {
     loaded: Loaded<f32>,
+    text: Option<TextState>,
 }
 
 impl Core {
-    /// Wraps a loaded file.
+    /// Wraps a loaded file. It has no text until [`Core::build_text`] gives it some.
     pub fn new(loaded: Loaded<f32>) -> Self {
-        Self { loaded }
+        Self { loaded, text: None }
     }
 
-    /// Computes rectangles for a viewport.
+    /// Computes rectangles for a viewport. With text built, the solver is told how big each leaf's text is; without, text has no size.
     pub fn layout(&mut self, width: f32, height: f32) {
-        layout::compute(&mut self.loaded.tree, Size::new(width, height));
+        let viewport = Size::new(width, height);
+        match &self.text {
+            Some(t) => layout::compute_with(&mut self.loaded.tree, viewport, &t.book),
+            None => layout::compute(&mut self.loaded.tree, viewport),
+        }
+    }
+
+    /// Whether text was built, so [`Core::render_rgba`] has something to draw with.
+    pub fn has_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// Builds the text of the file (see [`crate::text::build_text`]) and keeps it. The lines are what building reported.
+    #[cfg(feature = "dixscript")]
+    pub fn build_text(&mut self, source: &str, provided: &std::collections::HashMap<String, Vec<u8>>, size: f32, color: u32) -> Result<Vec<String>, String> {
+        let state = crate::text::build_text(&mut self.loaded, source, provided, size, color)?;
+        let events = state.events.clone();
+        self.text = Some(state);
+        Ok(events)
+    }
+
+    /// The picture of the last layout drawn by the CPU backend, as straight RGBA bytes (see [`crate::text::render_rgba`]). `None` with no
+    /// text built or a side out of range.
+    pub fn render_rgba(&mut self, width: u32, height: u32, background: u32) -> Option<Vec<u8>> {
+        render_rgba(&self.loaded.tree, self.text.as_mut()?, width, height, background)
+    }
+
+    /// What the last picture cost, as `{"glyphs","left_out","dropped"}`; zeros before the first.
+    pub fn render_info_json(&self) -> String {
+        let i = self.text.as_ref().map(|t| t.last).unwrap_or_default();
+        format!("{{\"glyphs\":{},\"left_out\":{},\"dropped\":{}}}", i.glyphs, i.left_out_glyphs, i.dropped)
     }
 
     /// The draw list as a JSON array. See [`draw_list_json`].
@@ -97,7 +130,8 @@ fn rect_fields(out: &mut String, r: mid_ui::Rect<f32>) {
 }
 
 /// Serializes a draw list: `{"t":"fill","x","y","w","h","r","c":[r,g,b,a]}`,
-/// `{"t":"clip","x","y","w","h"}` and `{"t":"pop"}`. A command this wrapper
+/// `{"t":"clip","x","y","w","h"}`, `{"t":"pop"}` and `{"t":"content","k","x","y","w","h"}`
+/// (the key of a leaf's text and its content box). A command this wrapper
 /// does not know serializes as `{"t":"unknown"}`.
 pub fn draw_list_json(list: &[DrawCmd<f32>]) -> String {
     let mut out = String::from("[");
@@ -119,6 +153,11 @@ pub fn draw_list_json(list: &[DrawCmd<f32>]) -> String {
                 out.push('}');
             }
             DrawCmd::PopClip => out.push_str("{\"t\":\"pop\"}"),
+            DrawCmd::Content { key, rect } => {
+                out.push_str(&format!("{{\"t\":\"content\",\"k\":{}", key.0));
+                rect_fields(&mut out, *rect);
+                out.push('}');
+            }
             _ => out.push_str("{\"t\":\"unknown\"}"),
         }
     }

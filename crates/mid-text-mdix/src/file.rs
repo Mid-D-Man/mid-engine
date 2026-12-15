@@ -139,6 +139,17 @@ impl FontFile {
         });
         FontLoad { library, read_events, source_events, load_events }
     }
+
+    /// Loads every definition with the bytes of each source supplied by the host, for any kind of source: a `Path` as written in the
+    /// file and an `Embedded` block id alike. Nothing is read from a directory or from what [`FontFile::with_raw`] was given, and no
+    /// [`SourceEvent`] is made: why a source has no bytes is the host's to say (a page that fetched a font and failed knows why). A
+    /// source the host answers `None` for leaves its font out as `LoadEvent::SourceMissing`, and the others load. The host is asked
+    /// once for each definition, in the order of the file, except a definition whose id is already taken.
+    pub fn load_with(self, bytes: impl FnMut(&FontSource) -> Option<Vec<u8>>) -> FontLoad {
+        let FontFile { defs, general, read_events, .. } = self;
+        let (library, load_events) = FontLibrary::build(&defs, &general, bytes);
+        FontLoad { library, read_events, source_events: Vec::new(), load_events }
+    }
 }
 
 // A path that stays beside or below its base: only plain names, and `.`, with at least one name.

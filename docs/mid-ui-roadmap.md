@@ -218,7 +218,7 @@ wasm32 build reproduces [run]). Not yet built: the host using it and no longer d
 measure, and the probe on the phone. Since 2026-12-07 `mid-text` also has the font fallback chain and font definitions (`docs/mid-text.md`). Since 2026-12-09 the crate `mid-text-mdix` (`docs/mid-text-mdix.md`) reads
 a `.mdix` `fonts::` list into those definitions and loads them, and since 2026-12-10 reads styled spans as `.mdix` data
 (option A of the markup question), with the layout of spans in `mid-text`; since 2026-12-11 `mid-ui-text` measures them for the solver and lowers them into the
-paint list of a laid out tree (`docs/mid-ui-text.md`). Not on CI, ARM or the phone, and not yet in the playground. A research document on TextMesh Pro, `docs/research-ui-text-assets.md`, sets out
+paint list of a laid out tree (`docs/mid-ui-text.md`). The playground can draw it through the engine since 2026-12-11 (`docs/mid-ui-wasm.md`; run from Node, not yet seen in a browser). Not on CI, ARM or the phone. A research document on TextMesh Pro, `docs/research-ui-text-assets.md`, sets out
 what a font asset, a fallback chain, styles and an import command would take from it; its order of work and questions are
 the maintainer's to answer.
 

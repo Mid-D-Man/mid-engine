@@ -91,6 +91,26 @@ export function paint(ctx, width, height, list, nodes, hoverNode) {
   paintOutline(ctx, hoverNode);
 }
 
+// The picture the engine's own backend drew (mid-ui-text and mid-paint-cpu, in wasm): straight RGBA bytes for the whole viewport. It is
+// put on the canvas as it is and the hover outline goes over it. Returns false, and draws nothing, when the bytes are not
+// width * height * 4, so the caller can fall back to the Canvas 2D path.
+export function paintEngine(ctx, width, height, rgba, hoverNode) {
+  if (!rgba || rgba.length !== width * height * 4) return false;
+  const image = ctx.createImageData(width, height);
+  image.data.set(rgba);
+  ctx.putImageData(image, 0, 0);
+  paintOutline(ctx, hoverNode);
+  return true;
+}
+
+// Where a font the file asks for is fetched from, relative to the page: a name with a dot or a slash is a path as written
+// (`fonts/DejaVuSans.ttf`), anything else is the id of a block and is looked for in `fonts/` as a `.ttf`. A name that goes up a
+// directory (`..`) is refused, as the file loader of the engine refuses it: null.
+export function fontUrl(name) {
+  if (name.split('/').includes('..')) return null;
+  return /[./]/.test(name) ? './' + name.replace(/^\.?\//, '') : './fonts/' + name + '.ttf';
+}
+
 // Maps a pointer position on the displayed canvas to viewport coordinates.
 export function toViewport(offsetX, offsetY, displayW, displayH, width, height) {
   if (displayW <= 0 || displayH <= 0) return { x: 0, y: 0 };

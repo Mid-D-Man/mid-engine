@@ -175,10 +175,23 @@ provisional). With no fallback, or with text the first font covers, it is `layou
 Line widths are sums taken left to right over the line's own glyphs, so a line that is the whole text has exactly the
 width of the shaper's sum.
 
+- **Wrapping has a sliver of rounding slack (2026-12-11).** A line may be over the width by a thousandth of a pixel plus
+  four epsilons of the width (about 0.002 px on a 4000 px line) and not break (`WRAP_SLACK_ABS` and `WRAP_SLACK_REL` in
+  `layout.rs`, used by `wrap`, so by `layout_in`, `layout_spans` and everything built on them). A host that adds padding to a
+  measured width and takes it off again, in f32 both ways, gets the width back within an ulp or two, and a text that was
+  measured to fit its own width must still fit it. Without the slack, a Fit leaf with fractional padding wrapped its last
+  word onto a second line: found on the first run of the playground's wasm module, where "Engine text" drew on two lines
+  [run]. Anything over the width by more than the slack breaks as before.
+
 **Tests:** `tests/measure.rs` on a monospace font written for the test (every character one pixel at size 10, the
-ascent 8, a line 11): widths, heights and baselines by hand; breaking at the exact width and a hair under; a word that
+ascent 8, a line 11): widths, heights and baselines by hand; breaking at the exact width and 0.1 px under (more than the slack described above); a word that
 overflows; spaces at a soft break, at the start, at the end and on a line of their own; hard breaks; the clamp for widths
 below the widest word and for NaN.
+
+`tests/rich.rs` also pins the slack at its edges, for the plain and the span layout: 10 pixels of text at a width of 10 minus
+0.0005 and 0.0009 stays on one line, 10 minus 0.01 and 0.5 breaks; and on a 4001 pixel line a width 0.002 under stays on one
+line (the relative part) and 0.02 under breaks. Hand-made mutants of the two constants, their sign, their size and the limit
+itself were all caught [run].
 
 ### `measure.rs`
 

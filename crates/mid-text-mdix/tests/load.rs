@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mid_text::{FontId, LoadEvent};
+use mid_text::{FontId, FontSource, LoadEvent};
 use mid_text_mdix::{FontFile, ReadEvent, SourceEvent, Value};
 
 #[path = "../../mid-text/tests/synth/mod.rs"]
@@ -238,4 +238,63 @@ fn every_source_event_says_the_path_or_block() {
         }
     }
     let _: &Path = Path::new("unused");
+}
+
+#[test]
+fn load_with_asks_the_host_for_the_bytes_of_every_kind_of_source_in_file_order() {
+    let v = root(vec![def("a", ("source_ref", "fonts/a.ttf")), def("b", ("source_raw", "blk")), def("c", ("source_ref", "c.ttf"))]);
+    let mut asked: Vec<FontSource> = Vec::new();
+    let load = FontFile::from_value(&v).load_with(|s| {
+        asked.push(s.clone());
+        Some(bytes_of(match s {
+            FontSource::Path(p) if p == "fonts/a.ttf" => "a",
+            FontSource::Embedded(_) => "b",
+            _ => "c",
+        }))
+    });
+    assert_eq!(asked, vec![FontSource::Path("fonts/a.ttf".to_string()), FontSource::Embedded("blk".to_string()), FontSource::Path("c.ttf".to_string())]);
+    assert!(load.messages().is_empty(), "{:?}", load.messages());
+    assert_eq!(load.library.len(), 3);
+    assert_eq!(load.library.fonts().get(FontId(1)).unwrap().glyph_id('b').0, 1);
+}
+
+#[test]
+fn load_with_ignores_the_directory_and_the_raw_bytes_given_to_the_file() {
+    let tmp = Tmp::new("load-with");
+    tmp.put("a.ttf", &bytes_of("a"));
+    let v = root(vec![def("a", ("source_ref", "a.ttf")), def("b", ("source_raw", "blk"))]);
+    // The directory has a.ttf and the file was given the bytes of blk, but the host answers nothing: neither is used.
+    let load = FontFile::from_value(&v).with_base_dir(&tmp.0).with_raw("blk", bytes_of("b")).load_with(|_| None);
+    assert!(load.library.is_empty());
+    assert!(load.source_events.is_empty(), "the host says why, not this crate");
+    assert_eq!(load.load_events, vec![LoadEvent::SourceMissing { id: "a".to_string() }, LoadEvent::SourceMissing { id: "b".to_string() }]);
+}
+
+#[test]
+fn load_with_leaves_out_only_the_fonts_the_host_has_no_bytes_for() {
+    let v = root(vec![def("a", ("source_ref", "a.ttf")), def("b", ("source_ref", "b.ttf")), def("c", ("source_ref", "c.ttf"))]);
+    let load = FontFile::from_value(&v).load_with(|s| match s {
+        FontSource::Path(p) if p == "b.ttf" => None,
+        _ => Some(bytes_of("x")),
+    });
+    assert_eq!(load.load_events, vec![LoadEvent::SourceMissing { id: "b".to_string() }]);
+    assert_eq!((load.library.id("a"), load.library.id("b"), load.library.id("c")), (Some(FontId(0)), None, Some(FontId(1))));
+}
+
+#[test]
+fn load_with_does_not_ask_for_a_repeated_id_and_keeps_the_read_events_and_the_names() {
+    let v = Value::object(vec![
+        ("general_fallbacks", Value::strs(&["b"])),
+        ("fonts", Value::Array(vec![Value::Int(5), Value::object(vec![("id", Value::str("a")), ("source_ref", Value::str("a.ttf")), ("fallbacks", Value::strs(&["b"]))]), def("b", ("source_ref", "b.ttf")), def("a", ("source_ref", "again.ttf"))])),
+    ]);
+    let mut asked = Vec::new();
+    let load = FontFile::from_value(&v).load_with(|s| {
+        asked.push(s.clone());
+        Some(bytes_of("q"))
+    });
+    assert_eq!(asked, vec![FontSource::Path("a.ttf".to_string()), FontSource::Path("b.ttf".to_string())], "the second 'a' is not asked for");
+    assert_eq!(load.read_events, vec![ReadEvent::NotARecord { index: 0, found: "int" }]);
+    assert_eq!(load.load_events, vec![LoadEvent::DuplicateId { id: "a".to_string() }]);
+    assert_eq!(load.library.fonts().fallbacks(FontId(0)), [FontId(1)]);
+    assert_eq!(load.library.fonts().general_fallbacks(), [FontId(1)]);
 }

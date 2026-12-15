@@ -187,10 +187,19 @@ size, ranges too short and too long, and the messages.
 **What it does:** `FontFile` (definitions, general list, read events, raw bytes by block, base directory), `FontFile::load`
 making a `FontLoad` (the `FontLibrary` and the three event lists), `SourceEvent`, and the path check.
 
-**Decisions:** see "A `source_ref` is beside or below the file" and "Three kinds of event" above. A path that is a directory
+**Decisions:** see "A `source_ref` is beside or below the file" and "Three kinds of event" above.
+
+- **`load_with` lets the host supply the bytes of any source (2026-12-11).** A page has no file system, so `load` cannot answer
+  for a `source_ref` there. `FontFile::load_with(|source| -> Option<Vec<u8>>)` asks the host for each definition's bytes, a
+  `Path` as written or an `Embedded` block id alike, in the order of the file and not for a definition whose id is already
+  taken; the directory and `with_raw` are not used. It makes no `SourceEvent`: why a source has no bytes is the host's to say
+  (a page that fetched a font and failed knows why). A `None` is `LoadEvent::SourceMissing`, and the other fonts load. The
+  playground uses it (`docs/mid-ui-wasm.md`). A path that is a directory
 is an unreadable file, not a separate case.
 
-**Tests:** `tests/load.rs`, 14 tests on fonts built for the test (the writer of `mid-text`'s `tests/synth`, included by path as
+**Tests:** `tests/load.rs`, 18 tests (the last four are for `load_with`: every kind of source asked for in file order, the
+directory and the raw bytes given to the file ignored, only the fonts without bytes left out, a repeated id not asked for
+with read events and names kept) on fonts built for the test (the writer of `mid-text`'s `tests/synth`, included by path as
 `mid-paint-cpu` does) and a directory of its own per test: paths beside and below, `./`, fallbacks and partners by name,
 embedded blocks, a block not given, a missing file, a directory, six paths that leave the directory (`..`, a path that goes
 up from below, a bare `..`, an absolute path, `.` and `./`), no base directory, bytes that are not a font, an unknown
@@ -252,6 +261,7 @@ through `from_dix`, and the bundled DejaVu loading through a `source_ref`.
 
 ## Verification status
 
+- **Tests (2026-12-11, `load_with`):** `tests/load.rs` has 18 tests, all pass. [run]
 - **Tests:** 75 pass on x86_64, rustc 1.97.1 (12 and 8 end to end, 14 load, 5 payload, 20 read of fonts, 16 read of styles and
   spans); the crate also builds and tests with `--no-default-features` (the end-to-end files are compiled out). [run]
 - **Clippy:** clean with `--all-targets --no-deps -- -D warnings`. [run]

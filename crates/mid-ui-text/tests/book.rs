@@ -138,3 +138,28 @@ fn padding_comes_off_the_width_the_text_wraps_in() {
     let r = t.rect(leaf).unwrap();
     assert_eq!((r.w, r.h), (9.0, 22.0 + 1.0 + 3.0));
 }
+
+// Padding is added to the measured width and taken off again to find the width the text wraps in, in f32 both ways, so the second can
+// come out a hair under the first. A Fit leaf must never wrap because of that.
+#[test]
+fn a_fit_leaf_with_fractional_padding_stays_on_one_line() {
+    for advance in [333u16, 137, 211, 97] {
+        for pad in [0.1f32, 0.3, 0.7, 1.1, 2.3, 3.7, 5.9, 11.3] {
+            let mut b = TextBook::new(library(advance));
+            let mut t = Tree::new(Style { width: Sizing::Fixed(400.0), height: Sizing::Fixed(100.0), ..Style::default() });
+            let root = t.root();
+            let leaf = fit_leaf(
+                &mut b,
+                &mut t,
+                root,
+                "ab cd efgh ij",
+                Style { width: Sizing::Fit, height: Sizing::Fit, padding: mid_ui::Insets::all(pad), ..Style::default() },
+            );
+            layout::compute_with(&mut t, Size::new(400.0, 100.0), &b);
+            let r = t.rect(leaf).unwrap();
+            let line = Measure::<f32>::line_width(&b, ContentKey(0));
+            assert!((r.w - (line + 2.0 * pad)).abs() < 1e-3, "advance {advance} pad {pad}: width {} vs {}", r.w, line + 2.0 * pad);
+            assert!((r.h - (11.0 + 2.0 * pad)).abs() < 1e-3, "advance {advance} pad {pad}: wrapped, height {}", r.h);
+        }
+    }
+}

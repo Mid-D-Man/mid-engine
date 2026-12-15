@@ -219,3 +219,32 @@ fn spans_in_a_fallback_chain_font_report_the_font_each_glyph_came_from() {
     let m = layout_spans(&f, &[span("\u{e9}", a, 10.0)], f32::INFINITY).unwrap();
     assert_eq!(m.glyphs[0].glyph.0, 0);
 }
+
+// A text measured to fit its own width must still fit it after f32 rounding (a host adds padding to the width and takes it off again), so
+// a line may be over the width by a thousandth of a pixel and a few epsilons of the width without breaking.
+#[test]
+fn a_line_over_the_width_by_rounding_slack_does_not_break_and_one_over_by_more_does() {
+    let (f, a, _, _) = fonts();
+    // Two words of 5 and 4 letters and a space: nine pixels, so 5 + 1 + 4 = 10... one pixel a letter at an em of 10.
+    let text = "aaaaa bbbb";
+    let style = TextStyle::new(a, 10.0);
+    let lines = |w: f32| layout_in(&f, &style, text, w).unwrap().lines.len();
+    let rich = |w: f32| layout_spans(&f, &[span(text, a, 10.0)], w).unwrap().lines.len();
+    for (w, expect) in [(10.0, 1), (10.0 - 0.0005, 1), (10.0 - 0.0009, 1), (10.0 - 0.01, 2), (10.0 - 0.5, 2)] {
+        assert_eq!(lines(w), expect, "plain at {w}");
+        assert_eq!(rich(w), expect, "spans at {w}");
+    }
+}
+
+#[test]
+fn the_slack_grows_with_the_width_for_wide_lines() {
+    let (f, a, _, _) = fonts();
+    // Two words of 2000 letters and a space: 4001 pixels. An absolute slack of a thousandth would not cover 0.002 of a wide line; the
+    // relative part does (4 epsilons of 4001 is about 0.0019, and the sum a little under 0.003).
+    let text = format!("{} {}", "a".repeat(2000), "a".repeat(2000));
+    let style = TextStyle::new(a, 10.0);
+    let lines = |w: f32| layout_in(&f, &style, &text, w).unwrap().lines.len();
+    assert_eq!(lines(4001.0), 1);
+    assert_eq!(lines(4001.0 - 0.002), 1, "inside the relative slack of a wide line");
+    assert_eq!(lines(4001.0 - 0.02), 2, "well outside it");
+}

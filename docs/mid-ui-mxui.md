@@ -98,7 +98,8 @@ table. A node is an object; every field is optional.
 | `children` | array of nodes, in paint order |
 
 `tests/fixtures/real.mxui` is the full example (top bar, centered pause menu,
-corner hint); `examples/hud.mxui` is the small one. Both use three QuickFuncs
+corner hint); `examples/hud.mxui` is the small one, and `examples/text.mxui` (2026-12-11) shows styled text: the font, the styles and the
+spans in the same file as the tree, drawn by the engine in the playground (`docs/mid-ui-wasm.md`). Both use three QuickFuncs
 (`fill`, `box`, `leaf`) to keep each node to one line. QuickFuncs are only
 convenience: a node is just an object, however it was produced.
 

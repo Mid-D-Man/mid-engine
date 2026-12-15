@@ -5,12 +5,12 @@
 // Run with: node --test web/ui/render.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cssColor, paint, paintDrawList, paintLabels, paintOutline, roundedRectPath, toViewport } from './render.js';
+import { cssColor, fontUrl, paint, paintDrawList, paintEngine, paintLabels, paintOutline, roundedRectPath, toViewport } from './render.js';
 
 // A canvas context that records every call and property assignment.
-function fakeCtx() {
+function fakeCtx(extra = {}) {
   const calls = [];
-  const ctx = new Proxy({ calls }, {
+  const ctx = new Proxy({ calls, ...extra }, {
     get(t, k) {
       if (k === 'calls') return t.calls;
       if (k in t) return t[k];
@@ -121,4 +121,63 @@ test('paint clears first, then draw list, labels and outline in that order', () 
 test('pointer positions scale from the displayed size to the viewport', () => {
   assert.deepEqual(toViewport(200, 150, 400, 300, 800, 600), { x: 400, y: 300 });
   assert.deepEqual(toViewport(5, 5, 0, 0, 800, 600), { x: 0, y: 0 });
+});
+
+// A context that can make image data, the way a canvas does, and remembers what was put on it.
+function imageCtx() {
+  const calls = [];
+  const images = [];
+  const ctx = fakeCtx({
+    createImageData: (w, h) => {
+      calls.push(['createImageData', w, h]);
+      const image = { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+      images.push(image);
+      return image;
+    },
+    putImageData: (image, x, y) => { calls.push(['putImageData', image, x, y]); },
+  });
+  return { ctx, calls, images };
+}
+
+test('the engine picture is put on the canvas as it is, then the outline goes over it', () => {
+  const { ctx, calls, images } = imageCtx();
+  const rgba = Uint8Array.from({ length: 2 * 3 * 4 }, (_, i) => i * 10);
+  const drawn = paintEngine(ctx, 2, 3, rgba, { x: 0, y: 0, w: 2, h: 3 });
+  assert.equal(drawn, true);
+  assert.deepEqual(calls.map((c) => c[0]), ['createImageData', 'putImageData']);
+  assert.deepEqual(calls[0], ['createImageData', 2, 3]);
+  assert.deepEqual([...images[0].data], [...rgba]);
+  assert.equal(calls[1][2], 0);
+  assert.equal(calls[1][3], 0);
+  // The outline is drawn after the picture, with the same rules as on the Canvas 2D path.
+  const after = ctx.calls.map((c) => c[0]);
+  assert.ok(after.indexOf('strokeRect') > -1);
+});
+
+test('the engine picture with nothing under the pointer has no outline', () => {
+  const { ctx } = imageCtx();
+  assert.equal(paintEngine(ctx, 1, 1, new Uint8Array(4), null), true);
+  assert.ok(!ctx.calls.some((c) => c[0] === 'strokeRect'));
+});
+
+test('bytes of the wrong length are refused and nothing is drawn', () => {
+  for (const bad of [new Uint8Array(0), new Uint8Array(15), new Uint8Array(17), null, undefined]) {
+    const { ctx, calls } = imageCtx();
+    assert.equal(paintEngine(ctx, 2, 2, bad, null), false);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(ctx.calls, []);
+  }
+});
+
+test('a font name becomes a url under the page', () => {
+  assert.equal(fontUrl('DejaVuSans'), './fonts/DejaVuSans.ttf');
+  assert.equal(fontUrl('fonts/DejaVuSans.ttf'), './fonts/DejaVuSans.ttf');
+  assert.equal(fontUrl('./fonts/a.ttf'), './fonts/a.ttf');
+  assert.equal(fontUrl('/fonts/a.ttf'), './fonts/a.ttf');
+  assert.equal(fontUrl('a.ttf'), './a.ttf');
+  assert.equal(fontUrl('my font'), './fonts/my font.ttf');
+  assert.equal(fontUrl('../secret.ttf'), null);
+  assert.equal(fontUrl('fonts/../../x.ttf'), null);
+  assert.equal(fontUrl('..'), null);
+  assert.equal(fontUrl('a..b'), './a..b', 'two dots inside a name are not a parent directory');
 });

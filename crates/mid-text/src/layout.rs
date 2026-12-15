@@ -125,9 +125,17 @@ pub(crate) fn min_content_width_in(fonts: &Fonts, style: &TextStyle, text: &str)
     }))
 }
 
+// How far a line may run over the width without breaking, so that f32 rounding does not decide. A host that adds padding to a measured
+// width and later takes it off again gets back the width within an ulp or two, and a text that was measured to fit its own width must
+// still fit it. An absolute part for small widths and one of a few epsilons of the width for large ones.
+const WRAP_SLACK_ABS: f32 = 1.0 / 1024.0;
+const WRAP_SLACK_REL: f32 = 4.0 * f32::EPSILON;
+
 /// Greedy first-fit breaking of one hard line into `(start, end)` glyph ranges. Spaces between words stay on the line; the spaces at a soft
-/// break are dropped; the spaces at the start of the hard line stay; a word that does not fit alone still takes a line to itself.
+/// break are dropped; the spaces at the start of the hard line stay; a word that does not fit alone still takes a line to itself. A line
+/// may be over `max_width` by rounding slack (a thousandth of a pixel and a few epsilons of the width) and not break.
 pub(crate) fn wrap(glyphs: &[ShapedGlyph], spaces: &[bool], max_width: f32) -> Vec<(usize, usize)> {
+    let limit = max_width + WRAP_SLACK_ABS + max_width.abs() * WRAP_SLACK_REL;
     let n = glyphs.len();
     let mut out = Vec::new();
     let adv = |a: usize, b: usize| -> f32 {
@@ -157,7 +165,7 @@ pub(crate) fn wrap(glyphs: &[ShapedGlyph], spaces: &[bool], max_width: f32) -> V
         }
         let pending = adv(sp_start, sp_end);
         let word = adv(w_start, i);
-        if has_word && width + pending + word > max_width {
+        if has_word && width + pending + word > limit {
             out.push((line_start, committed_end));
             line_start = w_start;
             width = word;

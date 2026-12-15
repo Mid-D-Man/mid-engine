@@ -117,8 +117,13 @@ the roadmap, section "Decisions needed from the maintainer".
    (`docs/mid-ui-text.md`): a book of spans behind the solver's content keys that is the solver's text measure, the paint list
    of a laid out tree with its text lowered in place, and the file glue (`attach`), with `DrawCmd::Content` in `mid-ui` and
    `width = "fit"` in `mid-ui-mxui`; 28 tests, 48 mutants caught, a real file solved and drawn to pixels checked by hand [run].
-   Next in that line: the playground (`web/mid-ui-wasm`, which today draws node text with the browser's `fillText` and lays out
-   with no text measure) building the book and drawing through the CPU backend, then a host that reads a `.mdix` font file.
+   Built 2026-12-11, fourth slice: the playground
+   (`docs/mid-ui-wasm.md`) can draw through the engine: the wasm module builds the book from the file and the fonts the page
+   fetched (`FontFile::load_with`), the solver is told the text's size, and the CPU backend draws the whole picture, which
+   the page puts on the canvas; the browser-text path stays beside it and takes over when anything about the text fails. The
+   wasm module was run for the first time (from Node), which found and fixed a wrapping bug in `mid-text` (rounding slack);
+   a Node smoke test of the real exports is in CI. Not yet seen in a browser. Next in that line: a host that reads a `.mdix`
+   font file, widgets (centered buttons, alignment), and the first look at `/ui/` after a deploy.
 2. **A3, the speed of the CPU backend: parked by the owner on 2026-12-03.** The backend is wired into the Android host
    and runs on the phone (the 32-bit ARM build draws its self-test scene to the pinned hash, and its picture is right).
    It is 3 to 7 times slower than raylib's drawing there, about 9 times slower than the sandbox on every part, and the

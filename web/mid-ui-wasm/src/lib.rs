@@ -7,6 +7,9 @@
 //! viewport size, and paints the JSON draw list on a canvas.
 
 pub mod logic;
+pub mod text;
+
+use std::collections::HashMap;
 
 use wasm_bindgen::prelude::*;
 
@@ -34,6 +37,10 @@ pub fn debug_value(source: &str) -> String {
 #[wasm_bindgen]
 pub struct Playground {
     core: Core,
+    /// The source text, kept so the fonts, styles and spans in it can be read when the page asks for text.
+    source: String,
+    /// Font bytes the page fetched, by the name the file asked for.
+    fonts: HashMap<String, Vec<u8>>,
 }
 
 #[wasm_bindgen]
@@ -44,7 +51,49 @@ impl Playground {
     #[wasm_bindgen(constructor)]
     pub fn new(source: &str) -> Result<Playground, JsError> {
         let loaded = mid_ui_mxui::load_str::<f32>(source).map_err(|e| JsError::new(&e.to_string()))?;
-        Ok(Playground { core: Core::new(loaded) })
+        Ok(Playground { core: Core::new(loaded), source: source.to_string(), fonts: HashMap::new() })
+    }
+
+    /// The fonts the file asks for, as a JSON array of `{"id","name"}`: the names the page is to fetch and hand to [`Playground::set_font`].
+    /// An empty array when the file lists none, or when its fonts cannot be read.
+    #[cfg(feature = "dixscript")]
+    pub fn font_needs_json(&self) -> String {
+        match text::font_needs(&self.source) {
+            Ok(needs) => text::font_needs_json(&needs),
+            Err(_) => "[]".to_string(),
+        }
+    }
+
+    /// Gives the bytes of a font under the name the file asked for. A later call with the same name replaces the earlier.
+    pub fn set_font(&mut self, name: &str, bytes: &[u8]) {
+        self.fonts.insert(name.to_string(), bytes.to_vec());
+    }
+
+    /// Builds the text of the file from the fonts given: loads them, reads the styles and spans in the file, and gives every text node its
+    /// content, so the next `layout` sizes text by its real size. `size` is the em size in pixels of text with no style. Returns what
+    /// building reported as a JSON array of lines; throws when no font could be loaded.
+    #[cfg(feature = "dixscript")]
+    pub fn build_text(&mut self, size: f32) -> Result<String, JsError> {
+        match self.core.build_text(&self.source, &self.fonts, size, 0xE6ED_F3FF) {
+            Ok(events) => Ok(text::lines_json(&events)),
+            Err(message) => Err(JsError::new(&message)),
+        }
+    }
+
+    /// Whether text was built.
+    pub fn has_text(&self) -> bool {
+        self.core.has_text()
+    }
+
+    /// The picture the CPU backend draws of the last layout, text included, as straight RGBA bytes for an `ImageData` (`width * height * 4`).
+    /// `undefined` when no text was built or a side is 0 or above 4096.
+    pub fn render_rgba(&mut self, width: u32, height: u32) -> Option<Vec<u8>> {
+        self.core.render_rgba(width, height, 0)
+    }
+
+    /// What the last picture cost, as `{"glyphs","left_out","dropped"}`.
+    pub fn render_info_json(&self) -> String {
+        self.core.render_info_json()
     }
 
     /// Computes rectangles for a viewport of `width` x `height`.
