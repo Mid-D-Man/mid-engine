@@ -2,6 +2,7 @@
 //! 3D geometry — spatial shapes, 3D raycasts, planes, frustum, 3D transforms.
 
 pub mod shapes;
+pub mod mesh;
 pub mod planes;
 pub mod raycast;
 pub mod transform;

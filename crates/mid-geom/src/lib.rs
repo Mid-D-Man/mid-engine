@@ -25,3 +25,13 @@ pub use d3::shapes::{AABB, Capsule, Sphere};
 pub use d3::planes::{Frustum, Plane};
 pub use d3::raycast::Ray3;
 pub use d3::transform::Transform;
+
+// ── 3D mesh re-exports ────────────────────────────────────────────────────────
+//
+// The mesh generators live in `d3::mesh::primitives` and are not re-exported flat: names like
+// `capsule` and `plane` would be easy to confuse with the shapes above.
+
+pub use d3::mesh::{
+    AttrData, AttrType, Attribute, Domain, GeomId, GpuIndices, GpuMeshStreams, Instances,
+    InstancesError, Mesh, MeshError, MeshHit, RayCastOptions, Shared, Triangulation,
+};
