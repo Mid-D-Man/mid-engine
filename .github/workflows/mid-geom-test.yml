@@ -1,0 +1,228 @@
+# .github/workflows/mid-geom-test.yml
+# Tests for mid-geom and the mesh module added to it (crates/mid-geom/src/d3/mesh/:
+# Mesh and its attributes, normals, triangulation, primitives, ray against mesh,
+# Instances, GPU streams), plus the crate that depends on mid-geom (mid-physics).
+# See docs/mid-geom.md and "CI and Workflows" there.
+#
+# Every check runs even when an earlier one fails, so one run reports all of
+# them; the last step then fails the run if any of them failed. rustfmt and
+# clippy are reported and do not fail the run: the older files of mid-geom are
+# not formatted the way rustfmt would and have clippy findings of their own, so
+# both look at crates/mid-geom/src/d3/mesh/ only. Clippy runs with --no-deps
+# because mid-math, which mid-geom depends on, has deny-by-default findings
+# of its own that stop a run without it.
+#
+# mid-geom asks mid-math for its `ffi` feature, and with that feature on the
+# scalar backend (mid-math/force-scalar) does not build today (docs/mid-geom.md,
+# "Fixes and Problems"), so no scalar run is listed here.
+#
+# Run: Actions -> "mid-geom Tests" -> Run workflow
+# DO NOT add push/pull_request triggers.
+
+name: mid-geom Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, i686-unknown-linux-gnu
+
+      - name: Get Rust version
+        id: rustver
+        run: echo "ver=$(rustc --version)" >> "$GITHUB_OUTPUT"
+
+      # The registry only, never target/ and never ~/.cargo/bin/, with a key
+      # scoped to this change and OS (docs/RUST_AND_CRATE_GUIDELINES.md, section 7).
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-geom-${{ runner.os }}-${{ hashFiles('crates/mid-geom/Cargo.toml', 'crates/mid-math/Cargo.toml', 'crates/mid-physics/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-geom-${{ runner.os }}-
+
+      - name: Install the 32-bit C toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-multilib
+          cargo --version
+
+      # rustfmt follows the `mod` lines of mesh/mod.rs, so this covers all
+      # twelve files of the mesh module and nothing else.
+      - name: Check formatting (mesh module)
+        id: fmt
+        continue-on-error: true
+        run: rustfmt --edition 2021 --check crates/mid-geom/src/d3/mesh/mod.rs
+
+      # Findings in the mesh module only, read from the short output.
+      - name: Clippy (mesh module)
+        id: clippy
+        continue-on-error: true
+        run: |
+          set +e
+          cargo clippy -p mid-geom --all-targets --no-deps --message-format short 2>&1 | tee clippy-raw.txt
+          if grep -E '^crates/mid-geom/src/d3/mesh/' clippy-raw.txt; then
+            echo "Clippy found something in crates/mid-geom/src/d3/mesh/."
+            exit 1
+          fi
+          exit 0
+
+      - name: Tests (mid-geom)
+        id: test_geom
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-geom --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-geom-raw.txt
+
+      # Optimised arithmetic can round differently from a debug build.
+      - name: Tests (mid-geom, release)
+        id: test_geom_release
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-geom --release --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-geom-release-raw.txt
+
+      # mid-geom did not build on main before the `ffi` feature fix, and
+      # mid-physics depends on it.
+      - name: Tests (mid-physics)
+        id: test_physics
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-physics --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-physics-raw.txt
+
+      - name: Check wasm32
+        id: wasm
+        continue-on-error: true
+        run: |
+          cargo check -p mid-geom --target wasm32-unknown-unknown
+
+      # The editor's phone is 32-bit ARM, so 32-bit x86 is the nearest thing
+      # that can be run here (it also has the 64-bit atomic that GeomId uses).
+      - name: Tests on 32-bit x86
+        id: i686
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-geom --target i686-unknown-linux-gnu \
+            --color=never --no-fail-fast -- --show-output 2>&1 | tee test-i686-raw.txt
+
+      - name: Parse results to JSON
+        if: always()
+        env:
+          BUILD_NUM:    ${{ github.run_number }}
+          BRANCH:       ${{ github.ref_name }}
+          COMMIT:       ${{ github.sha }}
+          RUST_VERSION: ${{ steps.rustver.outputs.ver }}
+        run: |
+          python3 scripts/parse_test_results.py --crate mid-geom \
+            --build "$BUILD_NUM" --branch "$BRANCH" --commit "$COMMIT" \
+            --rust-version "$RUST_VERSION" --out mid-geom-test-results.json \
+            "test-geom-raw.txt:mid-geom" \
+            "test-geom-release-raw.txt:mid-geom, release" \
+            "test-physics-raw.txt:mid-physics" \
+            "test-i686-raw.txt:i686"
+
+      - name: Write results to job summary
+        if: always()
+        env:
+          OUTCOMES: >-
+            rustfmt=${{ steps.fmt.outcome }}
+            clippy=${{ steps.clippy.outcome }}
+            tests-mid-geom=${{ steps.test_geom.outcome }}
+            tests-mid-geom-release=${{ steps.test_geom_release.outcome }}
+            tests-mid-physics=${{ steps.test_physics.outcome }}
+            wasm32-check=${{ steps.wasm.outcome }}
+            i686-tests=${{ steps.i686.outcome }}
+        run: |
+          python3 - << 'PYEOF'
+          import json, os
+
+          result = json.load(open('mid-geom-test-results.json'))
+          summary = result['summary']
+
+          out = [f"## mid-geom Test Results, build #{result['build']}", '',
+                 f"Branch: `{result['branch']}` | Commit: `{result['commit']}` "
+                 f"| Rust: `{result['rust_version']}`", '',
+                 f"{summary['passed']} passed, {summary['failed']} failed, "
+                 f"{summary['ignored']} ignored", '',
+                 '| Step | Result |', '|---|---|']
+          for item in os.environ['OUTCOMES'].split():
+              name, _, outcome = item.partition('=')
+              mark = '✅' if outcome == 'success' else '❌'
+              out.append(f'| {name} | {mark} {outcome} |')
+          out += ['', '| Suite | Passed | Failed |', '|---|---|---|']
+          for s in result['suites']:
+              out.append(f"| {s['name']} | {s['passed']} | {s['failed']} |")
+          failures = [(s['name'], t) for s in result['suites'] for t in s['tests']
+                      if t['status'] == 'failed']
+          if failures:
+              out += ['', '### Failures', '']
+              for suite_name, t in failures:
+                  out.append(f"- **{suite_name} :: {t['name']}**")
+                  detail = (t.get('output') or '').strip().splitlines()
+                  if detail:
+                      out.append(f'  - `{detail[0]}`')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('\n'.join(out) + '\n')
+          PYEOF
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mid-geom-test-results-${{ github.run_number }}
+          path: |
+            mid-geom-test-results.json
+            clippy-raw.txt
+            test-geom-raw.txt
+            test-geom-release-raw.txt
+            test-physics-raw.txt
+            test-i686-raw.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # Last, so that everything above has already reported.
+      - name: Fail the run if any check failed
+        if: always()
+        env:
+          GATED: >-
+            ${{ steps.test_geom.outcome }}
+            ${{ steps.test_geom_release.outcome }}
+            ${{ steps.test_physics.outcome }}
+            ${{ steps.wasm.outcome }}
+            ${{ steps.i686.outcome }}
+        run: |
+          for outcome in $GATED; do
+            if [ "$outcome" != "success" ]; then
+              echo "At least one check did not succeed. See the job summary."
+              exit 1
+            fi
+          done
+          python3 -c "
+          import json, sys
+          s = json.load(open('mid-geom-test-results.json'))['summary']
+          print(s)
+          sys.exit(1 if s['failed'] or not s['total'] else 0)
+          "
