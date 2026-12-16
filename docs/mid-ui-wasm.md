@@ -199,10 +199,17 @@ Sandbox, rustc 1.97.1, node 22 and wasm-bindgen 0.2.130:
   premultiplied from straight alpha; one mutant (a missing cap) did not compile and was redone. The smoke test also fails on a
   module built without the wrap slack, which is the original bug. [run]
 - `cargo check --target wasm32-unknown-unknown` passes with and without the `dixscript` feature.
-- **Still not run:** a browser. The page (`index.html`: the font fetching, the toggle, the `ImageData` blit, the status text), the
-  generated `--target web` glue, `wasm-pack`, and the Deploy Site wiring (YAML-validated only) are first exercised by CI and by
-  opening `/ui/` after a deploy. `render.js`'s `paintEngine` is tested against a recording fake of the 2D context, not a real
-  canvas.
+- **Seen in a browser on 2026-12-15, on the phone** (a screenshot of the deployed `/ui/` in Firefox on the Galaxy A13, after the
+  Deploy Site run that carried this change): `text.mxui` is offered and drawn by the engine, the page says "Engine text: on
+  (233 glyphs drawn)" and "text by the engine", and the node list holds the same rectangles as the Node run to the decimal
+  (`heading` 136.1 by 34.1, `hint` 138.3 by 24.3, `body` 380 by 73.2, `footer` 288.4 by 21.9). So the font fetching, the
+  default of the toggle, the generated `--target web` glue, `wasm-pack`, the Deploy Site wiring (the example and the font are
+  served) and the `ImageData` blit work in a real browser, and the module computes the same layout and the same glyph count
+  there as on x86_64. [phone]
+- **Still not seen:** the checkbox off (the Canvas 2D path with this example), the hover outline over the engine's picture, the
+  other examples in a browser, a viewport change and an edit reloading the text, and any desktop browser. The picture is drawn
+  at one pixel per CSS pixel, so on a high-density screen it is scaled up by the browser; whether that looks soft was not judged
+  from a screenshot. `render.js`'s `paintEngine` is tested against a recording fake of the 2D context.
 
 ## CI and Workflows
 

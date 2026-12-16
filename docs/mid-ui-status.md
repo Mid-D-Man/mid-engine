@@ -122,7 +122,7 @@ the roadmap, section "Decisions needed from the maintainer".
    fetched (`FontFile::load_with`), the solver is told the text's size, and the CPU backend draws the whole picture, which
    the page puts on the canvas; the browser-text path stays beside it and takes over when anything about the text fails. The
    wasm module was run for the first time (from Node), which found and fixed a wrapping bug in `mid-text` (rounding slack);
-   a Node smoke test of the real exports is in CI. Not yet seen in a browser. Next in that line: a host that reads a `.mdix`
+   a Node smoke test of the real exports is in CI. Seen in Firefox on the phone on 2026-12-15 (a screenshot of the deployed `/ui/`: 233 glyphs, the same rectangles as the Node run) [phone]. Next in that line: a host that reads a `.mdix`
    font file, widgets (centered buttons, alignment), and the first look at `/ui/` after a deploy.
 2. **A3, the speed of the CPU backend: parked by the owner on 2026-12-03.** The backend is wired into the Android host
    and runs on the phone (the 32-bit ARM build draws its self-test scene to the pinned hash, and its picture is right).
