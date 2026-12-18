@@ -7,7 +7,8 @@
 # MSRV/toolchain walls exist on: mid-net-transport-quinn, headless-server,
 # mid-net-transport-wasm (only with --target wasm32-unknown-unknown),
 # mid-net-transport-wasm-test-server, mid-ecs, mid-collections (bench),
-# mid-arena (bench), mid-platform (bench), mid-ptr, benches/ecs-vs-bevy-ecs.
+# mid-arena (bench), mid-platform (bench), mid-ptr, benches/ecs-vs-bevy-ecs,
+# benches/mesh-vs-crates.
 # A bare `cargo build`/`test` with no `-p` flag pulls all of them in. See
 # docs/workspace-cargo.md, "MSRV / toolchain walls," for which crate needs
 # what and why.
@@ -62,6 +63,7 @@ members = [
     "examples/custom-transport-demo",
 
     "benches/ecs-vs-bevy-ecs",
+    "benches/mesh-vs-crates",
     "benches/iter1-isolated",
     # Sibling to iter1-isolated, same method, pointed at query2_static_ref
     # instead of query_static -- see that crate's own Cargo.toml.
@@ -69,7 +71,8 @@ members = [
 ]
 
 # benches/ecs-vs-bevy-ecs needs rustc 1.95+ (bevy_ecs's own rust-version) --
-# see docs/workspace-cargo.md, "MSRV / toolchain walls."
+# see docs/workspace-cargo.md, "MSRV / toolchain walls." benches/mesh-vs-crates
+# needs rustc 1.85+ (the `earcut` crate is edition 2024), same section.
 resolver = "2"
 
 # See docs/workspace-cargo.md, "[workspace.lints] and [workspace.dependencies]."
