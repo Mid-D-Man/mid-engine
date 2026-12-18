@@ -1,0 +1,250 @@
+# .github/workflows/mid-geom-ffi-test.yml
+#
+# NOTICE: Full documentation, design decisions, and fix history for this
+# file live in docs/mid-geom.md, section "CI and Workflows"
+#
+# The C ABI of mid-geom, tested on its own: the by-value shape functions
+# (src/ffi.rs) and the opaque-handle mesh / instances / GPU-streams API
+# (src/ffi_mesh.rs). Same shape as mid-ecs-ffi-test.yml: its own job summary,
+# its own results JSON and its own pass/fail, so a broken C ABI is a red run
+# and not an orange step inside a green one.
+#
+# What runs, in order:
+#   1. the Rust-side tests of the FFI: the `ffi_mesh::` unit tests, the
+#      by-value round trips in tests/ffi.rs and tests/ffi_header.rs, which
+#      reads mid_geom.h and the two Rust files as text and fails when a
+#      function, an argument count or a status number differs
+#   2. compile checks, each logged as one check: crates/mid-geom/ffi-smoke-test/
+#      mid_geom.h on its own as C11 with gcc, as C++17 with g++ and as C11 with
+#      clang (all -Wall -Wextra -pedantic -Werror), then test.c linked against
+#      libmid_geom.so and against libmid_geom.a
+#   3. test.c, a real C program, run against the .so
+#   4. the same program run against the .a (static)
+#   5. the same program, against the .so, under valgrind: no memory errors, no
+#      definitely-lost blocks (every handle test.c makes must be freed)
+# Every step is allowed to fail on its own so that the later ones still run and
+# the results are always reported. The LAST step then fails the run if any
+# check in the results JSON failed, or if none was collected.
+#
+# What a missing log means: scripts/mid_geom_ffi_results.py turns a C log with
+# no closing "=== N check(s) failed ===" line (compile error, link error,
+# crash) into one failed check, and a Rust test binary that ran nothing into one
+# failed check, not into an empty passing suite.
+#
+# Not here: FFI call overhead. That is .github/workflows/bench-mid-geom-ffi.yml.
+#
+# Publishing: this workflow deploys nothing and the site's tests page does not
+# have a mid-geom FFI card yet (docs/mid-geom.md, "Not built yet").
+#
+# Run: Actions -> "mid-geom — FFI Tests" -> Run workflow
+# DO NOT add push/pull_request triggers.
+
+name: mid-geom — FFI Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions:  read
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Get Rust version
+        id: rustver
+        run: echo "ver=$(rustc --version)" >> $GITHUB_OUTPUT
+
+      # Registry only, scoped to this crate and the runner OS: not target/, and
+      # not ~/.cargo/bin/ (see the "Toolchain check" note in
+      # mid-ecs-ffi-test.yml for the incident behind both).
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-geom-ffi-${{ runner.os }}-${{ hashFiles('crates/mid-geom/**/Cargo.toml', 'crates/mid-math/**/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-geom-ffi-${{ runner.os }}-
+
+      # Prints what is on PATH and fails the run by design when cargo is
+      # unusable: with cargo dead, the later continue-on-error steps would fail
+      # silently (127).
+      - name: Toolchain check
+        run: |
+          echo "PATH=$PATH"
+          command -v rustup rustc cargo gcc g++ clang || true
+          rustc --version
+          cargo --version
+          gcc --version | head -1
+
+      - name: Install valgrind
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq valgrind
+          valgrind --version
+
+      # Builds the rlib, the cdylib (libmid_geom.so) and the staticlib
+      # (libmid_geom.a) the C steps link against. Not allowed to fail: nothing
+      # after it can mean anything without the libraries.
+      - name: Build mid-geom (rlib + cdylib + staticlib)
+        run: |
+          cargo build -p mid-geom
+          find target/debug -maxdepth 1 \( -name "libmid_geom.so" -o -name "libmid_geom.a" \) -exec ls -lh {} \;
+
+      - name: Rust ffi tests
+        id: rust_ffi
+        continue-on-error: true
+        run: |
+          # pipefail: `cargo test | tee` would otherwise report tee's exit
+          # code, always 0. -a appends: three cargo runs, one log.
+          set -o pipefail
+          : > ffi-rust-raw.txt
+          cargo test -p mid-geom --lib --color=never --no-fail-fast \
+            -- ffi_mesh:: --show-output 2>&1 | tee -a ffi-rust-raw.txt
+          cargo test -p mid-geom --test ffi --color=never --no-fail-fast \
+            2>&1 | tee -a ffi-rust-raw.txt
+          cargo test -p mid-geom --test ffi_header --color=never --no-fail-fast \
+            2>&1 | tee -a ffi-rust-raw.txt
+
+      # Each compile is one check in ffi-compile-raw.txt, in the same
+      # "ok:   ..." / "FAIL: ... (line N)" / "=== N check(s) failed ===" format
+      # test.c prints, so the results script reads it like a C test log.
+      - name: Compile checks (header as C, C++ and clang; test.c shared and static)
+        id: compile
+        continue-on-error: true
+        run: |
+          D=crates/mid-geom/ffi-smoke-test
+          mkdir -p ffi-smoke-build
+          LOG=ffi-compile-raw.txt
+          : > "$LOG"
+          failed=0
+          step() {
+            label="$1"; shift
+            echo "+ $*" >> "$LOG"
+            if "$@" >> "$LOG" 2>&1; then
+              echo "ok:   $label" >> "$LOG"
+            else
+              echo "FAIL: $label (line 0)" >> "$LOG"
+              failed=$((failed + 1))
+            fi
+          }
+          printf '#include "mid_geom.h"\nint main(void) { return 0; }\n' > ffi-smoke-build/hdr.c
+          cp ffi-smoke-build/hdr.c ffi-smoke-build/hdr.cpp
+          step "mid_geom.h compiles as C11 (gcc, -Wall -Wextra -pedantic -Werror)" \
+            gcc -std=c11 -Wall -Wextra -pedantic -Werror -I "$D" -c ffi-smoke-build/hdr.c -o ffi-smoke-build/hdr.o
+          step "mid_geom.h compiles as C++17 (g++, -Wall -Wextra -pedantic -Werror)" \
+            g++ -std=c++17 -Wall -Wextra -pedantic -Werror -I "$D" -c ffi-smoke-build/hdr.cpp -o ffi-smoke-build/hdr_cpp.o
+          step "mid_geom.h compiles as C11 (clang, -Wall -Wextra -pedantic -Werror)" \
+            clang -std=c11 -Wall -Wextra -pedantic -Werror -I "$D" -c ffi-smoke-build/hdr.c -o ffi-smoke-build/hdr_clang.o
+          step "test.c compiles and links against libmid_geom.so" \
+            gcc -std=c11 -o ffi-smoke-build/test_so "$D/test.c" -I "$D" -L target/debug -lmid_geom -lm -Wall -Wextra -pedantic
+          step "test.c compiles and links against libmid_geom.a" \
+            gcc -std=c11 -o ffi-smoke-build/test_a "$D/test.c" -I "$D" target/debug/libmid_geom.a -lpthread -ldl -lm -Wall -Wextra -pedantic
+          echo "=== $failed check(s) failed ===" >> "$LOG"
+          cat "$LOG"
+
+      - name: C smoke test against libmid_geom.so
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          LD_LIBRARY_PATH=target/debug ffi-smoke-build/test_so 2>&1 | tee ffi-smoke-so-raw.txt
+
+      - name: C smoke test against libmid_geom.a
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ffi-smoke-build/test_a 2>&1 | tee ffi-smoke-a-raw.txt
+
+      # --error-exitcode=99 makes valgrind's own findings the program's exit
+      # status; the definite-leak flags make a leaked handle one of those
+      # findings. Measured, not assumed: the first version of test.c leaked one
+      # instance list (a test variable reused after a failing call) and this
+      # exact command exited 99 on it.
+      - name: C smoke test under valgrind
+        id: valgrind
+        continue-on-error: true
+        run: |
+          set +e
+          LD_LIBRARY_PATH=target/debug valgrind \
+            --error-exitcode=99 \
+            --leak-check=full \
+            --show-leak-kinds=definite \
+            --errors-for-leak-kinds=definite \
+            ffi-smoke-build/test_so > ffi-valgrind-stdout.txt 2> ffi-valgrind-raw.txt
+          status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          tail -n 20 ffi-valgrind-raw.txt
+          exit $status
+
+      - name: Parse results to JSON
+        if: always()
+        env:
+          BUILD_NUM:    ${{ github.run_number }}
+          BRANCH:       ${{ github.ref_name }}
+          COMMIT:       ${{ github.sha }}
+          BUILD_DATE:   ${{ github.event.head_commit.timestamp }}
+          RUST_VERSION: ${{ steps.rustver.outputs.ver }}
+          VG_STATUS:    ${{ steps.valgrind.outputs.status }}
+        run: |
+          python3 scripts/mid_geom_ffi_results.py parse \
+            --out mid-geom-ffi-test-results.json \
+            --build "$BUILD_NUM" --branch "$BRANCH" --commit "$COMMIT" \
+            --date "$BUILD_DATE" --rust-version "$RUST_VERSION" \
+            --cargo-raw ffi-rust-raw.txt \
+            --expect-suite mid_geom --expect-suite ffi --expect-suite ffi_header \
+            --c-log "Compile checks (header as C, C++ and clang; test.c shared and static)=ffi-compile-raw.txt" \
+            --c-log "C smoke test (libmid_geom.so)=ffi-smoke-so-raw.txt" \
+            --c-log "C smoke test (libmid_geom.a)=ffi-smoke-a-raw.txt" \
+            --valgrind ffi-valgrind-raw.txt \
+            --valgrind-status "${VG_STATUS:-127}"
+
+      - name: Write results to job summary
+        if: always()
+        run: python3 scripts/mid_geom_ffi_results.py summary mid-geom-ffi-test-results.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mid-geom-ffi-test-results-${{ github.run_number }}
+          path: |
+            mid-geom-ffi-test-results.json
+            ffi-rust-raw.txt
+            ffi-compile-raw.txt
+            ffi-smoke-so-raw.txt
+            ffi-smoke-a-raw.txt
+            ffi-valgrind-raw.txt
+          retention-days: 14
+
+      # Last on purpose: everything above has already reported. Fails the run
+      # when any check in the JSON failed, or when nothing was collected at all
+      # (a run that produced no results is not a pass).
+      - name: Fail the run if any FFI check failed
+        if: always()
+        run: |
+          python3 - << 'PYEOF'
+          import json, sys
+          try:
+              summary = json.load(open('mid-geom-ffi-test-results.json'))['summary']
+          except FileNotFoundError:
+              print("No results JSON was produced -- failing.")
+              sys.exit(1)
+          print(f"total={summary['total']} passed={summary['passed']} failed={summary['failed']}")
+          if summary['total'] == 0:
+              print("No checks were collected -- failing.")
+              sys.exit(1)
+          if summary['failed'] > 0:
+              print(f"{summary['failed']} FFI check(s) failed -- see the job summary.")
+              sys.exit(1)
+          PYEOF

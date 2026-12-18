@@ -33,7 +33,10 @@ jobs:
 
       - name: Run geometry benchmarks
         run: |
-          cargo bench -p mid-geom 2>&1 | tee bench-output.txt
+          # `--bench geometry`: mid-geom also has the `mesh` and `ffi_mesh_overhead`
+          # bench targets, which have their own workflows; a bare `-p mid-geom` would
+          # run all three and bury these results.
+          cargo bench -p mid-geom --bench geometry 2>&1 | tee bench-output.txt
 
       - name: Publish summary
         run: |

@@ -1,0 +1,179 @@
+# .github/workflows/bench-mid-geom-ffi.yml
+#
+# NOTICE: Full documentation, design decisions, and fix history for this
+# file live in docs/mid-geom.md, section "CI and Workflows"
+#
+# FFI call overhead of mid-geom's mesh `extern "C"` surface (ffi_mesh.rs), against the
+# equivalent Rust-side call on the same mesh in the same process.
+# See crates/mid-geom/benches/ffi_mesh_overhead.rs's own header comment for what each group
+# measures.
+#
+# The `ffi` side is the `extern "C"` function called from Rust, so it includes its
+# null checks, catch_unwind and status plumbing but not the ABI crossing from a
+# separately compiled C program. Read every ratio as a lower bound. `profile`
+# matters here: with `bench` (LTO, codegen-units=1) the optimizer can inline
+# straight through the `extern "C"` boundary inside the one bench binary, which
+# no real C caller ever allows, so `bench-nolto` is the run closer to a real
+# cross-language call. Dispatch both and compare before trusting a small ratio.
+# scripts/bench_mid_geom.py prints one table per group plus an "FFI vs Rust" table.
+# No pass/fail thresholds on any ratio: there is no real-CI history to set one
+# against, and the script says so. What IS checked is structure: the last step
+# (`bench_mid_geom.py check`) fails the run when any expected group, variant or
+# size has no result, so a group that silently stopped running, or a log cut
+# short, shows as a red run instead of a shorter table.
+#
+# Same structure as bench-mid-ecs-ffi.yml, including `set -o pipefail` on the
+# bench step, the step-summary size guard (strip everything before cargo's own
+# `Finished `bench` line, then a 900k hard cap; see docs/benching-standards.md's
+# "step-summary size limit" section), and the `profile` input.
+#
+# Run: Actions -> "mid-geom — bench FFI" -> Run workflow
+# DO NOT add push/pull_request triggers.
+
+name: mid-geom — bench FFI
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_note:
+        description: 'Context for this run (e.g. "after BVH")'
+        required: false
+        default: 'manual FFI benchmark run'
+      profile:
+        description: 'Cargo profile: bench (LTO + codegen-units=1) or bench-nolto (codegen-units=16, no LTO; see Cargo.toml''s profile.bench-nolto comment)'
+        required: false
+        type: choice
+        default: 'bench'
+        options:
+          - 'bench'
+          - 'bench-nolto'
+
+permissions:
+  contents: read
+  actions:  read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Get Rust version
+        id: rustver
+        run: echo "ver=$(rustc --version)" >> $GITHUB_OUTPUT
+
+      # Caches target/ too, not just the registry, so criterion's own
+      # target/criterion baseline persists between runs and each later run
+      # prints a real comparison-to-previous delta.
+      - name: Cache cargo registry + build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-bench-mid-geom-ffi-${{ inputs.profile }}-${{ hashFiles('crates/mid-geom/**/Cargo.toml', 'crates/mid-math/**/Cargo.toml', 'Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-bench-mid-geom-ffi-${{ inputs.profile }}-
+
+      - name: Check the results parser
+        run: python3 scripts/bench_mid_geom.py selftest
+
+      - name: Confirm environment
+        env:
+          RUST_VERSION: ${{ steps.rustver.outputs.ver }}
+          NOTE: ${{ inputs.baseline_note }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          {
+            echo "## mid-geom FFI Bench — Build #${{ github.run_number }}"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Rust    | \`${RUST_VERSION}\` |"
+            echo "| Branch  | \`${{ github.ref_name }}\` |"
+            echo "| Commit  | \`${GITHUB_SHA:0:8}\` |"
+            echo "| Profile | \`${PROFILE}\` |"
+            echo "| Note    | ${NOTE} |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run criterion benchmarks
+        env:
+          NOTE: ${{ inputs.baseline_note }}
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          # set -o pipefail: without it, `cargo bench | tee file` reports tee's
+          # exit code (always 0), not cargo bench's, and a real failure would
+          # show as green. See docs/benching-standards.md's "correctness
+          # detail" section.
+          set -o pipefail
+          echo "Note: ${NOTE}"
+          echo "Profile: ${PROFILE}"
+          cargo bench -p mid-geom --bench ffi_mesh_overhead --profile "${PROFILE}" -- --color never \
+            2>&1 | tee bench-mid-geom-ffi-raw.txt
+
+      - name: Surface bench diagnostics
+        if: always()
+        run: |
+          {
+            echo "### Diagnostics"
+            echo '```'
+            grep -E 'took zero time|Unable to complete|Warning:|panicked|Completed [0-9]+ iterations' \
+              bench-mid-geom-ffi-raw.txt | head -60 || echo "(none found)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish summary
+        if: always()
+        run: |
+          {
+            echo "### Results"
+            echo ""
+            echo "Lower is faster. Sizes are UV spheres of 224 / 3,968 / 16,128 triangles; instance counts are"
+            echo "1,000 / 10,000 / 100,000. See \`crates/mid-geom/benches/ffi_mesh_overhead.rs\`'s own header"
+            echo "doc comment for what each group measures, and for why the \`ffi\` side is a lower bound on"
+            echo "real cross-language overhead."
+            echo ""
+            python3 scripts/bench_mid_geom.py report ffi bench-mid-geom-ffi-raw.txt
+            echo ""
+            echo "<details><summary>Full raw output</summary>"
+            echo ""
+            echo "_Build output (compiler warnings, \`Compiling\`/\`Finished\` lines) is_"
+            echo "_stripped below to stay clear of GitHub's 1024k step-summary limit --_"
+            echo "_the untouched log, warnings included, is in this run's uploaded_"
+            echo "_artifact. Also hard-capped at 900k here as a second guard._"
+            echo ""
+            echo '```'
+            if grep -q 'Finished `bench' bench-mid-geom-ffi-raw.txt; then
+              awk '/Finished `bench/{f=1} f' bench-mid-geom-ffi-raw.txt | head -c 900000
+            else
+              echo "(Compilation never finished -- showing the full raw log, including build errors, since there's no benchmark output to isolate it from.)"
+              echo ""
+              head -c 900000 bench-mid-geom-ffi-raw.txt
+            fi
+            echo '```'
+            echo ""
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-mid-geom-ffi-${{ github.run_number }}
+          path: |
+            bench-mid-geom-ffi-raw.txt
+            target/criterion
+          retention-days: 30
+
+      # Last, so the summary and artifacts are published even for a bad run.
+      - name: Fail the run if any expected result is missing
+        if: always()
+        run: python3 scripts/bench_mid_geom.py check ffi bench-mid-geom-ffi-raw.txt
