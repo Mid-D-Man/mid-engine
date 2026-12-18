@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use mid_math::Color32;
 use mid_raster::cover::{self, FillRule, Mask};
 use mid_raster::{Canvas, IRect, Path};
-use mid_text::{layout_in, layout_spans, scale_for, Font, FontId, Fonts, GlyphId, OutlineSink, Scaled, Span, TextStyle};
+use mid_text::{layout_in, layout_spans, scale_for, Align, Font, FontId, Fonts, GlyphId, OutlineSink, Scaled, Span, TextStyle};
 
 use crate::paint::{GlyphPos, PaintItem, KIND_GLYPHS, KIND_RECT, KIND_TEXT};
 
@@ -465,6 +465,17 @@ struct Segment {
 /// A span whose em size is not finite and positive is left out and counted in `dropped`, and the others are laid out without it. A
 /// non-finite origin, or a font that is not in `fonts`, drops every span. Empty text, and text with nothing to draw, adds no glyph item.
 pub fn lower_spans(x: f32, y: f32, spans: &[Span], fonts: &Fonts, max_width: f32, glyph_base: usize) -> Lowered {
+    lower_spans_in(x, y, max_width, f32::INFINITY, Align::START, spans, fonts, glyph_base)
+}
+
+/// [`lower_spans`] for a box: the spans wrap in `width` and are placed in the box of `width` by `height` whose top left corner is `(x, y)`
+/// as `align` says, so a button's label can be centered. Each line moves right by `align.h` of the width that line leaves unused (a line
+/// that is the width, or wider, does not move, and a line never moves left), and the lines together move down by `align.v` of the height
+/// they leave unused (text taller than the box starts at the top). An infinite or NaN width or height leaves nothing to share out, so
+/// that axis does not move; `Align::START` is `lower_spans`. Highlights, glyphs, underlines and strikes all move with their line.
+#[allow(clippy::too_many_arguments)]
+pub fn lower_spans_in(x: f32, y: f32, width: f32, height: f32, align: Align, spans: &[Span], fonts: &Fonts, glyph_base: usize) -> Lowered {
+    let max_width = width;
     let mut out = Lowered::default();
     if !(x.is_finite() && y.is_finite()) {
         out.dropped = spans.len() as u32;
@@ -484,6 +495,12 @@ pub fn lower_spans(x: f32, y: f32, spans: &[Span], fonts: &Fonts, max_width: f32
         return out;
     };
     let base = lay.lines.first().map_or(0.0, |l| l.baseline);
+
+    // How far each line and the whole text move to stand where `align` says in the box.
+    let a = align.clamped();
+    let line_dx: Vec<f32> = lay.lines.iter().map(|l| if width.is_finite() && a.h > 0.0 { ((width - l.width) * a.h).max(0.0) } else { 0.0 }).collect();
+    let dy = if height.is_finite() && a.v > 0.0 { ((height - lay.height) * a.v).max(0.0) } else { 0.0 };
+    let y = y + dy;
 
     // The pen of every glyph along its line, and the segments of lines that one span covers.
     let mut pens = Vec::with_capacity(lay.glyphs.len());
@@ -509,13 +526,13 @@ pub fn lower_spans(x: f32, y: f32, spans: &[Span], fonts: &Fonts, max_width: f32
         if let Some(color) = spans[seg.span].look.highlight {
             let (w, line) = (seg.x1 - seg.x0, &lay.lines[seg.line]);
             if w > 0.0 {
-                out.items.push(rect(color, x + seg.x0, y + line.top, w, line.height));
+                out.items.push(rect(color, x + line_dx[seg.line] + seg.x0, y + line.top, w, line.height));
             }
         }
     }
 
     for (i, g) in lay.glyphs.iter().enumerate() {
-        out.glyphs.push(GlyphPos { glyph: g.glyph.0, x: pens[i] + g.x_offset, y: lay.lines[line_of[i]].baseline - base + g.y_offset });
+        out.glyphs.push(GlyphPos { glyph: g.glyph.0, x: pens[i] + line_dx[line_of[i]] + g.x_offset, y: lay.lines[line_of[i]].baseline - base + g.y_offset });
     }
     let n = lay.glyphs.len();
     let mut start = 0usize;
@@ -549,10 +566,10 @@ pub fn lower_spans(x: f32, y: f32, spans: &[Span], fonts: &Fonts, max_width: f32
         let thick = (em * DECORATION_EM).max(1.0);
         let baseline = y + lay.lines[seg.line].baseline;
         if span.look.underline {
-            out.items.push(rect(span.look.color, x + seg.x0, baseline + em * UNDERLINE_BELOW_EM, w, thick));
+            out.items.push(rect(span.look.color, x + line_dx[seg.line] + seg.x0, baseline + em * UNDERLINE_BELOW_EM, w, thick));
         }
         if span.look.strike {
-            out.items.push(rect(span.look.color, x + seg.x0, baseline - em * STRIKE_ABOVE_EM - thick / 2.0, w, thick));
+            out.items.push(rect(span.look.color, x + line_dx[seg.line] + seg.x0, baseline - em * STRIKE_ABOVE_EM - thick / 2.0, w, thick));
         }
     }
     out

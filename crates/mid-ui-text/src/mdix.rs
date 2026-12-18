@@ -10,9 +10,9 @@
 
 use std::collections::HashMap;
 
-use mid_text::{FontId, FontLibrary, Look, Span, StyleSheet, TextStyle};
+use mid_text::{Align, FontId, FontLibrary, Look, Span, StyleSheet, TextStyle};
 use mid_text_mdix::{rich_from_str, DixError, SpanReadEvent};
-use mid_ui::{ContentKey, NodeId, Real, Tree};
+use mid_ui::{Anchor, ContentKey, NodeId, Real, Tree};
 use mid_ui_mxui::Loaded;
 
 use crate::book::TextBook;
@@ -26,6 +26,32 @@ pub struct Base {
     pub size: f32,
     /// The color, `0xRRGGBBAA`.
     pub color: u32,
+}
+
+/// Where the text of a node sits in its content box, as `UiAnchor` positions: `TopLeft` is where text starts, `Center` is centered on both
+/// axes, `Right` is right aligned and vertically centered, and so on.
+pub fn align_of(anchor: Anchor) -> Align {
+    let (h, v) = match anchor {
+        Anchor::TopLeft => (0.0, 0.0),
+        Anchor::Top => (0.5, 0.0),
+        Anchor::TopRight => (1.0, 0.0),
+        Anchor::Left => (0.0, 0.5),
+        Anchor::Center => (0.5, 0.5),
+        Anchor::Right => (1.0, 0.5),
+        Anchor::BottomLeft => (0.0, 1.0),
+        Anchor::Bottom => (0.5, 1.0),
+        Anchor::BottomRight => (1.0, 1.0),
+    };
+    Align::new(h, v)
+}
+
+// Where a node's text sits: what the node says, else centered for a button and left and top for everything else.
+fn node_align(said: Option<Anchor>, button: bool) -> Align {
+    match said {
+        Some(anchor) => align_of(anchor),
+        None if button => Align::CENTER,
+        None => Align::START,
+    }
 }
 
 // The nodes of a tree in paint order.
@@ -42,7 +68,7 @@ fn paint_order<R: Real>(tree: &Tree<R>) -> Vec<NodeId> {
 /// Reads the styles and span lists of `source` (the text `loaded` was read from), makes the spans of every node that has `text` or `spans`,
 /// gives each such node a content key (`Tree::set_content`) and returns the book with every problem as a line of text.
 ///
-/// A key that several nodes name is one entry they share. A node whose key the file does not have, or names a list that is not a list,
+/// A key that several nodes name is one entry they share when they also align it the same way. A node whose key the file does not have, or names a list that is not a list,
 /// is left without content. `lib` is the loaded fonts, which the book keeps.
 pub fn attach<R: Real>(loaded: &mut Loaded<R>, source: &str, lib: FontLibrary, base: Base) -> Result<(TextBook, Vec<String>), DixError> {
     let order = paint_order(&loaded.tree);
@@ -76,16 +102,19 @@ pub fn attach<R: Real>(loaded: &mut Loaded<R>, source: &str, lib: FontLibrary, b
     }
 
     let mut book = TextBook::new(lib);
-    let mut shared: HashMap<String, ContentKey> = HashMap::new();
+    // Nodes share a list when they name one key and align it the same way.
+    let mut shared: HashMap<(String, u32, u32), ContentKey> = HashMap::new();
     for id in order {
         let Some(meta) = loaded.meta.get(&id) else { continue };
         let label = meta.name.clone().unwrap_or_else(|| "(unnamed)".to_string());
+        let align = node_align(meta.align, meta.kind.as_ref().is_some_and(|k| k.field == "Button"));
         let content = if let Some(k) = &meta.spans {
-            match (shared.get(k), resolved.get(k)) {
+            let slot = (k.clone(), align.h.to_bits(), align.v.to_bits());
+            match (shared.get(&slot), resolved.get(k)) {
                 (Some(c), _) => Some(*c),
                 (None, Some(spans)) => {
-                    let c = book.add(spans.clone());
-                    shared.insert(k.clone(), c);
+                    let c = book.add_aligned(spans.clone(), align);
+                    shared.insert(slot, c);
                     Some(c)
                 }
                 (None, None) => {
@@ -94,7 +123,7 @@ pub fn attach<R: Real>(loaded: &mut Loaded<R>, source: &str, lib: FontLibrary, b
                 }
             }
         } else {
-            meta.text.as_deref().map(|t| book.plain(t, style, look))
+            meta.text.as_deref().map(|t| book.plain_aligned(t, style, look, align))
         };
         if content.is_some() {
             loaded.tree.set_content(id, content);

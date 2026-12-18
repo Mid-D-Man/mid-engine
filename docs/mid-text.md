@@ -269,6 +269,11 @@ field optional. `StyleSheet::build(defs, lib)` looks fonts up in a `FontLibrary`
 spans)` turns spans into `Span`s, each a text, a `TextStyle` and a `Look` (color, underline, strike, highlight; the layout
 does not read it).
 
+**Alignment (2026-12-18):** `Align { h, v }` is where text sits in the room it has, as fractions of the room left over: 0 at the start,
+0.5 centered, 1 at the end (`Align::START`, `Align::CENTER`, `clamped`: each held to 0 to 1 and a NaN taken as 0). The layout does not read it;
+the lowering does (`docs/mid-paint-cpu.md`, `text.rs`). Tests: two in `tests/styles.rs` (constants and default, clamping at both ends, each
+axis, NaN and infinities).
+
 **Decisions:**
 - **No markup and no parser.** A rich text is a list of records, never a string with tags, so a plain string (an entity name,
   a path, a console line) is never misread, and no tag names are borrowed from TextMeshPro, as the maintainer asked

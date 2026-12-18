@@ -9,10 +9,10 @@
 
 use mid_math::Color32;
 use mid_paint_cpu::paint::{PaintItem, PaintView, KIND_GLYPHS, KIND_RECT, KIND_TEXT};
-use mid_paint_cpu::text::{em_for_height, lower_spans, lower_text, TextContext};
+use mid_paint_cpu::text::{em_for_height, lower_spans, lower_spans_in, lower_text, TextContext};
 use mid_paint_cpu::render_with_text;
 use mid_raster::{Canvas, Surface};
-use mid_text::{Font, FontId, Fonts, Look, Span, TextStyle};
+use mid_text::{Align, Font, FontId, Fonts, Look, Span, TextStyle};
 
 #[path = "../../mid-text/tests/synth/mod.rs"]
 mod synth;
@@ -261,4 +261,150 @@ fn the_list_draws_the_colors_the_highlight_and_the_underline_where_they_were_wor
     // The underline is a pixel thick (an em of 10 gives 0.625, so one), starting 1 pixel below the baseline: row 9, in the color of 'b'.
     assert_eq!(pixel(px, w, 15, 9), 0x00FF00FF);
     assert_eq!(pixel(px, w, 5, 9), bg, "no underline under 'a'");
+}
+
+fn xs(low: &mid_paint_cpu::text::Lowered) -> Vec<f32> {
+    low.glyphs.iter().map(|g| g.x).collect()
+}
+
+#[test]
+fn start_alignment_is_the_plain_lowering() {
+    let f = fonts();
+    let look = Look { highlight: Some(7), underline: true, ..color(0x112233FF) };
+    for (text, w) in [("ab cd ef", 3.0), ("abcdef", f32::INFINITY), ("a b c", 2.0), ("", 5.0)] {
+        let spans = [span(text, 0, 10.0, look)];
+        let plain = lower_spans(3.0, 4.0, &spans, &f, w, 5);
+        let boxed = lower_spans_in(3.0, 4.0, w, f32::INFINITY, Align::START, &spans, &f, 5);
+        assert_eq!((boxed.items, boxed.glyphs, boxed.dropped), (plain.items, plain.glyphs, plain.dropped), "{text:?} in {w}");
+    }
+    // A box with room and START does not move anything either, in either direction.
+    let spans = [span("abcd", 0, 10.0, color(1))];
+    let a = lower_spans_in(0.0, 0.0, 50.0, 50.0, Align::START, &spans, &f, 0);
+    assert_eq!(xs(&a), vec![0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(a.items[0].b, 8.0);
+}
+
+#[test]
+fn a_line_moves_right_by_its_share_of_the_unused_width() {
+    let f = fonts();
+    let spans = [span("abcd", 0, 10.0, color(1))];
+    let at = |h: f32| xs(&lower_spans_in(0.0, 0.0, 10.0, f32::INFINITY, Align::new(h, 0.0), &spans, &f, 0));
+    assert_eq!(at(0.0), vec![0.0, 1.0, 2.0, 3.0]);
+    assert_eq!(at(0.5), vec![3.0, 4.0, 5.0, 6.0], "centered: 6 of 10 pixels are unused, half is 3");
+    assert_eq!(at(1.0), vec![6.0, 7.0, 8.0, 9.0], "right: all 6");
+    assert_eq!(at(0.25), vec![1.5, 2.5, 3.5, 4.5]);
+    // The origin is where the box starts, not where the text does.
+    let moved = lower_spans_in(20.0, 5.0, 10.0, f32::INFINITY, Align::new(0.5, 0.0), &spans, &f, 0);
+    assert_eq!((moved.items[0].a, moved.items[0].b), (20.0, 13.0));
+    assert_eq!(xs(&moved), vec![3.0, 4.0, 5.0, 6.0]);
+}
+
+#[test]
+fn each_wrapped_line_is_aligned_on_its_own() {
+    let f = fonts();
+    // "ab" and "cde" in a width of 3: the first line leaves 1 pixel and the second none.
+    let low = lower_spans_in(0.0, 0.0, 3.0, f32::INFINITY, Align::new(0.5, 0.0), &[span("ab cde", 0, 10.0, color(1))], &f, 0);
+    assert_eq!(xs(&low), vec![0.5, 1.5, 0.0, 1.0, 2.0]);
+    let right = lower_spans_in(0.0, 0.0, 3.0, f32::INFINITY, Align::new(1.0, 0.0), &[span("ab cde", 0, 10.0, color(1))], &f, 0);
+    assert_eq!(xs(&right), vec![1.0, 2.0, 0.0, 1.0, 2.0]);
+}
+
+#[test]
+fn a_line_that_does_not_fit_does_not_move_left() {
+    let f = fonts();
+    // One word of six pixels in a width of four: it overflows to the right as it would unaligned.
+    for h in [0.0, 0.5, 1.0] {
+        let low = lower_spans_in(0.0, 0.0, 4.0, f32::INFINITY, Align::new(h, 0.0), &[span("abcdef", 0, 10.0, color(1))], &f, 0);
+        assert_eq!(xs(&low)[0], 0.0, "h {h}");
+    }
+}
+
+#[test]
+fn the_text_moves_down_by_its_share_of_the_unused_height() {
+    let f = fonts();
+    let spans = [span("ab", 0, 10.0, color(1))];
+    let base_y = |v: f32, height: f32| lower_spans_in(0.0, 100.0, 10.0, height, Align::new(0.0, v), &spans, &f, 0).items[0].b;
+    // A line is 11 high and the first baseline 8 below its top. In a box 31 high, 20 is unused.
+    assert_eq!(base_y(0.0, 31.0), 108.0);
+    assert_eq!(base_y(0.5, 31.0), 118.0);
+    assert_eq!(base_y(1.0, 31.0), 128.0);
+    // Text taller than the box starts at the top, and an unlimited height has nothing to share out.
+    assert_eq!(base_y(0.5, 5.0), 108.0);
+    assert_eq!(base_y(0.5, f32::INFINITY), 108.0);
+    assert_eq!(base_y(0.5, f32::NAN), 108.0);
+    // Several lines count as one block: two lines are 22 high, so a box of 32 has 10 unused.
+    let two = lower_spans_in(0.0, 0.0, 2.0, 32.0, Align::new(0.0, 0.5), &[span("ab cd", 0, 10.0, color(1))], &f, 0);
+    assert_eq!(two.items[0].b, 5.0 + 8.0);
+    assert_eq!((two.glyphs[0].y, two.glyphs[2].y), (0.0, 11.0), "the lines keep their spacing");
+}
+
+#[test]
+fn highlights_and_decorations_move_with_their_line() {
+    let f = fonts();
+    let look = Look { highlight: Some(0x00FF00FF), underline: true, strike: true, ..color(0xAABBCCFF) };
+    let spans = [span("ab cde", 0, 10.0, look)];
+    let start = lower_spans_in(0.0, 0.0, 3.0, 40.0, Align::START, &spans, &f, 0);
+    let centered = lower_spans_in(0.0, 0.0, 3.0, 40.0, Align::CENTER, &spans, &f, 0);
+    assert_eq!(kinds(&centered.items), kinds(&start.items));
+    // Rectangles in the same order: a highlight and then, after the glyph item, an underline and a strike for each of two lines. The text
+    // block is 22 high in 40, so it moves down 9, and the first line (2 of 3 wide) moves right by half a pixel, the second not at all.
+    let rects = |l: &mid_paint_cpu::text::Lowered| l.items.iter().filter(|i| i.kind == KIND_RECT).copied().collect::<Vec<_>>();
+    let (a, b) = (rects(&start), rects(&centered));
+    assert_eq!(a.len(), 6);
+    let line_of = |i: usize| if [0, 2, 3].contains(&i) { 0 } else { 1 };
+    for (i, (r0, r1)) in a.iter().zip(&b).enumerate() {
+        let dx = if line_of(i) == 0 { 0.5 } else { 0.0 };
+        assert!(near(r1.a, r0.a + dx), "rect {i} x: {} vs {}", r1.a, r0.a);
+        assert!(near(r1.b, r0.b + 9.0), "rect {i} y: {} vs {}", r1.b, r0.b);
+        assert_eq!((r1.c, r1.d, r1.color), (r0.c, r0.d, r0.color), "size and color are the same");
+    }
+}
+
+#[test]
+fn alignment_fractions_are_held_to_zero_and_one_and_a_nan_is_zero() {
+    let f = fonts();
+    let spans = [span("abcd", 0, 10.0, color(1))];
+    let at = |a: Align| lower_spans_in(0.0, 0.0, 10.0, 31.0, a, &spans, &f, 0);
+    let right_bottom = at(Align::new(1.0, 1.0));
+    assert_eq!((xs(&at(Align::new(7.0, 9.0))), at(Align::new(7.0, 9.0)).items[0].b), (xs(&right_bottom), right_bottom.items[0].b));
+    let start = at(Align::START);
+    assert_eq!((xs(&at(Align::new(-3.0, -1.0))), at(Align::new(-3.0, -1.0)).items[0].b), (xs(&start), start.items[0].b));
+    assert_eq!((xs(&at(Align::new(f32::NAN, f32::NAN))), at(Align::new(f32::NAN, f32::NAN)).items[0].b), (xs(&start), start.items[0].b));
+    assert_eq!(Align::default(), Align::START);
+    assert_eq!(Align::new(2.0, -2.0).clamped(), Align::new(1.0, 0.0));
+}
+
+#[test]
+fn an_unlimited_width_has_no_room_to_share_out() {
+    let f = fonts();
+    let spans = [span("abcd", 0, 10.0, color(1))];
+    for w in [f32::INFINITY, f32::NAN] {
+        assert_eq!(xs(&lower_spans_in(0.0, 0.0, w, f32::INFINITY, Align::CENTER, &spans, &f, 0)), vec![0.0, 1.0, 2.0, 3.0], "{w}");
+    }
+}
+
+// The pixels: a letter ten pixels wide and seven high, centered in a box of 30 by 19.
+#[test]
+fn a_centered_label_is_drawn_in_the_middle_of_its_box() {
+    let mut fs = Fonts::new();
+    fs.add(boxes("a", 1000));
+    let mut ctx = TextContext::new(fs);
+    let red = 0xFF0000FF;
+    let low = lower_spans_in(0.0, 0.0, 30.0, 19.0, Align::CENTER, &[span("a", 0, 10.0, color(red))], ctx.fonts(), 0);
+    let (w, h) = (30u32, 19u32);
+    let bg = 0x101830FF;
+    let mut s = Surface::new(w, h);
+    s.as_mut().clear(Color32::from_u32_rgba(bg));
+    {
+        let mut c = Canvas::new(s.as_mut());
+        render_with_text(&mut c, &PaintView { items: &low.items, glyphs: &low.glyphs }, &mut ctx);
+    }
+    let px = s.bytes();
+    // Ten pixels wide in 30: columns 10 to 19. The line is 11 high in 19: 4 pixels down, baseline 12, so rows 5 to 11.
+    assert_eq!(pixel(px, w, 15, 8), red);
+    assert_eq!(pixel(px, w, 10, 5), red);
+    assert_eq!(pixel(px, w, 19, 11), red);
+    for (x, y) in [(5, 8), (25, 8), (15, 2), (15, 15), (9, 8), (20, 8), (15, 4), (15, 12)] {
+        assert_eq!(pixel(px, w, x, y), bg, "({x}, {y})");
+    }
 }

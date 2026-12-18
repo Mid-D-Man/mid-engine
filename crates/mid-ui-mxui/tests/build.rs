@@ -365,6 +365,50 @@ fn kind_accepts_any_enum() {
     assert_eq!(l.meta[&l.tree.root()].kind.as_ref().unwrap().type_name, "MyWidgets");
 }
 
+#[test]
+fn align_takes_any_of_the_nine_anchors_and_is_kept_as_metadata() {
+    use mid_ui::Anchor;
+    for (variant, expect) in [
+        ("TopLeft", Anchor::TopLeft),
+        ("Top", Anchor::Top),
+        ("TopRight", Anchor::TopRight),
+        ("Left", Anchor::Left),
+        ("Center", Anchor::Center),
+        ("Right", Anchor::Right),
+        ("BottomLeft", Anchor::BottomLeft),
+        ("Bottom", Anchor::Bottom),
+        ("BottomRight", Anchor::BottomRight),
+    ] {
+        let l = build::<f32>(&node(vec![("align", en("UiAnchor", variant))])).unwrap();
+        let meta = &l.meta[&l.tree.root()];
+        assert_eq!(meta.align, Some(expect), "{variant}");
+        // It is metadata for the text and does not move the node's children: the node's own `anchor` is a different field.
+        assert_eq!(l.tree.style(l.tree.root()).unwrap().anchor, Anchor::TopLeft, "{variant}");
+    }
+    // A node that declares only `align` still has metadata, and one that declares nothing has none.
+    let v = node(vec![("children", kids(vec![node(vec![("align", en("UiAnchor", "Right"))]), node(vec![])]))]);
+    let l = build::<f32>(&v).unwrap();
+    assert_eq!(l.meta.len(), 1);
+}
+
+#[test]
+fn align_and_anchor_are_separate_fields() {
+    use mid_ui::Anchor;
+    let l = build::<f32>(&node(vec![("anchor", en("UiAnchor", "BottomRight")), ("align", en("UiAnchor", "Left"))])).unwrap();
+    assert_eq!(l.tree.style(l.tree.root()).unwrap().anchor, Anchor::BottomRight);
+    assert_eq!(l.meta[&l.tree.root()].align, Some(Anchor::Left));
+}
+
+#[test]
+fn align_must_be_an_anchor_at_its_own_path() {
+    let align = |v: MxValue| err_of(&node(vec![("children", kids(vec![node(vec![("align", v)])]))]));
+    let (path, kind) = align(en("UiFlow", "Row"));
+    assert_eq!(path, "root.children[0].align");
+    assert_eq!(kind, MxErrorKind::WrongEnum { expected: "UiAnchor", found: "UiFlow".into() });
+    assert_eq!(align(en("UiAnchor", "Middle")).1, MxErrorKind::UnknownVariant { enum_name: "UiAnchor", found: "Middle".into() });
+    assert_eq!(align(text("center")).1, MxErrorKind::WrongType { expected: "enum", found: "string" });
+}
+
 // ── errors carry paths ──────────────────────────────────────────────────────
 
 #[test]

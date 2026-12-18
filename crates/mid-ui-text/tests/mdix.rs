@@ -211,3 +211,136 @@ fn source_dixscript_refuses_is_an_error() {
     let mut loaded: Loaded<f32> = load_str(FILE).unwrap();
     assert!(attach(&mut loaded, "hello", library(100), base()).is_err());
 }
+
+// ---- alignment: a button is centered unless the file says otherwise ----
+
+// A column of buttons and labels. Each node is 100 by 31 and holds a plain text "a" (a box ten pixels wide) in the base style. `UiKind`
+// and `UiAnchor` values go in as parameters, since an enum value is not visible inside a QuickFunc body.
+const ALIGNED: &str = r##"@CONFIG( version -> "1.0.0" features -> "quickfuncs,enums,data" )
+@ENUMS(
+  UiKind   { Label, Button }
+  UiAnchor { TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight }
+  UiFlow   { Stack, Row, Column }
+)
+@QUICKFUNCS(
+  ~box<object>(_id<string>, _anchor<enum>, _flow<enum>, _width, _height, _children<array>) {
+    return { id = _id, anchor = _anchor, flow = _flow, width = _width, height = _height, children = _children }
+  }
+  ~node<object>(_id<string>, _kind<enum>, _text<string>) { return { id = _id, kind = _kind, text = _text, width = 100, height = 31 } }
+  ~placed<object>(_id<string>, _kind<enum>, _align<enum>, _text<string>) { return { id = _id, kind = _kind, align = _align, text = _text, width = 100, height = 31 } }
+  ~bare<object>(_id<string>, _text<string>) { return { id = _id, text = _text, width = 100, height = 31 } }
+  ~spans_of<object>(_id<string>, _align<enum>, _spans<string>) { return { id = _id, align = _align, spans = _spans, width = 100, height = 31 } }
+  ~plain<object>(t<string>) { return { text = t } }
+)
+@DATA(
+  fonts::
+    { id = "box", source_raw = "box" }
+  root::
+    box("column", UiAnchor.TopLeft, UiFlow.Column, 100, 200, [
+      node("button", UiKind.Button, "a"),
+      node("label", UiKind.Label, "a"),
+      bare("bare", "a"),
+      placed("right_button", UiKind.Button, UiAnchor.Right, "a"),
+      placed("centered_label", UiKind.Label, UiAnchor.Center, "a"),
+      placed("corner_label", UiKind.Label, UiAnchor.BottomRight, "a"),
+      spans_of("near", UiAnchor.TopLeft, "same"),
+      spans_of("far", UiAnchor.BottomRight, "same"),
+      spans_of("far_too", UiAnchor.BottomRight, "same")
+    ])
+  same:: plain("a")
+)
+"##;
+
+fn align_of_node(src: &str, name: &str) -> Option<mid_text::Align> {
+    let (loaded, book, events) = setup(src);
+    assert!(events.is_empty(), "{events:?}");
+    let key = loaded.tree.content(loaded.names[name])?;
+    book.align(key)
+}
+
+#[test]
+fn a_button_is_centered_and_everything_else_starts_at_the_top_left_unless_the_file_says_otherwise() {
+    use mid_text::Align;
+    assert_eq!(align_of_node(ALIGNED, "button"), Some(Align::CENTER), "a Button kind centers its text");
+    assert_eq!(align_of_node(ALIGNED, "label"), Some(Align::START), "a Label kind does not");
+    assert_eq!(align_of_node(ALIGNED, "bare"), Some(Align::START), "a node with no kind does not");
+    // What the node says beats the default of its kind, in either direction.
+    assert_eq!(align_of_node(ALIGNED, "right_button"), Some(Align::new(1.0, 0.5)));
+    assert_eq!(align_of_node(ALIGNED, "centered_label"), Some(Align::CENTER));
+    assert_eq!(align_of_node(ALIGNED, "corner_label"), Some(Align::new(1.0, 1.0)));
+}
+
+#[test]
+fn every_anchor_is_an_alignment_and_the_corners_are_the_ends() {
+    use mid_text::Align;
+    use mid_ui::Anchor;
+    let table = [
+        (Anchor::TopLeft, (0.0, 0.0)),
+        (Anchor::Top, (0.5, 0.0)),
+        (Anchor::TopRight, (1.0, 0.0)),
+        (Anchor::Left, (0.0, 0.5)),
+        (Anchor::Center, (0.5, 0.5)),
+        (Anchor::Right, (1.0, 0.5)),
+        (Anchor::BottomLeft, (0.0, 1.0)),
+        (Anchor::Bottom, (0.5, 1.0)),
+        (Anchor::BottomRight, (1.0, 1.0)),
+    ];
+    for (anchor, (h, v)) in table {
+        assert_eq!(mid_ui_text::align_of(anchor), Align::new(h, v), "{anchor:?}");
+    }
+}
+
+#[test]
+fn nodes_share_a_span_list_only_when_they_align_it_the_same_way() {
+    let (loaded, book, events) = setup(ALIGNED);
+    assert!(events.is_empty(), "{events:?}");
+    let key = |n: &str| loaded.tree.content(loaded.names[n]).unwrap();
+    assert_ne!(key("near"), key("far"), "one list, two alignments: two entries");
+    assert_eq!(key("far"), key("far_too"), "one list, one alignment: shared");
+    assert_eq!(book.spans(key("near")).unwrap()[0].text, "a");
+    assert_eq!(book.align(key("far")), Some(mid_text::Align::new(1.0, 1.0)));
+    // Six plain texts and two entries for the list.
+    assert_eq!(book.len(), 6 + 2);
+}
+
+#[test]
+fn a_file_with_a_button_is_drawn_with_its_text_in_the_middle_and_the_label_at_the_corner() {
+    let (mut loaded, book, events) = setup(ALIGNED);
+    assert!(events.is_empty(), "{events:?}");
+    layout::compute_with(&mut loaded.tree, Size::new(100.0, 400.0), &book);
+    let rect = |n: &str| {
+        let r = loaded.tree.rect(loaded.names[n]).unwrap();
+        (r.x, r.y, r.w, r.h)
+    };
+    // Nodes are 100 by 31 in a column: the button is the first, the label the second.
+    assert_eq!(rect("button"), (0.0, 0.0, 100.0, 31.0));
+    assert_eq!(rect("label"), (0.0, 31.0, 100.0, 31.0));
+
+    let mut cmds = Vec::new();
+    draw::build_draw_list(&loaded.tree, &mut cmds);
+    let out = book.paint(&cmds);
+    assert_eq!((out.dropped, out.skipped), (0, 0));
+    let (w, h) = (100u32, 200u32);
+    let mut s = Surface::new(w, h);
+    s.as_mut().clear(Color32::from_u32_rgba(0));
+    let mut ctx = TextContext::new(book.fonts().clone());
+    {
+        let mut c = Canvas::new(s.as_mut());
+        render_with_text(&mut c, &PaintView { items: &out.items, glyphs: &out.glyphs }, &mut ctx);
+    }
+    let px = s.bytes();
+    let white = 0xFFFF_FFFF;
+    // The button: a letter ten wide and seven high on a line 11 high, in 100 by 31. Centered: columns 45 to 54, 10 down so rows 11 to 17.
+    assert_eq!(pixel(px, w, 50, 14), white);
+    assert_eq!((pixel(px, w, 44, 14), pixel(px, w, 55, 14), pixel(px, w, 50, 10), pixel(px, w, 50, 18)), (0, 0, 0, 0));
+    // The label starts at the corner of its box (31 down): columns 0 to 9, rows 32 to 38 (the baseline is 8 below the top).
+    assert_eq!(pixel(px, w, 5, 35), white);
+    assert_eq!((pixel(px, w, 10, 35), pixel(px, w, 5, 40), pixel(px, w, 5, 31)), (0, 0, 0));
+    // The button on the right: right aligned, so columns 90 to 99, and vertically centered like the button above (box starts at 93).
+    assert_eq!(pixel(px, w, 95, 93 + 14), white);
+    assert_eq!((pixel(px, w, 89, 93 + 14), pixel(px, w, 50, 93 + 14)), (0, 0));
+    // The label in the corner: bottom right of its box, which starts at 155. The line is 11 high in 31, so it moves down 20, the baseline is
+    // 155 + 20 + 8 and the letter covers rows 176 to 182, in columns 90 to 99.
+    assert_eq!(pixel(px, w, 95, 155 + 20 + 4), white);
+    assert_eq!((pixel(px, w, 89, 155 + 20 + 4), pixel(px, w, 95, 155 + 10)), (0, 0));
+}

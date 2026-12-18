@@ -35,6 +35,40 @@ impl Look {
     }
 }
 
+/// Where text sits in the room it has, as fractions of the room left over: 0 at the start (left, top), 0.5 centered, 1 at the end (right,
+/// bottom). Used by the lowering, not by the layout: the layout does not change with it, only where the lines are drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Align {
+    /// Horizontal: each line is moved right by this fraction of the width not used by that line.
+    pub h: f32,
+    /// Vertical: the lines together are moved down by this fraction of the height not used by them.
+    pub v: f32,
+}
+
+impl Align {
+    /// Left and top, which is where text starts.
+    pub const START: Align = Align { h: 0.0, v: 0.0 };
+    /// Centered on both axes.
+    pub const CENTER: Align = Align { h: 0.5, v: 0.5 };
+
+    /// An alignment from its two fractions.
+    pub const fn new(h: f32, v: f32) -> Self {
+        Self { h, v }
+    }
+
+    /// Each fraction held to `0.0..=1.0`, and a NaN taken as 0.
+    pub fn clamped(self) -> Self {
+        let f = |x: f32| if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
+        Self { h: f(self.h), v: f(self.v) }
+    }
+}
+
+impl Default for Align {
+    fn default() -> Self {
+        Align::START
+    }
+}
+
 /// A piece of a rich text with everything resolved: the text, how it is shaped and measured, and how it is painted.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Span {

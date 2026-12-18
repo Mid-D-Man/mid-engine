@@ -19,4 +19,4 @@ pub use book::TextBook;
 pub use paint::PaintOut;
 
 #[cfg(feature = "mdix")]
-pub use mdix::{attach, Base};
+pub use mdix::{align_of, attach, Base};

@@ -5,11 +5,12 @@
 //! From the draw list of a laid out tree to the paint list the CPU backend draws, with the text lowered in place.
 //!
 //! The three shapes `DrawCmd` and `PaintItem` share convert as `docs/mid-ui-contracts.md` (section 2.2) says; a [`DrawCmd::Content`] becomes
-//! the items `mid_paint_cpu::lower_spans` makes of the spans behind its key, at the corner of the content box and wrapped in its width, so
-//! the text stands where the node's own fill and clip put it in paint order.
+//! the items `mid_paint_cpu::lower_spans_in` makes of the spans behind its key, wrapped in the width of the content box and placed in the box
+//! as the content's alignment says (left and top unless the book was told otherwise), so the text stands where the node's own fill and clip
+//! put it in paint order.
 
 use mid_paint_cpu::paint::{GlyphPos, PaintItem, KIND_POP_CLIP, KIND_PUSH_CLIP, KIND_RECT};
-use mid_paint_cpu::text::lower_spans;
+use mid_paint_cpu::text::lower_spans_in;
 use mid_ui::{DrawCmd, Real};
 
 use crate::book::TextBook;
@@ -49,7 +50,8 @@ impl TextBook {
                 DrawCmd::PopClip => out.items.push(PaintItem { kind: KIND_POP_CLIP, ..PaintItem::default() }),
                 DrawCmd::Content { key, rect } => match self.spans(*key) {
                     Some(spans) => {
-                        let low = lower_spans(f(rect.x), f(rect.y), spans, self.fonts(), f(rect.w), out.glyphs.len());
+                        let align = self.align(*key).unwrap_or_default();
+                        let low = lower_spans_in(f(rect.x), f(rect.y), f(rect.w), f(rect.h), align, spans, self.fonts(), out.glyphs.len());
                         out.items.extend(low.items);
                         out.glyphs.extend(low.glyphs);
                         out.dropped += low.dropped;

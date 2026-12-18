@@ -21,15 +21,22 @@ const skip = pkg ? false : 'MID_UI_WASM_PKG is not set';
 const wasm = pkg ? createRequire(import.meta.url)(path.resolve(pkg)) : null;
 
 const example = (name) => fs.readFileSync(path.join(root, 'crates/mid-ui-mxui/examples', name), 'utf8');
-const font = fs.readFileSync(path.join(root, 'apps/editor-android/assets/fonts/DejaVuSans.ttf'));
+// The fonts the text example asks for, by the names it uses: the regular one is the Android app's asset, the others are the page's.
+const fontFile = (name) => (name === 'DejaVuSans' ? path.join(root, 'apps/editor-android/assets/fonts/DejaVuSans.ttf') : path.join(root, 'web/ui/fonts', name + '.ttf'));
+const font = fs.readFileSync(fontFile('DejaVuSans'));
+const giveFonts = (pg) => { for (const need of JSON.parse(pg.font_needs_json())) pg.set_font(need.name, fs.readFileSync(fontFile(need.name))); };
 const px = (rgba, w, x, y) => { const i = (y * w + x) * 4; return ((rgba[i] << 24) | (rgba[i + 1] << 16) | (rgba[i + 2] << 8) | rgba[i + 3]) >>> 0; };
 const count = (rgba, color) => { let n = 0; for (let i = 0; i < rgba.length; i += 4) if ((((rgba[i] << 24) | (rgba[i + 1] << 16) | (rgba[i + 2] << 8) | rgba[i + 3]) >>> 0) === color) n++; return n; };
 const byId = (pg) => Object.fromEntries(JSON.parse(pg.describe_json()).map((n) => [n.id, n]));
 
 test('the text example asks for its font by name and has no text until it is built', { skip }, () => {
   const pg = new wasm.Playground(example('text.mxui'));
-  assert.equal(pg.node_count(), 5);
-  assert.deepEqual(JSON.parse(pg.font_needs_json()), [{ id: 'ui', name: 'DejaVuSans' }]);
+  assert.equal(pg.node_count(), 7);
+  assert.deepEqual(JSON.parse(pg.font_needs_json()), [
+    { id: 'ui', name: 'DejaVuSans' },
+    { id: 'ui_bold', name: 'DejaVuSans-Bold' },
+    { id: 'ui_italic', name: 'DejaVuSans-Oblique' },
+  ]);
   assert.equal(pg.has_text(), false);
   assert.equal(pg.render_rgba(10, 10), undefined);
   assert.deepEqual(JSON.parse(pg.render_info_json()), { glyphs: 0, left_out: 0, dropped: 0 });
@@ -47,26 +54,28 @@ test('building the text without the font throws and leaves the module without te
   pg.free();
 });
 
-test('with the font the solver is told the text size, leaves are one line high, and the picture is drawn', { skip }, () => {
+test('with the fonts the solver is told the text size, leaves are one line high, and the picture is drawn', { skip }, () => {
   const pg = new wasm.Playground(example('text.mxui'));
-  pg.set_font('DejaVuSans', font);
+  giveFonts(pg);
   assert.deepEqual(JSON.parse(pg.build_text(14)), []);
   assert.equal(pg.has_text(), true);
-  pg.layout(500, 300);
+  pg.layout(500, 400);
   const n = byId(pg);
   assert.equal(n.body.w, 380);
   assert.ok(n.body.h > 50, `a paragraph that wraps is more than one line: ${n.body.h}`);
   assert.ok(n.heading.h > 30 && n.heading.h < 45, `the heading is one line (22.4 pixels and padding): ${n.heading.h}`);
   assert.ok(n.footer.h > 18 && n.footer.h < 28, `the footer is one line (11.9 pixels and padding): ${n.footer.h}`);
-  assert.ok(n.heading.y < n.hint.y && n.hint.y < n.body.y && n.body.y < n.footer.y, 'the column keeps its order');
+  assert.deepEqual([n.play.w, n.play.h], [160, 34]);
+  assert.ok(n.heading.y < n.hint.y && n.hint.y < n.body.y && n.body.y < n.quote.y && n.quote.y < n.play.y && n.play.y < n.footer.y, 'the column keeps its order');
 
-  const w = 500, h = 300;
+  const w = 500, h = 400;
   const rgba = pg.render_rgba(w, h);
   assert.ok(rgba instanceof Uint8Array);
   assert.equal(rgba.length, w * h * 4);
-  // The panel is 420 by 240 at the corner: its last pixel is its color, and outside it the picture is transparent (straight RGBA zeros).
-  assert.equal(px(rgba, w, 419, 239), 0x161b22ff);
-  assert.equal(px(rgba, w, 450, 280), 0);
+  // The panel is 420 by 330 at the corner: its last pixel is its color, and outside it the picture is transparent (straight RGBA zeros).
+  assert.equal(px(rgba, w, 419, 329), 0x161b22ff);
+  assert.equal(px(rgba, w, 450, 380), 0);
+  assert.ok(count(rgba, 0x2f81f7ff) > 3000, 'the button is drawn in its color');
   assert.ok(count(rgba, 0xffc040ff) > 3, 'the key style is orange');
   assert.ok(count(rgba, 0xff7b72ff) > 3, 'the bad style is red');
   const info = JSON.parse(pg.render_info_json());
@@ -75,13 +84,13 @@ test('with the font the solver is told the text size, leaves are one line high, 
   assert.equal(info.dropped, 0);
   // The draw list says where the text goes: the panel's fill and one content command for each text node.
   const kinds = JSON.parse(pg.draw_list_json()).map((c) => c.t).sort();
-  assert.deepEqual(kinds, ['content', 'content', 'content', 'content', 'fill']);
+  assert.deepEqual(kinds, ['content', 'content', 'content', 'content', 'content', 'content', 'fill', 'fill']);
   pg.free();
 });
 
 test('sides out of range draw nothing', { skip }, () => {
   const pg = new wasm.Playground(example('text.mxui'));
-  pg.set_font('DejaVuSans', font);
+  giveFonts(pg);
   pg.build_text(14);
   pg.layout(100, 100);
   assert.equal(pg.render_rgba(0, 10), undefined);

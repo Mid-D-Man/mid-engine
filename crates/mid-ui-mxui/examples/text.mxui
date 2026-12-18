@@ -1,6 +1,8 @@
 // Brought to u by MidManStudio
-// Styled text in one .mdix file: the tree, the font, the styles and the spans. In the playground (web/ui) the engine's own text stack
-// measures and draws it; the page fetches DejaVuSans (the raw block named below) and hands its bytes to the engine.
+// Styled text in one .mdix file: the tree, the fonts, the styles and the spans. In the playground (web/ui) the engine's own text stack
+// measures and draws it; the page fetches each font below by the name given (a raw block) and hands its bytes to the engine.
+// `bold` and `italic` on a font name the font that draws a style's bold or italic text; a style with `bold = true` takes that partner.
+// `align` puts a node's text at one of nine places in its box (UiAnchor); a node of kind Button is centered unless it says otherwise.
 // Plain keys first, group arrays after: DixScript 1.0.0 drops the whole data section when a plain key follows a group array.
 
 @CONFIG(
@@ -10,6 +12,7 @@
 )
 
 @ENUMS(
+  UiKind   { Label, Button }
   UiAnchor { TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight }
   UiFlow   { Stack, Row, Column }
 )
@@ -21,37 +24,52 @@
   // A text that is as big as its spans, or wraps in a width and is as high as its lines.
   ~note<object>(_id<string>, _spans<string>) { return { id = _id, spans = _spans, width = "fit", height = "fit", padding = 4 } }
   ~para<object>(_id<string>, _width, _spans<string>) { return { id = _id, spans = _spans, width = _width, height = "fit", padding = 4 } }
+  // The same, with its text at a place in the box.
+  ~placed<object>(_id<string>, _width, _align<enum>, _spans<string>) { return { id = _id, spans = _spans, align = _align, width = _width, height = "fit", padding = 4 } }
+  // A button: a box of its own size with a color, its text centered by its kind.
+  ~button<object>(_id<string>, _kind<enum>, _width, _height, _bg, _text<string>) {
+    return { id = _id, kind = _kind, text = _text, width = _width, height = _height, background = _bg, radius = 6 }
+  }
 
   // The pieces of a list of spans: one function for each style, and `plain` for the pieces with none.
-  ~plain<object>(t<string>) { return { text = t } }
-  ~key<object>(t<string>)   { return { text = t, style = "key" } }
-  ~bad<object>(t<string>)   { return { text = t, style = "bad" } }
-  ~big<object>(t<string>)   { return { text = t, style = "big" } }
-  ~dim<object>(t<string>)   { return { text = t, style = "dim" } }
-  ~gone<object>(t<string>)  { return { text = t, style = "gone" } }
+  ~plain<object>(t<string>)  { return { text = t } }
+  ~key<object>(t<string>)    { return { text = t, style = "key" } }
+  ~bad<object>(t<string>)    { return { text = t, style = "bad" } }
+  ~big<object>(t<string>)    { return { text = t, style = "big" } }
+  ~dim<object>(t<string>)    { return { text = t, style = "dim" } }
+  ~gone<object>(t<string>)   { return { text = t, style = "gone" } }
+  ~strong<object>(t<string>) { return { text = t, style = "strong" } }
+  ~emph<object>(t<string>)   { return { text = t, style = "emph" } }
 )
 
 @DATA(
   fonts::
-    { id = "ui", source_raw = "DejaVuSans" }
+    { id = "ui",        source_raw = "DejaVuSans", bold = "ui_bold", italic = "ui_italic" },
+    { id = "ui_bold",   source_raw = "DejaVuSans-Bold" },
+    { id = "ui_italic", source_raw = "DejaVuSans-Oblique" }
 
   styles::
-    { id = "key",  color = #ffc040, underline = true },
-    { id = "bad",  color = #ff7b72, highlight = #5c1a1a99 },
-    { id = "big",  color = #ffffff, scale = 1.6 },
-    { id = "dim",  color = #8b949e, scale = 0.85 },
-    { id = "gone", color = #8b949e, strike = true }
+    { id = "key",    color = #ffc040, underline = true },
+    { id = "bad",    color = #ff7b72, highlight = #5c1a1a99 },
+    { id = "big",    color = #ffffff, scale = 1.6, bold = true },
+    { id = "dim",    color = #8b949e, scale = 0.85 },
+    { id = "gone",   color = #8b949e, strike = true },
+    { id = "strong", bold = true },
+    { id = "emph",   italic = true }
 
   root::
-    box("panel", UiAnchor.TopLeft, UiFlow.Column, 420, 240, 12, #161b22, [
+    box("panel", UiAnchor.TopLeft, UiFlow.Column, 420, 330, 12, #161b22, [
       note("heading", "heading"),
       note("hint", "hint"),
       para("body", 380, "body"),
+      placed("quote", 380, UiAnchor.Top, "quote"),
+      button("play", UiKind.Button, 160, 34, #2f81f7, "Play"),
       note("footer", "footer")
     ])
 
   heading:: big("Engine text")
   hint::    plain("Press "), key("Esc"), plain(" to pause")
-  body::    plain("This paragraph wraps inside a box 380 pixels wide, and a word may run through "), bad("several"), plain(" spans. A "), gone("struck"), plain(" word and an "), key("underlined"), plain(" one sit on the same lines as the rest.")
+  body::    plain("This paragraph wraps inside a box 380 pixels wide. A word may run through "), bad("several"), plain(" spans, and the font may change inside a word: "), strong("bold"), emph("italic"), plain(". A "), gone("struck"), plain(" word and an "), key("underlined"), plain(" one sit on the same lines.")
+  quote::   emph("Every line of this quote is centered on its own, "), strong("whatever"), emph(" its length.")
   footer::  dim("drawn by mid-ui-text through the CPU backend")
 )

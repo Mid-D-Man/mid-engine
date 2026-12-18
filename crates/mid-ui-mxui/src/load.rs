@@ -88,13 +88,16 @@ pub struct NodeMeta {
     /// The node's `spans`: the key of a list of styled spans in the same file (`mid-text-mdix` reads it). A node has `text` or `spans`,
     /// not both.
     pub spans: Option<String>,
+    /// The node's `align`: where its text sits in its content box (`UiAnchor`: `TopLeft` is where text starts, `Center` centers it on both
+    /// axes). Left out, the host decides by the node's `kind`.
+    pub align: Option<Anchor>,
     /// The node's `bind`.
     pub bind: Option<Bind>,
 }
 
 impl NodeMeta {
     fn is_empty(&self) -> bool {
-        self.name.is_none() && self.kind.is_none() && self.text.is_none() && self.spans.is_none() && self.bind.is_none()
+        self.name.is_none() && self.kind.is_none() && self.text.is_none() && self.spans.is_none() && self.align.is_none() && self.bind.is_none()
     }
 }
 
@@ -116,7 +119,7 @@ struct Parsed<'a, R: Real> {
 
 /// Reads one root node value (an object) into a tree.
 ///
-/// Fields of a node object, all optional: `id`, `kind`, `text`, `spans` (not with `text`), `bind`,
+/// Fields of a node object, all optional: `id`, `kind`, `text`, `spans` (not with `text`), `align`, `bind`,
 /// `anchor` (`UiAnchor`), `flow` (`UiFlow`), `width`, `height` (a number, or
 /// `{ fill = weight }`), `margin`, `padding` (a number, `[h, v]` or
 /// `[left, top, right, bottom]`), `gap`, `visible`, `interactive`, `clip`,
@@ -254,6 +257,7 @@ fn parse_node<'a, R: Real>(v: &'a MxValue, tables: &EnumTables) -> Result<Parsed
             "kind" => meta.kind = Some(kind_ref(val, tables, f)?),
             "text" => meta.text = Some(string(val, f)?),
             "spans" => meta.spans = Some(string(val, f)?),
+            "align" => meta.align = Some(anchor(val, tables, f)?),
             "bind" => {
                 let name = string(val, f)?;
                 meta.bind = Some(Bind { key: BindKey::of(&name), name });

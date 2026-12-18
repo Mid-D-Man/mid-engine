@@ -60,6 +60,13 @@ Three pieces:
   of no alpha is left alone, full alpha is unchanged). The picture is drawn on a
   transparent background, so the page's checkerboard shows through as it does on
   the Canvas 2D path. The hover outline is drawn by the page over the pixels.
+- **Bold and italic are partner fonts, served by the page (2026-12-18).** The `text.mxui` example names three DejaVu fonts (regular, bold,
+  oblique) and gives the regular one `bold` and `italic` partners; a style with `bold = true` or `italic = true` draws in the partner. The
+  regular font is the Android app's asset and the other two are `web/ui/fonts/`; Deploy Site copies all three, with the license, into
+  `dist/ui/fonts/`, and the page fetches each by the name in the file. That is three font downloads of about 2 MB together on first
+  load. The bold-italic combination has no font (`DejaVuSans-BoldOblique` is not served) and keeps the bold with a reported event.
+- **Text alignment and buttons (2026-12-18).** The example has a centered quote (`align = UiAnchor.Top`, so each line is centered) and a
+  `Button` that is centered without saying so. The Canvas 2D path already centered button text; the two now agree on buttons.
 - **Layout uses the text once it is built.** After `build_text` the solver is
   given the book as its text measure, whichever way the page paints, so a `"fit"`
   leaf is as big as its engine text even when the browser draws the words. With
@@ -106,7 +113,10 @@ alpha; `None` for a side of 0 or above 4096) and `unpremultiply`. `build_text` a
 `font_needs` exist only with the `dixscript` feature; the first font that
 loads is the base font, text is 14 pixels and `#e6edf3` until a style says otherwise.
 
-**Tests:** `tests/text.rs`, 11 tests with the real DejaVu font and real files:
+**Tests:** `tests/text.rs`, 15 tests with the real DejaVu fonts (regular, bold, oblique) and real files; since 2026-12-18 the shipped example
+test checks the button's label is centered (margins within 2 pixels) and the quote's last line is centered while the paragraph's is not, and
+two new tests prove bold is wider with at least 15% more ink and the oblique has the same advances and a different picture, and that a style
+asking for bold with no bold font keeps its font and says so. The earlier ones:
 what a file asks for by raw block and by path; the solver told text has no size
 before and its real size after; the picture checked pixel by pixel (the panel's
 color, transparency outside it, base and styled text colors, exactly 23 glyphs
@@ -190,7 +200,7 @@ Sandbox, rustc 1.97.1, node 22 and wasm-bindgen 0.2.130:
   Fixed in `mid-text` (`docs/mid-text.md`, section `layout.rs`); the playground tests and the smoke test now pin one-line
   heights. [run]
 - **Tests:** 13 Rust logic tests and 13 text tests pass with DixScript, and the 13 logic tests without; 16 node render tests;
-  and `web/ui/wasm.smoke.test.mjs`, 6 tests of the real module's exports (the only ones that run them), which pass against the
+  and `web/ui/wasm.smoke.test.mjs`, 6 tests of the real module's exports (now with all three fonts and the 420 by 330 example: 7 nodes, the button in its color) (the only ones that run them), which pass against the
   module built here and skip without `MID_UI_WASM_PKG`. [run]
 - **Mutants:** 27 of the playground's text code, `Core` and the exports, and 7 of `mid-text`'s wrap slack. Four of the 27 were
   first missed: the `dropped` count and the comma between two fonts (native tests added), and two exports in `lib.rs` that native
@@ -199,6 +209,8 @@ Sandbox, rustc 1.97.1, node 22 and wasm-bindgen 0.2.130:
   premultiplied from straight alpha; one mutant (a missing cap) did not compile and was redone. The smoke test also fails on a
   module built without the wrap slack, which is the original bug. [run]
 - `cargo check --target wasm32-unknown-unknown` passes with and without the `dixscript` feature.
+- **2026-12-18:** the release module was rebuilt and the new example run from Node (340 glyphs, 16 ms) and the picture looked at: bold
+  heading, adjacent bold and italic, centered quote, centered Play button. Not yet seen in a browser; the mutants of the new code were not run.
 - **Seen in a browser on 2026-12-15, on the phone** (a screenshot of the deployed `/ui/` in Firefox on the Galaxy A13, after the
   Deploy Site run that carried this change): `text.mxui` is offered and drawn by the engine, the page says "Engine text: on
   (233 glyphs drawn)" and "text by the engine", and the node list holds the same rectangles as the Node run to the decimal

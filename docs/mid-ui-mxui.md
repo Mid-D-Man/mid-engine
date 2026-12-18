@@ -37,6 +37,10 @@ to use.
   otherwise the error is `EnumNotDeclared`.
 - **Strict fields.** An unknown field on a node is an error at its own path,
   so `widht` is caught instead of silently ignored.
+- **`align` is a node's text position, as an anchor (2026-12-18).** It takes the same `UiAnchor` enum as `anchor` (nine places), kept in
+  `NodeMeta::align` and read by the host; `anchor` places a node's children, `align` places its own text, and neither changes the other.
+  The loader decides nothing about what `kind` means; `mid-ui-text` centers a `Button` that has no `align`. Tested in `tests/build.rs`
+  (all nine anchors, separate from `anchor`, wrong enum, unknown variant, not an enum).
 - **`width = "fit"` (2026-12-11).** A text leaf has to size to its text, and a size could be only a number or `{ fill = weight }`.
   `"fit"` is `Sizing::Fit` on either axis; any other string is `BadSizing`, and a value of another type is a wrong type that
   names all three forms. Provisional: the spelling was chosen here, not by the maintainer. Tested in `tests/build.rs`.
@@ -85,6 +89,7 @@ table. A node is an object; every field is optional.
 | `id` | string; unique in the file |
 | `kind` | an enum value of any type, or an integer decoded as `UiKind` (metadata) |
 | `text` | string (metadata): plain text |
+| `align` | `UiAnchor` value (metadata): where the node's text sits in its content box (2026-12-18); left out, the host decides by `kind` |
 | `spans` | string (metadata): the key of a list of styled spans in the same file; a node has `text` or `spans`, not both |
 | `bind` | string binding key (metadata, hashed) |
 | `anchor` | `UiAnchor` value, or its integer |

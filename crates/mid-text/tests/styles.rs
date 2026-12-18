@@ -6,7 +6,7 @@
 
 mod synth;
 
-use mid_text::{FontDef, FontId, FontLibrary, FontSource, Look, Span, SpanDef, StyleDef, StyleEvent, StyleSheet, TextStyle};
+use mid_text::{Align, FontDef, FontId, FontLibrary, FontSource, Look, Span, SpanDef, StyleDef, StyleEvent, StyleSheet, TextStyle};
 use synth::*;
 
 fn bytes_of(chars: &str) -> Vec<u8> {
@@ -223,4 +223,23 @@ fn every_event_says_the_style_and_what_it_is_about() {
             assert!(text.contains(w), "'{text}' lacks '{w}'");
         }
     }
+}
+
+#[test]
+fn alignment_is_two_fractions_that_default_to_the_start() {
+    assert_eq!((Align::START.h, Align::START.v), (0.0, 0.0));
+    assert_eq!((Align::CENTER.h, Align::CENTER.v), (0.5, 0.5));
+    assert_eq!(Align::default(), Align::START);
+    assert_eq!(Align::new(0.25, 0.75), Align { h: 0.25, v: 0.75 });
+}
+
+#[test]
+fn clamping_holds_each_fraction_to_zero_and_one_and_makes_a_nan_zero() {
+    assert_eq!(Align::new(0.3, 0.9).clamped(), Align::new(0.3, 0.9), "a fraction in range is kept");
+    assert_eq!(Align::new(0.0, 1.0).clamped(), Align::new(0.0, 1.0), "and so are the ends");
+    assert_eq!(Align::new(1.5, 7.0).clamped(), Align::new(1.0, 1.0));
+    assert_eq!(Align::new(-0.5, -9.0).clamped(), Align::new(0.0, 0.0));
+    assert_eq!(Align::new(f32::NAN, 0.5).clamped(), Align::new(0.0, 0.5), "each axis on its own");
+    assert_eq!(Align::new(0.5, f32::NAN).clamped(), Align::new(0.5, 0.0));
+    assert_eq!(Align::new(f32::INFINITY, f32::NEG_INFINITY).clamped(), Align::new(1.0, 0.0));
 }

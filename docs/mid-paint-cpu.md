@@ -168,13 +168,22 @@ into glyph items with their glyph entries.
   sizes share a baseline, and the pen runs on through the spans of a line as one sum. No change to the paint list, the
   backend or the C ABI: the output is rectangles and glyph items that already exist. A span whose em is not finite and
   positive is left out and counted, a non-finite origin or a missing font drops every span.
+- **`lower_spans_in` places spans in a box (2026-12-18).** `lower_spans_in(x, y, width, height, align, spans, fonts, glyph_base)` wraps the
+  spans in `width` and stands them in the box as `align` says: each line moves right by `align.h` of the width that line leaves unused (a line
+  that fills or overflows the width does not move, and never moves left), and the lines together move down by `align.v` of the height they
+  leave unused (taller than the box starts at the top). An infinite or NaN width or height leaves nothing to share out on that axis.
+  Highlights, glyphs, underlines and strikes move with their line. `lower_spans` is `lower_spans_in` with an unlimited height and
+  `Align::START`, so every earlier result is unchanged. Centering a line uses the width of its glyphs without the spaces at a soft break.
 - **Underline and strike geometry is provisional.** A decoration is a rectangle in the span's color, a sixteenth of an em
   thick and at least a pixel, the underline's top a tenth of an em below the baseline and the strike's middle three tenths of
   an em above it. The font's own underline position and thickness (the `post` table) are not read. Decorations are drawn
   after the glyphs and a highlight before them; no link rectangles yet.
 - **No unsafe code, no new dependency beyond `mid-text`.** The crate stays free of `unsafe`.
 
-**Tests:** `tests/spans.rs`, 12 tests on fonts written for the test (an ascent of 800 and a line of 1100 at 1000 to the em),
+**Tests:** `tests/spans.rs`, 20 tests (the last eight are for alignment: START equal to the plain lowering, a line moving by its share of
+the unused width at 0, .25, .5 and 1, each wrapped line aligned on its own, a line that does not fit not moving left, the text moving down
+by its share of the height with several lines as one block, highlights and decorations moving with their line, fractions clamped and NaN as
+zero, an unlimited width, and a centered letter drawn to pixels) on fonts written for the test (an ascent of 800 and a line of 1100 at 1000 to the em),
 positions worked out by hand: one span against `lower_text` over DejaVu (items and entries equal, on four texts); two colors
 and sizes sharing the baseline and the pen; a fallback font splitting a span into runs; a highlight behind its span only;
 underline and strike numbers (an em of 20 gives 1.25 thick, the underline 2 below the baseline and the strike 6.625 above);
@@ -215,6 +224,8 @@ are in; the ones that do not are not built.
 
 Sandbox only, rustc 1.97.1:
 
+- **Since 2026-12-18 (alignment):** the eight new tests pass, clippy clean [run]. Mutants of the alignment code were NOT run in this slice
+  (the maintainer asked for speed); the lists are prepared (14 for `lower_spans_in`).
 - **Since 2026-12-10 (styled spans):** `lower_spans` has 12 tests in `tests/spans.rs`, all pass, clippy clean [run]. 37 hand-made
   mutants of it (the origin and size checks and the counts, the base baseline, the pen, the segments, each term of the
   highlight and of an entry's position, the run splitting by span and by font, each field of an item, the decoration skip,

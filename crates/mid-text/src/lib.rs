@@ -31,5 +31,5 @@ pub use measure::{Fonts, TextMeasure};
 pub use outline::{OutlineSink, PathCmd, Scaled};
 pub use rich::{layout_spans, RichLayout, SpanLine};
 pub use shape::{advance_px, is_ignored, scale_for, shape_line, sum_advances};
-pub use styles::{Look, Span, SpanDef, StyleDef, StyleEvent, StyleSheet};
+pub use styles::{Align, Look, Span, SpanDef, StyleDef, StyleEvent, StyleSheet};
 pub use types::{Direction, FontId, GlyphId, Hinting, Run, Script, ShapedGlyph, ShapedRun, TextStyle};

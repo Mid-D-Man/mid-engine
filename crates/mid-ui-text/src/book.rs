@@ -8,14 +8,14 @@
 //! the key is a place in a [`TextBook`], which holds the styled spans of each leaf and the fonts they are set in. All three answers come
 //! from `mid_text::layout_spans`, the same function the paint uses, so what the solver was told and what is drawn cannot disagree.
 
-use mid_text::{layout_spans, FontLibrary, Fonts, Look, RichLayout, Span, TextStyle};
+use mid_text::{layout_spans, Align, FontLibrary, Fonts, Look, RichLayout, Span, TextStyle};
 use mid_ui::{ContentKey, Measure, Real};
 
 /// The spans of every leaf with text, and the fonts they are set in.
 #[derive(Debug)]
 pub struct TextBook {
     lib: FontLibrary,
-    entries: Vec<Vec<Span>>,
+    entries: Vec<(Vec<Span>, Align)>,
 }
 
 impl TextBook {
@@ -34,20 +34,40 @@ impl TextBook {
         self.lib.fonts()
     }
 
-    /// Adds the spans of one leaf and returns the key to give the node (`Tree::set_content`).
+    /// Adds the spans of one leaf, left and top aligned, and returns the key to give the node (`Tree::set_content`).
     pub fn add(&mut self, spans: Vec<Span>) -> ContentKey {
-        self.entries.push(spans);
+        self.add_aligned(spans, Align::START)
+    }
+
+    /// Adds the spans of one leaf, to be drawn at `align` in the node's content box, and returns its key. Alignment moves where the lines are
+    /// drawn and nothing else: the measure does not change with it.
+    pub fn add_aligned(&mut self, spans: Vec<Span>, align: Align) -> ContentKey {
+        self.entries.push((spans, align));
         ContentKey(self.entries.len() as u64 - 1)
     }
 
-    /// Adds a plain text in one style and look.
+    /// Adds a plain text in one style and look, left and top aligned.
     pub fn plain(&mut self, text: &str, style: TextStyle, look: Look) -> ContentKey {
         self.add(vec![Span::new(text, style, look)])
     }
 
+    /// Adds a plain text in one style and look, drawn at `align`.
+    pub fn plain_aligned(&mut self, text: &str, style: TextStyle, look: Look, align: Align) -> ContentKey {
+        self.add_aligned(vec![Span::new(text, style, look)], align)
+    }
+
+    fn entry(&self, key: ContentKey) -> Option<&(Vec<Span>, Align)> {
+        usize::try_from(key.0).ok().and_then(|i| self.entries.get(i))
+    }
+
     /// The spans behind a key, or `None` for a key this book did not give.
     pub fn spans(&self, key: ContentKey) -> Option<&[Span]> {
-        usize::try_from(key.0).ok().and_then(|i| self.entries.get(i)).map(Vec::as_slice)
+        self.entry(key).map(|(spans, _)| spans.as_slice())
+    }
+
+    /// Where the content behind a key is drawn in its box, or `None` for a key this book did not give.
+    pub fn align(&self, key: ContentKey) -> Option<Align> {
+        self.entry(key).map(|(_, align)| *align)
     }
 
     /// The number of leaves in the book.

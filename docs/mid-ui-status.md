@@ -122,8 +122,10 @@ the roadmap, section "Decisions needed from the maintainer".
    fetched (`FontFile::load_with`), the solver is told the text's size, and the CPU backend draws the whole picture, which
    the page puts on the canvas; the browser-text path stays beside it and takes over when anything about the text fails. The
    wasm module was run for the first time (from Node), which found and fixed a wrapping bug in `mid-text` (rounding slack);
-   a Node smoke test of the real exports is in CI. Seen in Firefox on the phone on 2026-12-15 (a screenshot of the deployed `/ui/`: 233 glyphs, the same rectangles as the Node run) [phone]. Next in that line: a host that reads a `.mdix`
-   font file, widgets (centered buttons, alignment), and the first look at `/ui/` after a deploy.
+   a Node smoke test of the real exports is in CI. Seen in Firefox on the phone on 2026-12-15 (a screenshot of the deployed `/ui/`: 233 glyphs, the same rectangles as the Node run) [phone]. Built 2026-12-18, fifth slice: text alignment (`align` on a node, nine
+   `UiAnchor` places, each line aligned on its own; a `Button` is centered) and bold and italic through partner fonts in the playground
+   example (three DejaVu fonts, fetched by the page). Tests, clippy and a run of the release module from Node only; no mutants for this
+   slice. Next in that line: seeing it in the browser after a deploy, mutants of this slice, a host that reads a `.mdix` font file.
 2. **A3, the speed of the CPU backend: parked by the owner on 2026-12-03.** The backend is wired into the Android host
    and runs on the phone (the 32-bit ARM build draws its self-test scene to the pinned hash, and its picture is right).
    It is 3 to 7 times slower than raylib's drawing there, about 9 times slower than the sandbox on every part, and the

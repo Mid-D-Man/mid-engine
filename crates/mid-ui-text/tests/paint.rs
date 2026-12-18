@@ -13,7 +13,7 @@ use mid_paint_cpu::paint::{PaintView, KIND_GLYPHS, KIND_POP_CLIP, KIND_PUSH_CLIP
 use mid_paint_cpu::render_with_text;
 use mid_paint_cpu::text::TextContext;
 use mid_raster::{Canvas, Surface};
-use mid_text::Span;
+use mid_text::{Align, Span};
 use mid_ui::{draw, layout, ContentKey, DrawCmd, Rect, Size, Sizing, Style, Tree};
 use mid_ui_text::TextBook;
 
@@ -66,6 +66,30 @@ fn content_becomes_the_items_of_its_spans_at_the_corner_of_its_box_in_place() {
     assert_eq!((g.a, g.b, g.color, g.extra, g.text_start, g.text_len), (4.0, 14.0, 0xFFFF_FFFF, 10.0, 0, 4));
     let pos: Vec<(f32, f32)> = out.glyphs.iter().map(|p| (p.x, p.y)).collect();
     assert_eq!(pos, vec![(0.0, 0.0), (1.0, 0.0), (0.0, 11.0), (1.0, 11.0)]);
+}
+
+#[test]
+fn content_is_placed_in_its_box_as_its_alignment_says() {
+    let mut b = pixel_book();
+    let start = b.plain("ab", style(10.0), white());
+    let centered = b.plain_aligned("ab", style(10.0), white(), Align::CENTER);
+    let end = b.plain_aligned("ab", style(10.0), white(), Align::new(1.0, 1.0));
+    let rect = Rect::new(4.0, 6.0, 20.0, 30.0);
+    let at = |k: ContentKey| {
+        let out = b.paint(&[DrawCmd::Content { key: k, rect }]);
+        (out.items[0].a, out.items[0].b, out.glyphs.iter().map(|g| g.x).collect::<Vec<_>>())
+    };
+    // "ab" is two pixels wide and a line 11 high; the box is 20 by 30, so 18 across and 19 down are unused.
+    assert_eq!(at(start), (4.0, 14.0, vec![0.0, 1.0]));
+    assert_eq!(at(centered), (4.0, 6.0 + 9.5 + 8.0, vec![9.0, 10.0]));
+    assert_eq!(at(end), (4.0, 6.0 + 19.0 + 8.0, vec![18.0, 19.0]));
+}
+
+#[test]
+fn an_unknown_key_has_no_alignment_and_the_default_is_the_start() {
+    let b = pixel_book();
+    assert_eq!(b.align(ContentKey(0)), None);
+    assert_eq!(Align::default(), Align::START);
 }
 
 #[test]
@@ -158,4 +182,36 @@ fn a_laid_out_tree_with_text_draws_the_text_over_its_panel() {
     assert_eq!(pixel(px, w, 25, 4), blue);
     assert_eq!(pixel(px, w, 5, 10), blue);
     assert_eq!(pixel(px, w, 39, 23), blue);
+}
+
+// A label centered in a fixed box, solved and drawn: the layout gave the box and the alignment put the letter in the middle of it.
+#[test]
+fn a_centered_label_in_a_fixed_box_is_drawn_in_the_middle_of_it() {
+    let mut b = TextBook::new(library(1000));
+    let mut t = Tree::new(Style { width: Sizing::Fixed(60.0), height: Sizing::Fixed(31.0), background: Color32::BLUE, ..Style::default() });
+    let k = b.plain_aligned("a", style(10.0), mid_text::Look::new(0xFF00_00FF), Align::CENTER);
+    let root = t.root();
+    t.set_content(root, Some(k));
+    layout::compute_with(&mut t, Size::new(60.0, 31.0), &b);
+    let mut cmds = Vec::new();
+    draw::build_draw_list(&t, &mut cmds);
+    let out = b.paint(&cmds);
+
+    let (w, h) = (60u32, 31u32);
+    let mut s = Surface::new(w, h);
+    s.as_mut().clear(Color32::from_u32_rgba(0));
+    let mut ctx = TextContext::new(b.fonts().clone());
+    {
+        let mut c = Canvas::new(s.as_mut());
+        render_with_text(&mut c, &PaintView { items: &out.items, glyphs: &out.glyphs }, &mut ctx);
+    }
+    let px = s.bytes();
+    let (red, blue) = (0xFF00_00FF, Color32::BLUE.to_u32_rgba());
+    // The letter is 10 wide in 60: columns 25 to 34. The line is 11 high in 31: 10 down, baseline 18, so rows 11 to 17.
+    for (x, y) in [(25, 11), (30, 14), (34, 17)] {
+        assert_eq!(pixel(px, w, x, y), red, "({x}, {y})");
+    }
+    for (x, y) in [(24, 14), (35, 14), (30, 10), (30, 18), (2, 2)] {
+        assert_eq!(pixel(px, w, x, y), blue, "({x}, {y})");
+    }
 }

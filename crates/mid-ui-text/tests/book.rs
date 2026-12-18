@@ -8,7 +8,7 @@
 mod common;
 
 use common::*;
-use mid_text::Span;
+use mid_text::{Align, Span};
 use mid_ui::{layout, ContentKey, Measure, Size, Sizing, Style, Tree};
 use mid_ui_text::TextBook;
 
@@ -160,6 +160,34 @@ fn a_fit_leaf_with_fractional_padding_stays_on_one_line() {
             let line = Measure::<f32>::line_width(&b, ContentKey(0));
             assert!((r.w - (line + 2.0 * pad)).abs() < 1e-3, "advance {advance} pad {pad}: width {} vs {}", r.w, line + 2.0 * pad);
             assert!((r.h - (11.0 + 2.0 * pad)).abs() < 1e-3, "advance {advance} pad {pad}: wrapped, height {}", r.h);
+        }
+    }
+}
+
+#[test]
+fn alignment_is_kept_with_the_content_and_defaults_to_the_start() {
+    let mut b = pixel_book();
+    let plain = b.plain("ab", style(10.0), white());
+    let added = b.add(vec![Span::new("cd", style(10.0), white())]);
+    let centered = b.plain_aligned("ef", style(10.0), white(), Align::CENTER);
+    let spans = b.add_aligned(vec![Span::new("gh", style(10.0), white())], Align::new(1.0, 0.25));
+    assert_eq!((b.align(plain), b.align(added)), (Some(Align::START), Some(Align::START)));
+    assert_eq!((b.align(centered), b.align(spans)), (Some(Align::CENTER), Some(Align::new(1.0, 0.25))));
+    assert_eq!(b.align(ContentKey(99)), None);
+    assert_eq!(b.spans(centered).unwrap()[0].text, "ef");
+}
+
+#[test]
+fn alignment_does_not_change_what_the_solver_is_told() {
+    let mut b = pixel_book();
+    let start = b.plain("ab cd efg", style(10.0), white());
+    let center = b.plain_aligned("ab cd efg", style(10.0), white(), Align::CENTER);
+    let end = b.plain_aligned("ab cd efg", style(10.0), white(), Align::new(1.0, 1.0));
+    for key in [center, end] {
+        assert_eq!(line(&b, key), line(&b, start));
+        assert_eq!(Measure::<f32>::min_content_width(&b, key), Measure::<f32>::min_content_width(&b, start));
+        for w in [f32::INFINITY, 8.0, 5.0, 0.0] {
+            assert_eq!(Measure::<f32>::wrapped_height(&b, key, w), Measure::<f32>::wrapped_height(&b, start, w), "{w}");
         }
     }
 }

@@ -36,6 +36,12 @@ and glyphs; the playground itself is not wired yet (below).
 - **Text is left aligned and starts at the top of its box.** Centered buttons and any vertical alignment belong to the widgets
   that are not built; the playground's `fillText` centers button text today, and the CPU path will not until they are. This is a
   difference to expect when the two are compared. Provisional.
+- **Alignment, and a button is centered (2026-12-18).** `TextBook` keeps an `Align` with each content (`add_aligned`, `plain_aligned`,
+  `align`; `add` and `plain` are left and top), and `paint` hands the content box and the alignment to `lower_spans_in`. The measure does
+  not change with it. `attach` chooses a node's alignment: its `align` (a `UiAnchor` position through `align_of`: `TopLeft` is the start,
+  `Center` centers on both axes, `Right` is right and vertically centered, and so on), else centered for a node whose `kind` variant is
+  named `Button`, else left and top. Nodes share one list only when they name one key and align it the same way. Provisional: the
+  default for a button, and that "a button" means a kind variant named `Button`.
 - **Plain text is one span.** A node with `text` gets a one-span text in the base style (`Base`: a font, an em size, a color);
   a node with `spans = "key"` gets the list under that key with its styles resolved (`StyleSheet::resolve`). Nodes that name
   one key share one entry. A node with neither has no content. Provisional: the base style is passed in and is not read from
@@ -58,7 +64,8 @@ and glyphs; the playground itself is not wired yet (below).
 **What it does:** `TextBook` (a `FontLibrary` and one span list for each key): `add`, `plain`, `spans`, `len`, `is_empty`,
 `library`, `fonts`, and `impl Measure<R>` for `f32` and `f64`. Keys count up from zero in the order spans are added.
 
-**Tests:** `tests/book.rs`, 10 tests on a font written for the test (a pixel a letter at an em of 10, a line 11 high): the
+**Tests:** `tests/book.rs`, 12 tests (two for alignment: kept with the content and defaulting to the start, and not changing what the solver
+is told) on a font written for the test (a pixel a letter at an em of 10, a line 11 high): the
 three numbers of "ab cd efg" worked out by hand over ten widths (infinite, 9, 8, 5, 4, 0, negative, NaN); hard breaks and
 an empty line; spans of two sizes; keys the book does not have; a span in a font that is not loaded; the order of keys; the `f64`
 measure; and the solver on a real tree: a Fit leaf as big as its text, a fixed-width leaf wrapping to two lines, and padding
@@ -69,7 +76,8 @@ one line [run].
 
 **What it does:** `TextBook::paint(&[DrawCmd<R>]) -> PaintOut` (items, glyph pool, `dropped`, `skipped`), as in the decision above.
 
-**Tests:** `tests/paint.rs`, 8 tests: the three shared commands field by field; `f64` narrowed by rounding (including a value
+**Tests:** `tests/paint.rs`, 11 tests (three more since 2026-12-18: content placed in its box by its alignment, unknown keys, and a centered
+label in a fixed box drawn to pixels) and the earlier eight: the three shared commands field by field; `f64` narrowed by rounding (including a value
 `f32` cannot hold exactly); content lowered at the corner of its box, wrapped in its width and standing between the fills
 around it; the glyph pool taking each content's place; an unknown key counted and everything else still converted; spans the
 lowering drops counted in the total; an empty list; and **a solved tree drawn to pixels** (a blue panel with a Fit leaf of
@@ -82,7 +90,9 @@ tree in paint order, reads the styles and the span lists that nodes name (`mid-t
 node its key (`Tree::set_content`) and returns the book with every problem as a line of text. `Base` is the font, em size and
 color that text has when a style does not say.
 
-**Tests:** `tests/mdix.rs`, 11 tests on one real `.mdix` file through the published `dixscript` 1.0.0 (QuickFuncs, enums, a
+**Tests:** `tests/mdix.rs`, 15 tests (four more since 2026-12-18: a button centered and everything else at the start unless the file says
+otherwise, all nine anchors as alignments, lists shared only with equal alignment, and a real file with a button, a right-aligned button and
+a corner label solved and drawn to pixels) and the earlier eleven, on one real `.mdix` file through the published `dixscript` 1.0.0 (QuickFuncs, enums, a
 `fonts::` list whose font is a raw block the host supplies, a `styles::` list, a span list and a tree of a panel with two
 `"fit"` leaves): every text node gets its content in paint order with no problems; **the file solved with the book as the measure
 and drawn, the rectangles and the pixels worked out by hand** (`"ab"` is 20 by 11, the list of a 10 and a 20 pixel letter is
@@ -106,6 +116,7 @@ repeated or misspelled; no text node at all; and source DixScript refuses [run].
 - **Tests:** 28 pass on x86_64, rustc 1.97.1 (9 book, 8 paint, 11 file-driven); `mid-ui`'s draw list has 5 new tests for `Content`
   (21 in `hit_draw.rs`) and `mid-ui-mxui` has 2 changed or new for `"fit"`. [run]
 - **Clippy:** clean with `--all-targets --no-deps -- -D warnings` on `mid-ui`, `mid-ui-mxui` and `mid-ui-text`. [run]
+- **Alignment (2026-12-18):** not mutation tested in this slice (24 mutants are prepared for this crate); tests and clippy only.
 - **Mutants:** 48 hand-made (the content box and each side of its padding, content before or after the clip, the key of a
   content command, `"fit"` and the other strings in `mid-ui-mxui`; in this crate each of the three measured numbers and each
   default for an unknown key, the order of keys, every field of a converted fill and clip, the origin, width and glyph base of
