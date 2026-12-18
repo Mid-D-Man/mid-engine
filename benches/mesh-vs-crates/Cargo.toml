@@ -1,0 +1,31 @@
+# ============================================================================
+# NOTICE: Full documentation, design decisions, and fix history for this file
+# live in docs/mid-geom.md, section "benches/mesh-vs-crates/Cargo.toml"
+# ============================================================================
+[package]
+name = "mesh-vs-crates"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Nothing depends on this crate. It is its own workspace member so that the
+# toolchain floors of the reference crates (`earcut` is edition 2024) stay out
+# of mid-geom itself.
+[dependencies]
+mid-geom = { path = "../../crates/mid-geom" }
+mid-math = { path = "../../crates/mid-math", features = ["ffi"] }
+
+# Reference targets, pinned to published releases. `earcutr` is a port of
+# mapbox's earcut; `earcut` is a newer Rust implementation of the same
+# algorithm that reuses its buffers; `parry3d` is the collision library of the
+# Rapier physics engine, with a BVH-backed triangle mesh.
+earcutr = "0.5"
+earcut  = "0.4"
+parry3d = "0.31"
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name    = "vs_crates"
+harness = false

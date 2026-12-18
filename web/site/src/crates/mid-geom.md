@@ -5,8 +5,9 @@ frustum culling, transforms, and polygon meshes. CPU data only; depends on
 `mid-math`.
 
 **Status:** shapes, raycasting and frustum culling are built. The mesh module
-(`d3/mesh/`) is built and tested in a sandbox; its CI workflow has not run yet.
-Full details are in `docs/mid-geom.md`.
+(`d3/mesh/`), its C API and three bench suites are built and tested in a
+sandbox; their CI workflows have not run yet. Full details are in
+`docs/mid-geom.md`.
 
 ## Meshes
 
@@ -26,6 +27,20 @@ copy-on-write, so cloning a mesh copies nothing until one of them is written.
   16-bit or 32-bit index list, merging corners that agree.
 - **Id and version** on meshes and instance lists, so a renderer knows what to
   upload again.
+
+## C API and benches
+
+Meshes, instance lists and GPU-stream snapshots are available from C as opaque
+handles (`ffi_mesh.rs`, header `ffi-smoke-test/mid_geom.h`). Data crosses by copy
+into the caller's buffers; the GPU-streams snapshot owns its buffers until it is
+freed. A C program with 156 checks runs against the shared and the static
+library and under valgrind.
+
+Three bench suites measure the mesh code on its own, the C API against the Rust
+call, and mid-geom against `earcutr`, `earcut` and `parry3d`. The last one is a
+ruler for the optimisation pass that comes after the ECS and physics work: it
+shows where mid-geom is far behind (ray casts against a mesh have no BVH) and
+where it is level (small polygons, single-triangle rays).
 
 Drawing is not here: the draw calls (a `DrawMesh` and `DrawMeshInstanced`
 equivalent) belong to a future render crate, which reads these types.

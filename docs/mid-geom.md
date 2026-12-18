@@ -3,12 +3,12 @@
 ## Overview
 
 Geometry for the engine: shapes, intersection tests, raycasting, planes and frustum culling, transforms,
-and, since 2026-12-16, polygon meshes. Everything is CPU data. mid-geom depends on `mid-math` and on
+and, since 2026-12-16, polygon meshes with a C API and a bench suite. Everything is CPU data. mid-geom depends on `mid-math` and on
 nothing else, and nothing in it touches a GPU, a window or the ECS.
 
-This doc covers the mesh module (`crates/mid-geom/src/d3/mesh/`) in full. The older parts of the crate
-(`d2/`, the rest of `d3/`, `ffi.rs`) are still documented only by their Fixes and Problems entries at the
-end; they are filled in when those files are next touched, per
+This doc covers the mesh module (`crates/mid-geom/src/d3/mesh/`), its C API (`ffi_mesh.rs`, the header and
+the C test) and the three bench suites in full. The older parts of the crate (`d2/`, the rest of `d3/`,
+`ffi.rs`) are still documented only by their Fixes and Problems entries at the end; they are filled in when those files are next touched, per
 `DOCUMENTATION_AND_COMMENTING_GUIDELINES.md`.
 
 The mesh module holds:
@@ -23,8 +23,22 @@ The mesh module holds:
 - **`GpuMeshStreams`**: a mesh flattened into position, normal and uv streams plus an index list.
 - A stable **id and a version** on `Mesh` and on `Instances`, so a renderer knows what to re-upload.
 
-Source: `crates/mid-geom/src/d3/mesh/` (twelve files, listed under "Modules"), the re-exports in
-`crates/mid-geom/src/lib.rs` and `d3/mod.rs`, and the `ffi` feature fix in `crates/mid-geom/Cargo.toml`.
+Added 2026-12-16 to 2026-12-18:
+
+- **A C API for meshes** (`ffi_mesh.rs`, 47 `extern "C"` functions): opaque handles for a mesh, an
+  instance list and a GPU-streams snapshot; data crosses by copy-out into the caller's buffers. A
+  hand-written header (`ffi-smoke-test/mid_geom.h`) covers these and the 44 older by-value shape exports,
+  a real C program (`ffi-smoke-test/test.c`, 156 checks) runs against both the shared and the static
+  library and under valgrind, and a Rust test keeps the header and the Rust source from drifting apart.
+- **Three bench suites:** the mesh module on its own (`benches/mesh.rs`), the C API against the Rust call
+  (`benches/ffi_mesh_overhead.rs`), and mid-geom against `earcutr`, `earcut` and `parry3d`
+  (`benches/mesh-vs-crates/`), each with a manual-dispatch workflow and one results script.
+
+Source: `crates/mid-geom/src/d3/mesh/` (twelve files, listed under "Modules"), `src/ffi_mesh.rs`,
+`ffi-smoke-test/`, `tests/ffi_header.rs`, `benches/mesh.rs`, `benches/ffi_mesh_overhead.rs`,
+`benches/mesh-vs-crates/`, `scripts/mid_geom_ffi_results.py`, `scripts/bench_mid_geom.py`, the
+re-exports in `crates/mid-geom/src/lib.rs` and `d3/mod.rs`, and the `ffi` feature fix in
+`crates/mid-geom/Cargo.toml`.
 
 ## Decisions
 
@@ -46,6 +60,20 @@ Chosen by the maintainer on 2026-12-15 and 2026-12-16, asked rather than assumed
 - **Long-term, kept in mind but not built:** users will make models and paint inside the engine, as an
   optional package that does not ship with the engine by default, like a Blender add-on or a Unity
   package. The mesh here is the evaluated form such a package would produce and consume.
+
+Chosen by the maintainer on 2026-12-16 for the C API and the benches, asked rather than assumed:
+
+- **C API scope: mesh, instances and GPU streams.** Opaque handles. A mesh is created from a primitive or
+  from raw arrays; there are counts, bounds, normals, triangulation, ray cast and `gpu_streams`; an
+  instance list can be pushed to, set, culled and read as matrices. **No attribute editing yet.**
+- **Data crossing: a snapshot handle plus copy-out.** The GPU-streams snapshot owns its buffers, and the
+  pointers it hands out stay valid until it is freed. Mesh data is copied into caller buffers. There are
+  no live pointers into a mesh.
+- **A hand-written C header and a C smoke test for the whole geom API**, not only the new part, plus a
+  manual-dispatch workflow.
+- **Benches, all three:** a mesh criterion bench with its workflow; a "versus other crates" bench (the
+  maintainer asked for the exact crate list to be proposed and each one checked to build before it was
+  added); and an FFI call-overhead bench modelled on `bench-mid-ecs-ffi`.
 
 ### Choices made while building, not asked
 
@@ -103,6 +131,46 @@ These were mine. Each is cheap to reverse; say if one should go the other way.
 17. **`mid-geom` now asks `mid-math` for its `ffi` feature.** See "Fixes and Problems".
 18. **Tests sit in the file under test**; helpers shared between them (a small seeded generator, 3-vector
     helpers) are in `test_util.rs`, compiled for tests only.
+
+For the C API and the benches (2026-12-17 and 2026-12-18):
+
+19. **Matrices cross as 16 `f32`, column-major, any alignment; boxes and rays cross by pointer.** A C
+    caller then needs no 16-byte aligned type for a matrix. The 44 older exports still take their
+    structs by value, unchanged.
+20. **A non-finite matrix, box or ray, a NaN `max_t` and a zero-length ray direction are refused** with
+    `MID_GEOM_INVALID_ARGUMENT`, not passed on. The direction is normalised inside `mid_mesh_raycast`,
+    so `t` is a distance (the older `mid_ray3_*` exports expect a unit direction and say so).
+21. **`mid_mesh_raycast` keeps the triangulation in the handle** (a `OnceLock`, filled by the first ray
+    or the first `mid_mesh_triangulate`), so a stream of rays does not re-triangulate. `mid_mesh_transform`
+    clears it, because a concave face triangulates differently once its points move. The mesh handle is
+    `Send + Sync` and the calls that take `const MidMesh *` may run on several threads.
+22. **Extra functions beyond the approved list:** `mid_mesh_surface_area`, `mid_mesh_signed_volume`,
+    `mid_mesh_transform`, `mid_mesh_clone`, `mid_instances_bounds`, `mid_mesh_copy_face_offsets`, and an
+    optional `err, err_len` buffer on the two constructors that can fail (the Rust error text, cut on a
+    character boundary and always NUL-terminated).
+23. **Status numbers:** 0 ok, -1 null pointer, -2 invalid argument, -3 panic caught, -4 invalid mesh,
+    -5 buffer too small, -6 out of range. Only -1, -3 and -5 match `mid-ecs` and `mid-net`.
+24. **Not exposed:** `Mesh::from_raw_parts` (explicit edges), attribute columns on meshes and on instance
+    lists, UV import. They come with the attribute-editing pass the scope above leaves out.
+25. **`mid_instances_copy_matrices` writes straight into the caller's buffer.** The first version built a
+    temporary `Vec` with `matrices_flat()` and copied it, which the FFI bench showed costing about
+    1.7 times the Rust call at 100,000 instances; the layout is the same and a test pins it to
+    `matrices_flat`.
+26. **`mid_instances_visible` does the whole cull even for a size query**, because the count is the
+    answer. The documented idiom is to size the buffer from `mid_instances_len` and fill it in one call.
+    Count-then-fill costs twice the cull (measured, see "Cost").
+27. **The bench hooks are `#[doc(hidden)] pub`:** `MidMesh::from_mesh`, `MidMesh::mesh`,
+    `MidInstances::from_instances`, `MidInstances::instances`. A bench is an external crate, and these let it
+    build a mesh with the typed API and drive the very same mesh through the `extern "C"` functions.
+28. **The benches are separate targets and the old workflow is pinned.** `cargo bench -p mid-geom` now
+    runs three targets, so `bench-geometry.yml` was changed to `--bench geometry`; otherwise it would have
+    run the new ones too and buried its own results.
+29. **`benches/mesh-vs-crates` is its own workspace member**, like `benches/ecs-vs-bevy-ecs`, so the
+    reference crates and their toolchain floors stay out of `mid-geom`.
+30. **No pass/fail thresholds on any ratio**, in any of the three results scripts. There is no CI history
+    to set one from. What fails a run is structure: a missing group, variant or size.
+31. **Quick-mode numbers are not published as results.** See "Cost".
+32. **No site card yet for the FFI workflow.** `deploy-site.yml` was not touched.
 
 ## Where drawing and instancing belong
 
@@ -182,6 +250,53 @@ let flat = inst.matrices_flat();                  // 16 floats per instance, col
 | `triangulate_polygon` | One planar polygon to triangles, without a mesh |
 | `primitives::{grid, plane, cuboid, uv_sphere, capsule, cylinder}`, `MAX_COUNT` | Generators |
 
+### C API
+
+The header is `crates/mid-geom/ffi-smoke-test/mid_geom.h`. A mesh, an instance list and a GPU-streams
+snapshot are opaque handles: made by a `mid_*_new_*` call, freed once by the matching `*_free`. Every call
+returns a status (0 ok, negative on error; the numbers are in "Choices made while building" 23) or a
+count, and an error leaves no output half-written.
+
+```c
+#include <math.h>
+#include <stdlib.h>
+#include "mid_geom.h"
+
+MidMesh *m = mid_mesh_new_uv_sphere(1.0f, 32, 16);       // NULL only if something panicked; free it
+size_t verts = 0;
+mid_mesh_copy_positions(m, NULL, 0, &verts);              // NULL buffer: just the count
+float *pos = malloc(verts * 3 * sizeof(float));
+mid_mesh_copy_positions(m, pos, verts, &verts);           // copies; no pointer into the mesh survives
+
+MidMeshHit hit;
+MidRay3 ray = { {0, 0, 5}, {0, 0, -1} };
+if (mid_mesh_raycast(m, &ray, INFINITY, false, &hit) == 1) { /* hit.t, hit.point, hit.normal ... */ }
+
+MidGpuStreams *g = NULL;                                  // a snapshot that owns its buffers
+mid_mesh_gpu_streams(m, &g);
+MidGpuStreamsView v;
+mid_gpu_streams_view(g, &v);                              // v.positions, v.normals, v.uvs, v.indices (index_size 2 or 4)
+/* ... upload v ... */
+mid_gpu_streams_free(g);                                  // the pointers in v die here
+mid_mesh_free(m);
+free(pos);
+```
+
+| Group | Functions |
+|---|---|
+| Create and free a mesh | `mid_mesh_new_empty`, `_new_grid`, `_new_plane`, `_new_cuboid`, `_new_uv_sphere`, `_new_capsule`, `_new_cylinder`; `mid_mesh_from_triangles`, `mid_mesh_from_faces` (status, `out`, optional `err` buffer); `mid_mesh_clone`; `mid_mesh_free` |
+| Identity and counts | `mid_mesh_id`, `_version`, `_vert_count`, `_edge_count`, `_face_count`, `_corner_count` |
+| Copy-out (NULL buffer is a size query; `*count` is always set) | `mid_mesh_copy_positions`, `_edges`, `_face_offsets`, `_corner_verts`, `_corner_edges`, `_face_normals`, `_vertex_normals`, `_corner_normals` |
+| Operations | `mid_mesh_triangulate`, `mid_mesh_bounds` (1 or 0), `mid_mesh_surface_area`, `mid_mesh_signed_volume`, `mid_mesh_transform` |
+| Ray cast | `mid_mesh_raycast` (1 hit, 0 miss, negative error), `MidMeshHit` |
+| GPU streams | `mid_mesh_gpu_streams`, `mid_gpu_streams_view` (`MidGpuStreamsView`), `mid_gpu_streams_free` |
+| Instances | `mid_instances_new`, `_from_matrices`, `_clone`, `_free`, `_id`, `_version`, `_len`, `_push`, `_set_transform`, `_clear`, `_copy_matrices`, `_visible`, `_bounds` |
+| The 44 by-value exports | `mid_rect_*`, `mid_circle_*`, `mid_aabb_*`, `mid_sphere_*`, `mid_capsule_*`, `mid_plane_*`, `mid_ray3_*`, `mid_transform_*`, in `src/ffi.rs`; declared in the same header |
+
+Rules of the buffer calls: with a NULL `out` the call only sets `*count`; with a buffer smaller than the
+count it sets `*count`, writes nothing and returns `MID_GEOM_BUFFER_TOO_SMALL`; otherwise it copies
+everything. `mid_instances_visible` is the exception on cost (choice 26).
+
 ## Modules
 
 ### `d3/mesh/mod.rs`
@@ -249,8 +364,91 @@ corner normals and the `uv_map`, merges equal corners and writes flat `f32` stre
 Test-only: `Lcg` (seeded, so random tests reproduce), 3-vector helpers, `random_frame`, `tri_area`.
 
 ### `crates/mid-geom/Cargo.toml`, `src/lib.rs`, `src/d3/mod.rs` (changed)
-The `ffi` feature for `mid-math` (see "Fixes and Problems"), the flat re-exports of the mesh types, and
-`pub mod mesh;`.
+The `ffi` feature for `mid-math` (see "Fixes and Problems"), the flat re-exports of the mesh types,
+`pub mod mesh;`, `pub mod ffi_mesh;` and the two new `[[bench]]` targets (`mesh`, `ffi_mesh_overhead`).
+
+### `ffi_mesh.rs`
+The mesh C API: `MidMesh` (a `Mesh` plus a lazily filled `Triangulation`), `MidInstances`,
+`MidGpuStreams`, the `repr(C)` `MidMeshHit` (48 bytes) and `MidGpuStreamsView`, the `MidGeomStatus`
+numbers, and 47 `#[no_mangle] extern "C"` functions. Every function runs inside `ffi_guard`
+(`catch_unwind`; a panic becomes `-3`), checks each pointer for NULL, and is `unsafe fn` with a
+`# Safety` section where it takes a pointer. Handles are `Box::into_raw` / `Box::from_raw`. The mesh
+handle is `Send + Sync`. 50 unit tests sit in the file; test helpers are `junk::<T>()` (a dangling but
+non-null pointer, to prove a refused call never dereferences it) and RAII wrappers around each handle.
+
+### `ffi-smoke-test/mid_geom.h`
+The hand-written C header: status defines, `MidVec2`/`MidVec3` (16 bytes, with padding)/`MidQuat`/`MidMat4`
+(64 bytes, 16-byte aligned) behind a `MID_MATH_C_TYPES` guard (so a future shared math header can define
+them once), the shape structs, the opaque handle typedefs, and every function of
+`ffi.rs` and `ffi_mesh.rs`. It compiles with gcc as C11, g++ as C++17 and clang as C11 under `-Wall
+-Wextra -pedantic -Werror`. `tests/ffi_header.rs` keeps it honest.
+
+### `ffi-smoke-test/test.c`
+A C program with 156 `CHECK`s, each printing `ok:` or `FAIL: ... (line N)` and a closing
+`=== N check(s) failed ===` line. `_Static_assert`s pin the struct sizes and offsets. It covers all 44
+by-value shape exports, mesh building and every copy-out, the ray cast, GPU streams (including that a
+snapshot outlives an edit of its mesh), instances and culling, NULL handling, buffer rules and a
+300-round create-and-free loop for valgrind. Test rays are aimed off triangulation diagonals, where a
+shared edge could make a hit ambiguous.
+
+### `tests/ffi_header.rs`
+Reads `mid_geom.h`, `src/ffi.rs` and `src/ffi_mesh.rs` as text and fails when a function exists in only
+one of them, when a function's argument count differs, or when a status number differs. Four tests,
+one of which runs the scanner on a known-good and a known-bad snippet so that the scanner itself cannot go
+quietly blind.
+
+### `scripts/mid_geom_ffi_results.py`
+Turns the logs of `mid-geom-ffi-test.yml` into one results JSON and a job summary: `parse` (cargo logs,
+the two C logs, valgrind status and log; every expected cargo test binary and every C log must be
+present) and `summary <json>`. It reuses `parse_c_log`, `parse_valgrind`, `suite` and `test` from
+`mid_ecs_ffi_results.py` and `parse_file` from `parse_test_results.py`. A cargo binary that is missing
+or ran nothing, or a C log without its closing line, becomes a failed check, never an empty passing
+suite.
+
+### `benches/mesh.rs`
+Criterion benchmarks of the mesh module: `mesh_generate`, `mesh_triangulate`, `mesh_normals`,
+`mesh_bounds`, `mesh_gpu_streams`, `mesh_clone` (shared, and clone-then-edit), `mesh_raycast` (hit,
+miss by the box, mixed, and one ray through `Mesh::raycast`) and `instances` (visible, bounds,
+`matrices_flat`, clone shared and edited). Inputs are UV spheres of 224, 3,968, 16,128 and 65,024
+triangles, and 1,000, 10,000 and 100,000 instances, from a seeded xorshift generator. The ray groups
+assert at setup that the `hit` rays all hit and the `miss_box` rays all miss.
+
+### `benches/ffi_mesh_overhead.rs`
+The same operations through the `extern "C"` functions and through the Rust API, on one mesh, in one
+process, in the shape of `crates/mid-ecs/benches/ffi_overhead.rs`: `rust*` against `ffi*` variants, call-only
+variants, and an assertion at setup that both sides compute the same answer. The `ffi` side is called
+from Rust, so the ABI crossing from a separately compiled C program is not in the number: read the
+ratios as a lower bound. Groups: `ffi_mesh_lifecycle`, `_copy_positions`, `_vertex_normals`,
+`_triangulate` (cold, cached, and a cold handle), `_raycast_hit`, `_raycast_miss_box`, `_gpu_streams`,
+`_small_calls`, `ffi_instances_visible`, `ffi_instances_matrices`.
+
+### `benches/mesh-vs-crates/Cargo.toml`
+A workspace member, `publish = false`, that depends on `mid-geom`, `mid-math`, and the reference crates
+`earcutr` 0.5 (a port of mapbox's earcut), `earcut` 0.4 (a newer implementation that reuses its buffers)
+and `parry3d` 0.31 (Rapier's collision library, with a BVH triangle mesh). `earcut` is edition 2024, which
+is why this is its own member; the workspace's toolchain wall was already 1.95 because of `bevy_ecs`.
+Each was built in a scratch project first.
+
+### `benches/mesh-vs-crates/src/lib.rs`
+The inputs and the runners that both the bench and the tests call, so the code that is timed is the code
+that is checked: convex and star polygons, hexagons, the three triangulator runners, a `MeshPair` that
+holds one mesh in mid-geom's form and in `parry3d`'s, ray sets in both libraries' types, and a random
+triangle-and-ray set. Nine tests prove the libraries agree: every triangulator gives `n - 2` triangles,
+valid indices, one winding and the polygon's area; the two ray casters agree ray for ray (hit or miss, and
+`t` to 1e-3) on spheres of 224 and 3,968 triangles; the two single-triangle casters agree.
+
+### `benches/mesh-vs-crates/benches/vs_crates.rs`
+The comparison: `tri_convex`, `tri_star` (16 to 1,024 corners), `tri_hexagons` (1,000 small polygons),
+`ray_hit`, `ray_miss` (256 rays against spheres of 224 to 65,024 triangles, mid-geom brute force against
+`parry3d`'s BVH), `ray_build` (mid-geom's triangulation against `parry3d`'s BVH build) and
+`ray_triangle` (one ray against one triangle). Each group re-checks at setup that both sides agree.
+
+### `scripts/bench_mid_geom.py`
+The results script for all three suites: `report <suite> <raw>` prints a table per group and a ratio
+table (FFI against Rust, or the other crate against mid-geom, plus a break-even-rays table derived from
+`ray_hit` and `ray_build`), `check <suite> <raw>` exits 1 when a group, variant or size has no result,
+and `selftest` runs the parser on a synthetic log (the workflows run it first). It reads the three id
+layouts criterion produces (`group/variant/N`, `group/N`, `group/variant`). No thresholds, see choice 30.
 
 ## Cost
 
@@ -279,11 +477,54 @@ instance stream when an instance list changes. **Callgrind was not run**; these 
 timings from a temporary example that was not committed. `raycast` recomputing the box is the one thing
 worth fixing before it is used for many rays (cache the box by version).
 
+### Where mid-geom stands against other crates, and against its own C API (2026-12-18)
+
+The versus-crates bench exists to show how far mid-geom is from what already exists, so the later
+optimisation pass knows what to aim at. **The maintainer has decided that pass comes after the ECS work is
+done and physics is scaffolded. Nothing below has been optimised, and nothing was changed because of it**
+(the one exception, `mid_instances_copy_matrices`, is a C API function written the same week; choice 25).
+
+Sandbox, rustc 1.97, x86_64, `cargo bench -- --quick` (few samples, wide error bars). Only ratios taken
+from the same log are quoted, because two sandbox machines differed by up to 1.4 times in absolute time.
+The real numbers are for the three bench workflows, which have not run.
+
+| Job | mid-geom | Other crate | Gap |
+|---|---|---|---|
+| Triangulate a 16-corner polygon | 0.38 µs | `earcutr` 0.54 µs, `earcut` 0.17 µs | 1.4 times faster than `earcutr`, 2.2 times slower than `earcut` |
+| Triangulate a 1,024-corner convex polygon | 628 µs | `earcutr` 85 µs, `earcut` 19 µs | 7 and 33 times slower |
+| Triangulate a 1,024-corner star polygon | 1.16 ms | `earcutr` 0.30 ms, `earcut` 0.19 ms | 3.9 and 6.2 times slower |
+| 1,000 hexagons, one after another | 106 µs | `earcutr` 197 µs, `earcut` 37 µs | 1.9 times faster than `earcutr`, 2.9 times slower than `earcut` |
+| 256 rays that hit a 65,024-triangle sphere | 107 ms | `parry3d` BVH 76 µs | about 1,400 times slower |
+| 256 rays that miss it (bounding box only) | 8.4 ms | `parry3d` BVH 2.1 µs | about 4,000 times slower |
+| Prepare a 65,024-triangle mesh for rays | 2.8 ms (triangulate) | `parry3d` 17.3 ms (BVH build) | the BVH costs 6 times more to make |
+| One ray against one triangle | 5.7 ns | `parry3d` 8.2 ns | mid-geom is faster |
+
+Reading it:
+
+- **Ray against mesh is the biggest gap and has a known cause.** mid-geom tests every triangle (about
+  0.42 ms a ray at 65,024 triangles) and a miss still pays a pass over every vertex because the box is
+  recomputed per call (about 33 µs a ray). `parry3d` walks a BVH. Break-even for building the BVH is about
+  10 rays at 224 triangles and 35 rays at 65,024, so any mesh that is cast against more than a handful of
+  times wants one. The single-triangle test is already competitive, so the gap is the structure, not the
+  arithmetic.
+- **Polygon triangulation grows roughly with the square of the corner count** (about 12 times slower for 4
+  times the corners). That is fine for the faces a mesh normally has (3 to 8 corners, where mid-geom is level
+  with or ahead of `earcutr`, though not of `earcut`) and poor for large polygons such as outlines. `earcut` reuses its buffers and
+  is the faster of the two references at every size.
+- **The C API adds almost nothing over the Rust call,** called from Rust: ratios of 0.9 to 1.25 on copy-out,
+  vertex normals, triangulation, ray cast, GPU streams, instance matrices and the small calls (the 1.25 is
+  a sub-nanosecond `mid_mesh_version` call, at the timer's noise floor). The two measured costs are by
+  design: `mid_mesh_clone` makes one more allocation than a Rust clone (about 1.2
+  times), and `mid_instances_visible` used as count-then-fill culls twice (2.0 to 2.3 times; choice 26). A
+  warm triangulation cache makes a repeat `mid_mesh_triangulate` cost about 3% of the first. These are lower
+  bounds; the ABI crossing from a compiled C program is not measured (see "Not built yet").
+
 ## Tests
 
-115 in the mesh module, in the files they test. `mid-geom` has 118 lib tests (the other 3 were already
-there) and 92 in its integration tests (`aabb` 21, `capsule` 12, `ffi` 6, `plane_frustum` 12, `ray` 14,
-`shapes_2d` 18, `sphere` 9).
+115 in the mesh module, in the files they test. `ffi_mesh.rs` adds 50 more. `mid-geom` has 168 lib tests (3 were
+already there) and 96 in its integration tests (`aabb` 21, `capsule` 12, `ffi` 6, `ffi_header` 4,
+`plane_frustum` 12, `ray` 14, `shapes_2d` 18, `sphere` 9). `mesh-vs-crates` has 9, and the C program 156
+checks.
 
 | File | Tests | What they cover |
 |---|---|---|
@@ -298,7 +539,14 @@ there) and 92 in its integration tests (`aabb` 21, `capsule` 12, `ffi` 6, `plane
 | `instances.rs` | 11 | push and columns, length checks, clone id and sharing, version on every write, flat matrices, bounds, culling against a box frustum, 3,000 random points against `contains_point` through a perspective frustum |
 | `gpu.rs` | 11 | 24 vertices for a cuboid, seam splitting (43 for an 8 by 4 sphere), the `u16` to `u32` switch at exactly 65,536 vertices, order and winding against the triangulation, normals and uvs per corner, negative zero, no uv, empty meshes, determinism and versions |
 
-Randomised tests use a seeded generator, so a failure reproduces from its seed.
+| `ffi_mesh.rs` | 50 | status codes and struct layouts, `Send + Sync`, a panic caught by the guard, every primitive against the Rust generator, `from_triangles` and `from_faces` with every error and error-text truncation, NULL on every function, clone and copy on write, the copy-out buffer rules, normals, triangulation, bounds, area, volume, transform, ray cast (bad rays, culling, the cache being reset by a transform), a 6-thread ray test, GPU streams (`u16`, `u32`, no uvs, empty, a snapshot that outlives an edit), instances, culling, matrix layout with 16 distinct values per matrix, and two random tests against the Rust API |
+| `tests/ffi_header.rs` | 4 | function names in both directions, argument counts and status numbers, between `mid_geom.h` and the two Rust files; the scanner on a good and a bad snippet |
+| `ffi-smoke-test/test.c` | 156 checks | the whole C surface, against the `.so`, the `.a` and under valgrind (see "Modules") |
+| `benches/mesh-vs-crates/src/lib.rs` | 9 | generators, the triangulation checker, `chunk3`, all three triangulators on convex, star and hexagon inputs, the two ray casters on spheres, the two triangle casters, the paired mesh |
+
+Randomised tests use a seeded generator, so a failure reproduces from its seed. Each bench also asserts at
+setup that its variants compute the same answer, and that its ray sets behave as named (every `hit` ray
+hits, every `miss` ray misses).
 
 ## Not built yet
 
@@ -306,10 +554,18 @@ Randomised tests use a seeded generator, so a failure reproduces from its seed.
   subdivide, merge, booleans, UV unwrapping, sculpt and paint. Later package; see Decisions.
 - **Normal splitting by edge sharpness or angle.** Corner normals honour `sharp_face` only.
 - **Tangents** (MikkTSpace, Apache-2.0 in Blender's tree; see "Blender reference and licence").
-- **An acceleration structure** (BVH). Needed for many rays, large meshes and the physics broadphase.
+- **An optimisation pass.** Deferred by the maintainer until the ECS work is done and physics is
+  scaffolded. The measured gaps are in "Cost": a BVH for ray casts (about 1,400 times on a hit set at
+  65,024 triangles, and the physics broadphase wants one anyway), a cached box on the mesh (a missed ray
+  pays a vertex pass), and a triangulator that is not quadratic for large polygons.
 - **A cached box on the mesh.** `raycast` recomputes it per call (see "Cost").
 - **Draw calls, a mesh handle component and a render crate** (see "Where drawing and instancing belong").
-- **A C API for meshes.** `ffi.rs` is untouched.
+- **The rest of the C API:** attribute columns on meshes and on instance lists, UV import,
+  `Mesh::from_raw_parts` with explicit edges, and live pointers into a mesh (declined on purpose; the
+  snapshot handle covers the GPU case).
+- **A real ABI-crossing measurement.** `ffi_mesh_overhead` calls the `extern "C"` functions from Rust, so
+  it is a lower bound. A bench driven from a separately compiled C program would give the rest.
+- **A site card for the FFI workflow.** `deploy-site.yml` was not touched.
 - **Skinning weights, blend shapes, vertex colour in the GPU streams.**
 - **Per-instance bounds, sorting, LOD, GPU-driven culling** for `Instances`; ray casts against an
   instance list.
@@ -351,6 +607,51 @@ Sandbox, Linux x86_64, rustc 1.97.0, 2026-12-16. Built on `origin/main` `6e2ce71
   `bench-geom` and `bench-geometry` benchmarks; and the new workflow `mid-geom-test.yml` was not
   dispatched.
 
+### C API and benches, 2026-12-17 to 2026-12-18
+
+Sandbox, Linux x86_64, rustc 1.97.0, gcc, clang and valgrind. Built on `origin/main` `4ea20f4` (checked
+again on 2026-12-18; it had not moved). No CI run yet.
+
+- **Tests:** `cargo test -p mid-geom` passes in full: 168 lib tests and the eight integration suites
+  (`ffi_header` is new, 4 tests). `cargo test -p mesh-vs-crates` passes (9). `cargo check -p mid-physics -p
+  mid-ecs -p mid-name` still passes with the new workspace member.
+- **C program:** 156 checks pass against `libmid_geom.so` and `libmid_geom.a` with no compiler warnings,
+  covering all 44 older by-value exports as well as the new API (no bug in the older exports turned up;
+  `mid_transform_to_mat4` returning a 64-byte aligned struct by value works). **Valgrind** reports no
+  memory error and "All heap blocks were freed", exit 0. Its first run found one definite leak, in the C
+  test and not in the library (see "Fixes and Problems").
+- **Header:** `mid_geom.h` compiles clean with gcc as C11, g++ as C++17 and clang as C11 under `-Wall
+  -Wextra -pedantic -Werror`.
+- **Hand mutation testing.** `ffi_mesh.rs`: 42 mutants, all killed (some by crash rather than by an
+  assertion). The new `mid_instances_copy_matrices` body: 6 mutants (two swapped components, a dropped and an
+  off-by-one capacity check, a skipped count, a NULL-buffer status), all killed. The header against the Rust
+  source: 4 drift mutants (a dropped declaration, a dropped argument, a wrong status number, an extra
+  declaration), all caught by `ffi_header.rs`. The comparison helpers: 11 mutants; 9 were killed at once and 2
+  survived (a `>` for `>=` on the index bound, and the corner order inside `chunk3`), which got a test each
+  and are killed now.
+- **Results pipelines, end to end on local logs.** `mid_geom_ffi_results.py parse` and `summary` report 383
+  checks, 0 failed, across 7 suites; a missing cargo binary, a C log without its closing line, a bad valgrind
+  status and a missing cargo log each become a failed check. `bench_mid_geom.py selftest` passes; `check`
+  passes on a current log of each of the three suites and fails, naming the missing variant, on an older
+  log of the FFI bench (made before one variant was added).
+- **Workflows.** All four new files parse as YAML, every `run:` step passes `bash -n`, the compile-check
+  step of the FFI workflow was executed for real (5 `ok:` and `=== 0 check(s) failed ===`), and the summary
+  and check steps of the three bench workflows were executed on local logs (the summaries are 20 to 50 KB, well
+  under the 1024 KiB cap). `cargo bench --profile bench-nolto` builds a bench target.
+- **Benches ran** in `--quick` mode in the sandbox, all three suites. Every setup assertion passed (same
+  answer from both sides; the ray sets behave as named).
+- **`rustfmt`** is clean on the new files (and was applied to the new bench files); **clippy** is clean on the
+  new `mid-geom` files and, with CI's `-D warnings` flags, on `mesh-vs-crates`. The older files still have
+  their own findings (`ffi.rs` and `rect.rs` unused imports).
+- **Not verified:** CI, for any of `mid-geom-test.yml`, `mid-geom-ffi-test.yml`, `bench-mid-geom-mesh.yml`,
+  `bench-mid-geom-ffi.yml` and `bench-vs-mesh-crates.yml` (none has been dispatched); full, non-quick bench
+  runs, so no figure here is a result; Rust 1.75 (the new `mid-geom` files were read for newer library calls
+  and use none, but `earcut` and `parry3d` have their own, newer toolchain floors, so `mesh-vs-crates` is
+  outside the 1.75 promise by design); the scalar backend; `wasm32`, i686, NEON, macOS, Windows (and the
+  header under MSVC), Android; Miri; AddressSanitizer and UBSan on the C test; Callgrind; a real ABI crossing
+  from a separately compiled program on anything but x86-64 Linux; `cargo test --workspace` and the
+  workspace clippy job with the new member; the existing `bench-geom` and `bench-geometry` workflows.
+
 ## CI and Workflows
 
 - `.github/workflows/mid-geom-test.yml` (new): manual dispatch only. It runs `cargo test -p mid-geom`
@@ -361,6 +662,30 @@ Sandbox, Linux x86_64, rustc 1.97.0, 2026-12-16. Built on `origin/main` `6e2ce71
 - **Not run yet.** The file was read back as YAML, the shell of its steps was syntax-checked with
   `bash -n`, and its parse and summary steps were run on local test logs (they work); it has not been
   dispatched.
+- `.github/workflows/mid-geom-ffi-test.yml` (new, "mid-geom — FFI Tests"): manual dispatch only. Builds
+  `mid-geom` as an rlib, a `cdylib` and a `staticlib`; runs the Rust FFI tests (`ffi_mesh::`, `tests/ffi.rs`,
+  `tests/ffi_header.rs`); compiles `mid_geom.h` as C11 (gcc), C++17 (g++) and C11 (clang) with warnings as
+  errors, and `test.c` against the `.so` and the `.a`; runs the C program against the `.so`, against the `.a`
+  and under valgrind (`--error-exitcode=99 --leak-check=full --show-leak-kinds=definite
+  --errors-for-leak-kinds=definite`); then parses everything with `scripts/mid_geom_ffi_results.py` into
+  one job summary and an uploaded results JSON. Every step may fail on its own so the later ones still run;
+  the last step fails the run if any check failed or none was collected.
+- `.github/workflows/bench-mid-geom-mesh.yml` ("mid-geom — bench mesh"), `bench-mid-geom-ffi.yml`
+  ("mid-geom — bench FFI") and `bench-vs-mesh-crates.yml` ("mid-geom — bench vs other crates"): manual
+  dispatch only, with a `baseline_note` and a `profile` input (`bench`, or `bench-nolto`, which matters for
+  the FFI bench: with LTO the optimiser can inline through the `extern "C"` boundary inside one binary, so
+  `bench-nolto` is the run closer to a real cross-language call; dispatch both). Each runs
+  `bench_mid_geom.py selftest`, then `cargo bench` for its target under `set -o pipefail`, then publishes
+  `bench_mid_geom.py report` into the job summary (build output stripped, hard-capped at 900 KB), uploads the
+  raw log and `target/criterion`, and ends with `bench_mid_geom.py check`, which fails the run if any group,
+  variant or size has no result. `target/` is cached, so a later run prints criterion's own comparison to
+  the previous one. They were generated from one template so they cannot drift apart. They are the only
+  place real numbers come from.
+- `.github/workflows/bench-geometry.yml` (changed): `cargo bench -p mid-geom` became `cargo bench -p
+  mid-geom --bench geometry`, since `mid-geom` now has three bench targets (choice 28).
+- **Not run yet.** None of the five geom workflows has been dispatched. Each was read back as YAML and had its
+  shell syntax-checked; the steps that do not need GitHub's runner were run locally (see "Verification
+  status").
 - **A quirk of the results parser, not of this workflow.** `scripts/parse_test_results.py` does not match
   a test line that ends in `- should panic`, so a job summary can show one fewer test than cargo
   reports (`mid-physics` has one, `new_dynamic_rejects_non_positive_mass`). Pass or fail is not affected.
@@ -401,6 +726,54 @@ centre line, and the L-shaped face uses points off the lines `x + y = 2` and `x 
 ### A wrong expectation in the culling test
 `visibility_against_a_box_frustum` expected an instance at z = 1.4 to be outside the identity frustum, but
 a unit box centred there spans 0.9 to 1.9 and overlaps the cube that ends at 1. It sits at 1.6 now.
+
+### A zero ray direction through the C API was a miss, not an error
+`mid_mesh_raycast` first checked the direction with `(len_sq - 1.0).abs() > 1e-3`. `Ray3::new` lets a NaN
+direction through when the input is zero, `len_sq` is NaN, and every comparison with NaN is false, so the
+check passed and the call returned 0 (a miss) where -2 was meant. Found by the first run of the FFI tests
+(`bad_rays_are_refused`). The test was right and the library was wrong. The check now reads
+`!len_sq.is_finite() || (len_sq - 1.0).abs() > 1e-3`, which also satisfied clippy's
+`neg_cmp_op_on_partial_ord`.
+
+### Three wrong expectations in the first FFI tests
+A hit at an exact `t == 4.0` came back as 4.0000005 (compared exactly; now approximately); a `max_t` of 4.0
+sat exactly on the hit and became 4.001; and the culling expectation for a box of 0.7 either side is
+`[0, 1, 2, 4, 5]`, not `[0, 1, 2, 4]`. All three were the tests, not the library.
+
+### Valgrind found a leak, in the C test
+`mid_instances_from_matrices(NULL, 0, &zero)` made a handle in `zero`; the same variable was then reused as
+the out pointer of a call that was meant to fail. A failing call sets `*out = NULL`, so the first handle was
+dropped unfreed: a definite leak. The library did exactly what it documents. The test now uses a
+separate `refused` variable; the workflow comment records why.
+
+### The results script matched no suite
+`parse_test_results.py` turns `_` into `-` in the test-binary name (`ffi_header` appears as `ffi-header`), so
+`mid_geom_ffi_results.py` could not find the suites it expected. It now compares through a small `norm()`.
+A stray `scripts/__pycache__/` appeared from the import and must not be delivered.
+
+### `mid_instances_copy_matrices` built a temporary list
+The first version called `matrices_flat()` and copied the result into the caller's buffer, even for a size
+query. The FFI bench showed it at about 1.7 times the Rust call at 100,000 instances. It now writes straight
+into the buffer, does no work for a size query or a too-small buffer, and a test pins the layout to
+`matrices_flat` with 16 distinct values per matrix.
+
+### Two unfair variants in the FFI bench
+`rust_copy` first looped over 3-float chunks while the `ffi` side did one bulk copy, so the Rust side looked
+2.5 times slower; it is now one bulk copy. `ffi_cold` first returned each fresh handle for criterion to drop
+later, so a batch of them stayed alive and the allocator paid in page faults (twice the time of the Rust
+side); it now frees the handle inside the timed routine, as `rust_cold` drops its result.
+`rust_flat_into` was added so `ffi_copy` has a Rust side that does not allocate.
+
+### The triangle-ray set hit 18% of the time
+The first `tri_rays` aimed each ray at a point near the triangle's centre, but the triangles are random and
+about one unit across, so only 46 of 256 rays hit. Both libraries agreed, so the test passed, but the
+micro-bench was mostly timing misses. Rays are now aimed at a random point of the triangle, moved sideways
+by up to 0.5, and the test requires both outcomes to be common (more than a quarter hit, more than a quarter
+miss).
+
+### Two ray groups borrowed the criterion handle at once
+The first `vs_crates.rs` opened the `ray_hit` and `ray_miss` groups together; `Criterion` can lend only one
+group at a time. The groups now go through one `ray_group` function, one after the other.
 
 ### Clippy suggestions that needed Rust newer than 1.75
 `manual_is_multiple_of` wants `is_multiple_of` (stable in 1.85). `from_triangles` now compares

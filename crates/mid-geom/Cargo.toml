@@ -19,3 +19,11 @@ criterion = { version = "0.5", features = ["html_reports"] }
 [[bench]]
 name    = "geometry"
 harness = false
+
+[[bench]]
+name    = "mesh"
+harness = false
+
+[[bench]]
+name    = "ffi_mesh_overhead"
+harness = false

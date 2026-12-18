@@ -4,7 +4,8 @@
 //! Organised by dimension (d2 / d3) and domain (shapes, raycast, planes, transform).
 //! All types are re-exported flat from this root.
 //!
-//! **FFI boundary:** see [`ffi`] for C-ABI types and `#[no_mangle]` exports.
+//! **FFI boundary:** see [`ffi`] for C-ABI types and `#[no_mangle]` exports of the shapes, and
+//! [`ffi_mesh`] for the opaque-handle C API of meshes, instances and GPU streams.
 //!
 //! **Dependency:** mid-geom → mid-math (one-way, no cycle).
 //! Math primitives (Vec3, Mat4, Quat, etc.) always come from mid-math.
@@ -12,6 +13,7 @@
 pub mod d2;
 pub mod d3;
 pub mod ffi;
+pub mod ffi_mesh;
 
 // ── 2D flat re-exports ────────────────────────────────────────────────────────
 

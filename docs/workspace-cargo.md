@@ -162,6 +162,19 @@ bench` without `-p` doesn't pull the newer-toolchain requirement into
 `mid-ecs`'s own, otherwise-1.91-compatible build. `-p ecs-vs-bevy-ecs` needs
 the newer toolchain; nothing else does.
 
+**`benches/mesh-vs-crates`** (added 2026-12-18, the mid-geom comparison bench,
+`docs/mid-geom.md`): depends on `earcut` 0.4, which is `edition = "2024"`, so
+it needs a Cargo that reads edition 2024 (1.85 or newer, the same class of wall
+as `mid-net-transport-quinn` above). Its other references, `earcutr` 0.5 and
+`parry3d` 0.31, are edition 2021 and declare no `rust-version`. It is its own
+workspace member for the same isolation reason as `benches/ecs-vs-bevy-ecs`:
+`mid-geom` itself stays free of these dependencies. All three were built in a
+scratch project and in this workspace on rustc 1.97 only; nothing was tried on
+1.85 to 1.94, so "1.85+" is the edition rule and not a measured floor. `-p
+mesh-vs-crates` needs the newer toolchain; nothing else does. A bare
+`cargo test`/`cargo build` with no `-p` now pulls it in, but it already pulled
+in `ecs-vs-bevy-ecs`, whose floor (1.95) is higher.
+
 ### `[workspace.lints]` and `[workspace.dependencies]`
 
 *Restored 2026-09-08:* `docs/RUST_AND_CRATE_GUIDELINES.md` §1 already
