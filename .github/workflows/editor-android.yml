@@ -55,15 +55,20 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-          key: cargo-registry-editor-${{ hashFiles('crates/mid-editor/Cargo.toml', 'crates/mid-editor-ffi/Cargo.toml', 'crates/mid-ui/Cargo.toml', 'crates/mid-math/Cargo.toml', 'crates/mid-paint-cpu-ffi/Cargo.toml', 'crates/mid-paint-cpu/Cargo.toml', 'crates/mid-raster/Cargo.toml') }}
+          key: cargo-registry-editor-${{ hashFiles('crates/mid-editor/Cargo.toml', 'crates/mid-editor-ffi/Cargo.toml', 'crates/mid-ui/Cargo.toml', 'crates/mid-math/Cargo.toml', 'crates/mid-paint-cpu-ffi/Cargo.toml', 'crates/mid-paint-cpu/Cargo.toml', 'crates/mid-raster/Cargo.toml', 'crates/mid-text/Cargo.toml', 'crates/mid-text-mdix/Cargo.toml') }}
           restore-keys: |
             cargo-registry-editor-
 
       - name: Tests (host, default math backend; mid-editor-ffi with the CPU paint backend inside)
-        run: cargo test -p mid-ui -p mid-editor -p mid-editor-ffi --features mid-editor-ffi/paint-cpu --no-fail-fast
+        run: cargo test -p mid-ui -p mid-editor -p mid-editor-ffi --features mid-editor-ffi/paint-cpu-mdix --no-fail-fast
+
+      # The fonts file the phone loads: the reader, the load into a text handle, and the C call (mid_cpu_text_load_fonts) with the shipped
+      # apps/editor-android/assets/fonts/fonts.mdix read by DixScript. DixScript 1.0.0 needs rustc 1.85, which stable has.
+      - name: Tests (the .mdix fonts file: reader, load into a text handle, the C call)
+        run: cargo test -p mid-text-mdix -p mid-paint-cpu -p mid-paint-cpu-ffi --features mid-paint-cpu-ffi/mdix --no-fail-fast
 
       - name: Tests (host, scalar math backend, the one 32-bit ARM uses)
-        run: cargo test -p mid-editor -p mid-editor-ffi --features mid-editor/force-scalar,mid-editor-ffi/force-scalar,mid-editor-ffi/paint-cpu --no-fail-fast
+        run: cargo test -p mid-editor -p mid-editor-ffi --features mid-editor/force-scalar,mid-editor-ffi/force-scalar,mid-editor-ffi/paint-cpu-mdix --no-fail-fast
 
       - name: Tests (32-bit x86, so a pointer-width mistake shows)
         run: cargo test -p mid-ui -p mid-editor -p mid-editor-ffi --target i686-unknown-linux-gnu --no-fail-fast
@@ -72,7 +77,7 @@ jobs:
       # has passed (then drop continue-on-error): a failure here is a finding about the backend, and must not stop the APK from being built.
       - name: Tests (32-bit x86, the CPU paint backend)
         continue-on-error: true
-        run: cargo test -p mid-raster -p mid-paint-cpu -p mid-paint-cpu-ffi -p mid-editor-ffi --features mid-editor-ffi/paint-cpu --target i686-unknown-linux-gnu --no-fail-fast
+        run: cargo test -p mid-raster -p mid-paint-cpu -p mid-paint-cpu-ffi -p mid-editor-ffi --features mid-editor-ffi/paint-cpu-mdix --target i686-unknown-linux-gnu --no-fail-fast
 
   # Builds the real host with the real Rust library and raylib's desktop backend, runs a scripted session on a software renderer, and keeps
   # the screenshots. If this passes and the APK job fails, the fault is in the Android part (NDK, GLES, packaging).
@@ -149,7 +154,7 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             build/editor-android/target
-          key: editor-android-v1-${{ hashFiles('crates/mid-editor/**/*.rs', 'crates/mid-editor-ffi/**/*.rs', 'crates/mid-ui/**/*.rs', 'crates/mid-math/**/*.rs', 'crates/mid-paint-cpu*/**/*.rs', 'crates/mid-raster/**/*.rs', 'crates/mid-*/Cargo.toml') }}
+          key: editor-android-v1-${{ hashFiles('crates/mid-editor/**/*.rs', 'crates/mid-editor-ffi/**/*.rs', 'crates/mid-ui/**/*.rs', 'crates/mid-math/**/*.rs', 'crates/mid-paint-cpu*/**/*.rs', 'crates/mid-text*/**/*.rs', 'crates/mid-raster/**/*.rs', 'crates/mid-*/Cargo.toml') }}
           restore-keys: |
             editor-android-v1-
 
