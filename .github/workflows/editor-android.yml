@@ -115,7 +115,7 @@ jobs:
   apk:
     needs: [rust-tests, host-selftest]
     # Run even when the tests were skipped, but not when they failed.
-    if: ${{ !cancelled() && !failure() }}
+    if: "!cancelled() && !failure()"
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
