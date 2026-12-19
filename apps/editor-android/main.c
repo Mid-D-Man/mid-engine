@@ -27,7 +27,9 @@
 #define EDITOR_VERSION "dev"
 #endif
 
-#define FONT_PATH "assets/fonts/DejaVuSans.ttf"
+#define FONT_PATH "assets/fonts/DejaVuSans.ttf"       /* the one font the host falls back to when the fonts file gives none */
+#define FONTS_MDIX_PATH "assets/fonts/fonts.mdix"     /* the fonts the CPU path draws with, by id; its sources are file names beside it */
+#define FONTS_DIR "assets/fonts/"
 #define FONT_LOAD_SIZE 64
 #define MAX_TOUCH 10
 #define MAX_CLIPS 8
@@ -294,31 +296,107 @@ static int cpu_selftest(char *line, size_t cap) {
     return 1;
 }
 
-/* Loads the font into a text handle and draws the backend's text scene with it: the same bytes on every target when the font is the bundled DejaVu
- * Sans, whose hash is pinned in the header. Only a match turns the backend's text on; otherwise the host keeps drawing its own and says why. */
+/* The one buffer font_bytes_cb hands out. mid_cpu_text_load_fonts copies the bytes before it asks again, so the buffer is freed at the next call
+ * and once the load is over. */
+static unsigned char *g_font_buf = NULL;
+
+static void font_buf_free(void) {
+    if (g_font_buf != NULL) {
+        UnloadFileData(g_font_buf);
+        g_font_buf = NULL;
+    }
+}
+
+/* The library asks for the bytes of each font the fonts file names, with the path as written in it (a plain file name, or a path below the
+ * file's directory; a path that leaves it is never asked for). On Android raylib reads from the APK's assets, which is the only way to them. */
+static const uint8_t *font_bytes_cb(void *user, const char *name, size_t *out_len) {
+    char path[256];
+    int size = 0;
+    (void)user;
+    font_buf_free();
+    if (snprintf(path, sizeof path, FONTS_DIR "%s", name) >= (int)sizeof path) return NULL;
+    g_font_buf = LoadFileData(path, &size);
+    if (g_font_buf == NULL || size <= 0) {
+        font_buf_free();
+        return NULL;
+    }
+    *out_len = (size_t)size;
+    return g_font_buf;
+}
+
+/* Reads assets/fonts/fonts.mdix into the empty handle g_text. Returns 1 when at least one font loaded; otherwise writes why to `line` and
+ * leaves the handle empty. What the library left out (a font whose file is missing, say) is part of the line. */
+static int cpu_text_fonts_from_mdix(char *line, size_t cap) {
+    unsigned char *src;
+    int size = 0;
+    uint8_t msg[256];
+    MidCpuFontsReport rep;
+    int32_t rc;
+    size_t i;
+    src = LoadFileData(FONTS_MDIX_PATH, &size);
+    if (src == NULL || size <= 0) {
+        snprintf(line, cap, "could not read %s", FONTS_MDIX_PATH);
+        return 0;
+    }
+    memset(&rep, 0, sizeof rep);
+    msg[0] = 0;
+    rc = mid_cpu_text_load_fonts(g_text, src, (size_t)size, font_bytes_cb, NULL, &rep, msg, sizeof msg);
+    font_buf_free();
+    UnloadFileData(src);
+    for (i = 0; msg[i] != 0; i++) {
+        if (msg[i] == '\n') msg[i] = '|';
+    }
+    if (rc == MID_CPU_OK) {
+        snprintf(line, cap, "%u of %u fonts from %s%s%s", (unsigned)rep.loaded, (unsigned)rep.listed, FONTS_MDIX_PATH, rep.events > 0u ? ": " : "",
+                 rep.events > 0u ? (const char *)msg : "");
+        return 1;
+    }
+    snprintf(line, cap, "%s gave no fonts (code %d): %s", FONTS_MDIX_PATH, (int)rc, (const char *)msg);
+    return 0;
+}
+
+/* Makes the text handle and puts the fonts in it: the ones fonts.mdix lists, or, when that gives none, the one DejaVu Sans as before. Writes a
+ * console line and returns 1 when the handle holds a font. */
+static int cpu_text_load(char *line, size_t cap) {
+    char why[128];
+    unsigned char *data;
+    int size = 0;
+    uint32_t id = 0;
+    int32_t rc;
+    g_text = mid_cpu_text_new(0);
+    if (g_text == NULL) {
+        snprintf(line, cap, "cpu text: no handle, the host draws its own text");
+        return 0;
+    }
+    if (cpu_text_fonts_from_mdix(why, sizeof why)) {
+        snprintf(line, cap, "cpu text: %s", why);
+        return 1;
+    }
+    data = LoadFileData(FONT_PATH, &size);
+    if (data == NULL || size <= 0) {
+        snprintf(line, cap, "cpu text: %s, and could not read %s: the host draws its own text", why, FONT_PATH);
+        return 0;
+    }
+    rc = mid_cpu_text_add_font(g_text, data, (size_t)size, &id);
+    UnloadFileData(data);
+    if (rc != MID_CPU_OK || id != 0u) {
+        snprintf(line, cap, "cpu text: %s, and %s was refused (code %d): the host draws its own text", why, FONT_PATH, (int)rc);
+        return 0;
+    }
+    snprintf(line, cap, "cpu text: %s; using %s alone", why, FONT_PATH);
+    return 1;
+}
+
+/* Draws the backend's text scene with the fonts of g_text: the same bytes on every target when font 0 is the bundled DejaVu Sans, whose hash is
+ * pinned in the header. Only a match turns the backend's text on; otherwise the host keeps drawing its own and says why. */
 static int cpu_text_selftest(char *line, size_t cap) {
     MidPaintItem items[16];
     uint8_t pool[64];
     static uint8_t px[MID_CPU_SELFTEST_TEXT_WIDTH * MID_CPU_SELFTEST_TEXT_HEIGHT * 4u];
     MidCpuTextReport rep;
-    unsigned char *data;
-    int size = 0;
-    uint32_t id = 0;
     int32_t rc;
     uint64_t h;
     size_t n, pool_len;
-    data = LoadFileData(FONT_PATH, &size);
-    if (data == NULL || size <= 0) {
-        snprintf(line, cap, "cpu text: could not read %s, the host draws its own text", FONT_PATH);
-        return 0;
-    }
-    g_text = mid_cpu_text_new(0);
-    rc = g_text != NULL ? mid_cpu_text_add_font(g_text, data, (size_t)size, &id) : MID_CPU_PANIC;
-    UnloadFileData(data);
-    if (rc != MID_CPU_OK || id != 0u) {
-        snprintf(line, cap, "cpu text: font refused (code %d), the host draws its own text", (int)rc);
-        return 0;
-    }
     n = mid_cpu_selftest_text_items(items, 16);
     pool_len = mid_cpu_selftest_text_pool(pool, sizeof pool);
     rc = mid_cpu_render_text(g_text, items, n, pool, pool_len, 0u, NULL, 0, px, sizeof px, MID_CPU_SELFTEST_TEXT_WIDTH, MID_CPU_SELFTEST_TEXT_HEIGHT,
@@ -659,8 +737,12 @@ int main(void) {
     g_cpu_ok = cpu_selftest(info, sizeof info);
     host_log(ed, info);
     if (g_cpu_ok) {
-        g_text_ok = cpu_text_selftest(info, sizeof info);
+        int fonts_ok = cpu_text_load(info, sizeof info);
         host_log(ed, info);
+        if (fonts_ok) {
+            g_text_ok = cpu_text_selftest(info, sizeof info);
+            host_log(ed, info);
+        }
     }
 #if defined(EDITOR_SELFTEST)
     {

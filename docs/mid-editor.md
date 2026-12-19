@@ -381,7 +381,10 @@ raylib's own drawing and the default. The CPU path hands the whole list to the C
 to a texture and draws it over the window. Since 2026-12-06 the backend draws the text too, through a text
 handle that holds the bundled DejaVu Sans (`mid_cpu_render_text`), and the editor lays text out with the
 backend's own measure (`mid_cpu_text_measure`) while the CPU path is on; if the backend's text scene does not
-hash to its pinned value the host draws the text itself as before. With `-DEDITOR_SELFTEST` the host instead runs a scripted session on a desktop, tapping by
+hash to its pinned value the host draws the text itself as before. Since 2026-12-19 the fonts of that handle come from
+`assets/fonts/fonts.mdix` (the three DejaVu fonts, regular first), read with `mid_cpu_text_load_fonts`; the host answers the library's
+requests for font bytes with raylib's `LoadFileData`, which on Android reads the APK, and falls back to the one DejaVu Sans when the
+file gives no font. The console says `cpu text: 3 of 3 fonts from assets/fonts/fonts.mdix`, or what was left out. With `-DEDITOR_SELFTEST` the host instead runs a scripted session on a desktop, tapping by
 label, and writes screenshots.
 
 **Decisions:**

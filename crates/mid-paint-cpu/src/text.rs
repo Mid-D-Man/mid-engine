@@ -268,6 +268,13 @@ impl TextContext {
         self.fonts.set_general_fallbacks(list);
     }
 
+    /// Replaces the whole set of fonts, with the fallback lists it carries, and empties the cache: a mask is made for a font id, and the new
+    /// set may give an id to another font, so no old mask may be found. The counters of the cache stay.
+    pub fn replace_fonts(&mut self, fonts: Fonts) {
+        self.fonts = fonts;
+        self.cache.clear();
+    }
+
     /// The cache.
     pub fn cache(&self) -> &GlyphCache {
         &self.cache

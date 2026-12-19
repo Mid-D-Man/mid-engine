@@ -136,7 +136,9 @@ hashed with FNV-1a 64 and compared with a pinned value. The images contain no te
 `mid-raster` path (y flipped, shifted by the quarter step), flattens it and rasterizes it with the non-zero rule into
 a `Mask` whose region is relative to the pen origin on the baseline. `GlyphCache` holds masks by font, glyph, size and
 step within a byte budget and counts hits, misses, clears and masks used once (`CacheStats`). `TextContext` owns the
-`Fonts` and a cache, and draws one glyph item. `lower_text(items, pool, fonts, font, glyph_base)` turns text items
+`Fonts` and a cache, and draws one glyph item. `replace_fonts(fonts)` (2026-12-19) swaps the whole set and empties the cache, for a host that loads
+a fonts file (`docs/mid-paint-cpu-ffi.md`, `mdix.rs`); `tests/replace_fonts.rs`, 3 tests: a mask made for the old font under an id is not found for the
+new font under the same id (the cache clear removed, the test fails), the counters and the budget stay, and the new set's fallback lists come with it. `lower_text(items, pool, fonts, font, glyph_base)` turns text items
 into glyph items with their glyph entries.
 
 **Decisions:** as in the list above. Beyond those:

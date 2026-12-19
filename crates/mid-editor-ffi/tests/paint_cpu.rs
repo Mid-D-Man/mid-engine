@@ -60,8 +60,8 @@ fn render_frame(w: u32, h: u32) -> (Vec<u8>, MidCpuReport, usize, usize) {
 }
 
 #[test]
-fn the_backend_is_in_the_library_and_speaks_abi_one() {
-    assert_eq!(mid_cpu_abi_version(), 1);
+fn the_backend_is_in_the_library_and_speaks_abi_three() {
+    assert_eq!(mid_cpu_abi_version(), 3);
 }
 
 #[test]

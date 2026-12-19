@@ -8,10 +8,18 @@
 //! exported function runs its body inside `catch_unwind`, so a panic never
 //! unwinds into C; it comes back as [`MID_CPU_PANIC`]. Version 2 adds a text
 //! handle that holds fonts and the glyph cache, and a render call that draws
-//! text items with it; the version 1 functions and structs are unchanged. The header is
+//! text items with it. Version 3 adds the load of a `.mdix` fonts file into a
+//! text handle (feature `mdix`, module [`mdix`]); the earlier functions and structs are unchanged. The header is
 //! `include/mid_paint_cpu.h`. The same functions are the wasm export: compiled
 //! for `wasm32-unknown-unknown` they work on the module's linear memory, and
 //! [`mid_cpu_alloc`] and [`mid_cpu_free`] let a JavaScript host make room in it.
+
+#[cfg(feature = "mdix-core")]
+pub mod mdix;
+#[cfg(feature = "mdix-core")]
+pub use mdix::{load_font_file, Adopted, MidCpuFontsReport};
+#[cfg(feature = "mdix")]
+pub use mdix::{mid_cpu_text_load_fonts, MidCpuFontBytes};
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -25,7 +33,7 @@ use mid_paint_cpu::text::{em_for_height, DEFAULT_CACHE_BYTES};
 use mid_text::{Font, FontId, TextMeasure, TextStyle};
 
 /// The version of this C interface. It changes when a function or a struct does.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 /// The call succeeded.
 pub const MID_CPU_OK: i32 = 0;
@@ -37,6 +45,10 @@ pub const MID_CPU_BAD_SURFACE: i32 = 2;
 pub const MID_CPU_PANIC: i32 = 3;
 /// A font could not be read: the bytes are not a font `mid-text` accepts.
 pub const MID_CPU_BAD_FONT: i32 = 4;
+/// A fonts file was refused: the text is not UTF-8, or DixScript would not read it. See `mdix.rs`.
+pub const MID_CPU_BAD_FONTS_SOURCE: i32 = 5;
+/// A fonts file gave no font: nothing in its list could be loaded, and the handle is as it was. See `mdix.rs`.
+pub const MID_CPU_NO_FONTS: i32 = 6;
 
 /// Blend in linear light instead of sRGB.
 pub const MID_CPU_FLAG_LINEAR: u32 = 1;

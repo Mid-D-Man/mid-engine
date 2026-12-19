@@ -17,7 +17,7 @@ mod value;
 #[cfg(feature = "dixscript")]
 mod dix;
 
-pub use file::{FontFile, FontLoad, SourceEvent};
+pub use file::{source_path_stays_beside, FontFile, FontLoad, SourceEvent};
 pub use raw::{raw_payload, PayloadError};
 pub use read::{read_fonts, FontsRead, ReadEvent, FONTS_KEY, GENERAL_KEY};
 pub use rich::{parse_color, read_spans, read_styles, SpanReadEvent, SpansRead, StyleReadEvent, StylesRead, STYLES_KEY};

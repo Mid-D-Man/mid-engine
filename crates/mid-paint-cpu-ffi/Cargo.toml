@@ -16,3 +16,11 @@ mid-math      = { path = "../mid-math" }
 mid-paint-cpu = { path = "../mid-paint-cpu" }
 mid-raster    = { path = "../mid-raster" }
 mid-text      = { path = "../mid-text" }
+# The .mdix font reader. Without its default features it needs mid-text only; the DixScript adapter comes with the `mdix` feature.
+mid-text-mdix = { path = "../mid-text-mdix", default-features = false, optional = true }
+
+[features]
+# The load of a fonts file by the host's own bytes, as a Rust function (src/mdix.rs). Builds on the same toolchains as the rest.
+mdix-core = ["dep:mid-text-mdix"]
+# Adds mid_cpu_text_load_fonts, which reads the .mdix text itself. Pulls in DixScript 1.0.0, which needs rustc 1.85.
+mdix      = ["mdix-core", "mid-text-mdix/dixscript"]

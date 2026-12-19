@@ -152,6 +152,13 @@ impl FontFile {
     }
 }
 
+/// Whether a `source_ref` stays beside or below the file that names it: plain names and `.` only, with at least one name. An absolute path,
+/// a prefix or a `..` is not allowed. [`FontFile::load`] applies this rule; a host that answers [`FontFile::load_with`] from its own files
+/// applies it too, since `load_with` hands over the path as written.
+pub fn source_path_stays_beside(rel: &str) -> bool {
+    beside_or_below(rel)
+}
+
 // A path that stays beside or below its base: only plain names, and `.`, with at least one name.
 fn beside_or_below(rel: &str) -> bool {
     let mut named = false;

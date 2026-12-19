@@ -125,7 +125,11 @@ the roadmap, section "Decisions needed from the maintainer".
    a Node smoke test of the real exports is in CI. Seen in Firefox on the phone on 2026-12-15 (a screenshot of the deployed `/ui/`: 233 glyphs, the same rectangles as the Node run) [phone]. Built 2026-12-18, fifth slice: text alignment (`align` on a node, nine
    `UiAnchor` places, each line aligned on its own; a `Button` is centered) and bold and italic through partner fonts in the playground
    example (three DejaVu fonts, fetched by the page). Tests, clippy and a run of the release module from Node only; no mutants for this
-   slice. Next in that line: seeing it in the browser after a deploy, mutants of this slice, a host that reads a `.mdix` font file.
+   slice. Built 2026-12-19, sixth slice: the Android host reads a `.mdix` font file (`assets/fonts/fonts.mdix`, three DejaVu fonts):
+   `mid_cpu_text_load_fonts` in `mid-paint-cpu-ffi` (ABI version 3, feature `mdix`) over `FontFile::load_with`, `TextContext::replace_fonts`,
+   and the host's `font_bytes_cb`; the Rust core was run on rustc 1.75 with mutants caught, the C call with a stand-in for the DixScript
+   reader, the file with the published Python package [run, shim]; the APK and the desktop self-test have not run (CI). Next in that line:
+   seeing it in the browser after a deploy, mutants of the fifth slice, the editor drawing bold and italic through the partner fonts.
 2. **A3, the speed of the CPU backend: parked by the owner on 2026-12-03.** The backend is wired into the Android host
    and runs on the phone (the 32-bit ARM build draws its self-test scene to the pinned hash, and its picture is right).
    It is 3 to 7 times slower than raylib's drawing there, about 9 times slower than the sandbox on every part, and the

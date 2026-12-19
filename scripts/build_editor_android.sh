@@ -6,7 +6,7 @@
 # Builds the Mid Engine editor as an Android APK for armeabi-v7a (the 32-bit ARM ABI a Galaxy A13 installs), with no Gradle and no Java code:
 #   raylib   raylib 6.0 from source for Android (the NDK's clang)
 #   editor   crates/mid-editor-ffi as a Rust static library for armv7-linux-androideabi, with the CPU paint backend (crates/mid-paint-cpu-ffi)
-#            bundled into it: a host links one Rust static library, because two of them each carry the standard library and collide
+#            and its reader of the .mdix fonts file (feature paint-cpu-mdix, which needs rustc 1.85 for DixScript) bundled into it: a host links one Rust static library, because two of them each carry the standard library and collide
 #   compile  apps/editor-android/main.c to an object file
 #   link     libmain.so (the object, the Rust library, raylib) and checks on it
 #   package  AndroidManifest.xml, assets, aapt, zipalign, a debug signature
@@ -158,7 +158,7 @@ stage_editor() {
         export "CARGO_TARGET_${upper}_LINKER=$CC"
         export ANDROID_NDK_HOME="$NDK"
         export CARGO_TARGET_DIR="$tdir"
-        cargo rustc -p mid-editor-ffi --features paint-cpu --lib --crate-type staticlib --release --target "$TRIPLE"
+        cargo rustc -p mid-editor-ffi --features paint-cpu-mdix --lib --crate-type staticlib --release --target "$TRIPLE"
     ) 2>&1 | tee "$OUT/editor.log"
     local built="$tdir/$TRIPLE/release/libmid_editor_ffi.a"
     [ -f "$built" ] || die "cargo finished but $built is missing (see build/editor-android/editor.log)"

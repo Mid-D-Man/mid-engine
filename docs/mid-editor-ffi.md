@@ -11,7 +11,9 @@ With the `paint-cpu` feature the same static library also carries the CPU paint 
 (`mid_cpu_render` and the other `mid_cpu_*` functions of `docs/mid-paint-cpu-ffi.md`). A host links one
 Rust static library, because two of them each carry the standard library's symbols and the link
 collides, so the backend rides in this one. The feature is off by default: the editor's own tests and
-any host that paints with its own drawing do not carry it.
+any host that paints with its own drawing do not carry it. The `paint-cpu-mdix` feature is `paint-cpu` and the `mdix` feature of
+`mid-paint-cpu-ffi`: it adds `mid_cpu_text_load_fonts`, which reads a `.mdix` fonts file for the host, and pulls in DixScript
+(rustc 1.85). The Android build and the desktop self-test use it.
 
 A host creates an editor with `mid_editor_new`, feeds it `mid_editor_pointer` events and
 `mid_editor_resize`, calls `mid_editor_frame` once per frame, reads the paint list with

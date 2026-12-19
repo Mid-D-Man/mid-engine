@@ -1,0 +1,13 @@
+// Brought to u by MidManStudio
+// The fonts the Android editor host loads, by id. A source_ref is a file name beside this file (the host answers for it).
+// `bold` and `italic` name the font that draws a style's bold or italic text. Plain keys go before the group array:
+// DixScript 1.0.0 drops the whole data section when a plain key follows one.
+
+@CONFIG( version -> "1.0.0" )
+
+@DATA(
+  fonts::
+    { id = "ui",        source_ref = "DejaVuSans.ttf", bold = "ui_bold", italic = "ui_italic" },
+    { id = "ui_bold",   source_ref = "DejaVuSans-Bold.ttf" },
+    { id = "ui_italic", source_ref = "DejaVuSans-Oblique.ttf" }
+)

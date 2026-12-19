@@ -45,8 +45,8 @@ if [ ! -f "$RAYLIB_DIR/src/libraylib.a" ]; then
 fi
 [ -f "$RAYLIB_DIR/src/libraylib.a" ] || die "raylib did not produce libraylib.a"
 
-log "the Rust core and the CPU paint backend (mid-editor-ffi with paint-cpu, release)"
-cargo build --release -p mid-editor-ffi --features paint-cpu
+log "the Rust core, the CPU paint backend and its .mdix fonts reader (mid-editor-ffi with paint-cpu-mdix, release)"
+cargo build --release -p mid-editor-ffi --features paint-cpu-mdix
 LIB="${CARGO_TARGET_DIR:-$root/target}/release/libmid_editor_ffi.a"
 [ -f "$LIB" ] || die "$LIB is missing"
 

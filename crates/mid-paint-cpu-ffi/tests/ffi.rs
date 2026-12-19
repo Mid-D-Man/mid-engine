@@ -46,9 +46,9 @@ fn render(items: &[PaintItem], w: u32, h: u32, clear: u32, flags: u32, pixels: &
 }
 
 #[test]
-fn the_version_is_two() {
-    assert_eq!(mid_cpu_abi_version(), 2);
-    assert_eq!(ABI_VERSION, 2);
+fn the_version_is_three() {
+    assert_eq!(mid_cpu_abi_version(), 3);
+    assert_eq!(ABI_VERSION, 3);
 }
 
 #[test]

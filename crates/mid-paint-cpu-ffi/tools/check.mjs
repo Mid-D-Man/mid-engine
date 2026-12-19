@@ -32,7 +32,7 @@ const fnv1a = (bytes) => {
 };
 const fail = (msg) => { console.error('FAIL: ' + msg); process.exit(1); };
 
-if (x.mid_cpu_abi_version() !== 2) fail('abi version ' + x.mid_cpu_abi_version());
+if (x.mid_cpu_abi_version() !== 3) fail('abi version ' + x.mid_cpu_abi_version());
 
 const count = x.mid_cpu_selftest_items(0, 0);
 const itemsPtr = x.mid_cpu_alloc(count * ITEM);

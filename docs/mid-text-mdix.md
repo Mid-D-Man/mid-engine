@@ -185,7 +185,8 @@ size, ranges too short and too long, and the messages.
 ### `file.rs`
 
 **What it does:** `FontFile` (definitions, general list, read events, raw bytes by block, base directory), `FontFile::load`
-making a `FontLoad` (the `FontLibrary` and the three event lists), `SourceEvent`, and the path check.
+making a `FontLoad` (the `FontLibrary` and the three event lists), `SourceEvent`, and the path check, public since 2026-12-19 as
+`source_path_stays_beside(&str) -> bool`.
 
 **Decisions:** see "A `source_ref` is beside or below the file" and "Three kinds of event" above.
 
@@ -194,7 +195,9 @@ making a `FontLoad` (the `FontLibrary` and the three event lists), `SourceEvent`
   `Path` as written or an `Embedded` block id alike, in the order of the file and not for a definition whose id is already
   taken; the directory and `with_raw` are not used. It makes no `SourceEvent`: why a source has no bytes is the host's to say
   (a page that fetched a font and failed knows why). A `None` is `LoadEvent::SourceMissing`, and the other fonts load. The
-  playground uses it (`docs/mid-ui-wasm.md`). A path that is a directory
+  playground uses it (`docs/mid-ui-wasm.md`) and, since 2026-12-19, the Android host through `mid_cpu_text_load_fonts`
+  (`docs/mid-paint-cpu-ffi.md`). `load_with` applies no rule to a `Path`, so a host that answers from its own files applies
+  `source_path_stays_beside` first; the C call does. A path that is a directory
 is an unreadable file, not a separate case.
 
 **Tests:** `tests/load.rs`, 18 tests (the last four are for `load_with`: every kind of source asked for in file order, the
@@ -203,7 +206,8 @@ with read events and names kept) on fonts built for the test (the writer of `mid
 `mid-paint-cpu` does) and a directory of its own per test: paths beside and below, `./`, fallbacks and partners by name,
 embedded blocks, a block not given, a missing file, a directory, six paths that leave the directory (`..`, a path that goes
 up from below, a bare `..`, an absolute path, `.` and `./`), no base directory, bytes that are not a font, an unknown
-fallback, a repeated id, the order of `messages`, and every source event as a sentence.
+fallback, a repeated id, the order of `messages`, and every source event as a sentence. `tests/path_check.rs`, 2 tests (3 on Windows): the
+public check allows plain names, `./` and names with dots in them, and refuses `..` anywhere, an absolute path, and a path that names nothing.
 
 ### `rich.rs`
 
@@ -253,8 +257,10 @@ through `from_dix`, and the bundled DejaVu loading through a `source_ref`.
   published DixScript that has the section and, ideally, a public entry that takes bytes.
 - **`face`, `metrics`, `missing_glyph`**: no field in `FontDef` yet (`docs/mid-text.md`, section `defs.rs`, "Not built").
 - **Spans on screen.** The lowering of resolved spans to paint items is the next slice (`docs/mid-text.md`, "Not built yet").
-- **A host that uses it.** The Android host and the editor still load one font by path in C. The next step is for them to read
-  a `.mdix` file, which also needs a second font on the CPU path and a way to get the file and fonts into the Android package.
+- **The editor using more than one font.** Since 2026-12-19 the Android host reads `assets/fonts/fonts.mdix` and loads the three DejaVu
+  fonts through `mid_cpu_text_load_fonts` (`docs/mid-paint-cpu-ffi.md`), but the editor's own text still draws in font 0, so the bold and
+  italic partners are loaded and not yet used there; the spans path (`mid-ui-text`) is what uses them. The APK carries the file and the
+  fonts because the build script copies the whole `assets` folder.
 - **The import command** (`mid font import`, reading a `.ttf` and writing its `.mdix` definition) and the per-asset `.mdix`
   file of the asset-meta decision.
 - **A 32-bit run** of this crate (the CI job exists and has not run).

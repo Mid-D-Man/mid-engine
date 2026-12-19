@@ -22,3 +22,5 @@ mid-paint-cpu-ffi = { path = "../mid-paint-cpu-ffi", optional = true }
 force-scalar = ["mid-editor/force-scalar"]
 # Bundles mid_cpu_render and the other mid_cpu_* functions (include/mid_paint_cpu.h) into this crate's static library.
 paint-cpu = ["dep:mid-paint-cpu-ffi"]
+# paint-cpu, and mid_cpu_text_load_fonts, which reads a .mdix fonts file for the host. Pulls in DixScript 1.0.0, which needs rustc 1.85.
+paint-cpu-mdix = ["paint-cpu", "mid-paint-cpu-ffi/mdix"]

@@ -9,7 +9,8 @@ builds as `lib`, `staticlib` and `cdylib`; built for `wasm32-unknown-unknown` th
 export. The header is `crates/mid-paint-cpu-ffi/include/mid_paint_cpu.h`.
 
 The Android editor host uses it through `mid-editor-ffi`, which carries it in its own static library under
-the `paint-cpu` feature (`docs/mid-editor-ffi.md`), because a host links one Rust static library. The
+the `paint-cpu` feature (`docs/mid-editor-ffi.md`), because a host links one Rust static library; `paint-cpu-mdix` adds the
+load of a `.mdix` fonts file (below). The
 header and `mid_editor.h` coexist: each skips the item type and the five shared kinds when the other has
 been included. How the host draws with it, and what it logs, is in `docs/mid-editor.md`, section
 `apps/editor-android/main.c`.
@@ -60,7 +61,12 @@ been included. How the host draws with it, and what it logs, is in `docs/mid-edi
 - **A text self-test scene.** `mid_cpu_selftest_text_items` and `mid_cpu_selftest_text_pool` give a panel and two text
   items (200 by 80), which with the bundled DejaVu Sans as font 0 draw to the hash `0x8a00c6cb0efa4c91`. It depends on the
   font bytes, so a host that loads another font must not compare against it.
-- **The interface version** is `MID_CPU_ABI_VERSION`, 2; it changes when a function or a struct does.
+- **Fonts from a `.mdix` file** (since version 3, feature `mdix`). `mid_cpu_text_load_fonts` takes the text of a `.mdix` file and a
+  callback for the bytes of each font, reads the `fonts::` list with `mid-text-mdix`, loads every font through the callback
+  (`FontFile::load_with`) and makes them the handle's whole set of fonts, with the fallback lists and general fallbacks of the
+  file. It exists so a C host, which cannot call `load_with`, can use the file; on Android the callback is the only way to
+  the bytes, because raylib reads the APK's assets and no directory path leads there. See `mdix.rs` below.
+- **The interface version** is `MID_CPU_ABI_VERSION`, 3; it changes when a function or a struct does.
 
 ## Modules
 
@@ -70,7 +76,8 @@ been included. How the host draws with it, and what it logs, is in `docs/mid-edi
 `mid_cpu_selftest_items`, the report and slot structs, the return codes and flags, and `selftest_items`; since
 version 2 the text handle (`MidCpuText`, `mid_cpu_text_new`, `_free`, `_add_font`, `_clear_cache`, `_stats`),
 `mid_cpu_text_measure`, `mid_cpu_render_text` with `MidCpuTextReport` and `MidCpuTextStats`, and the text self-test (`selftest_text_items`,
-`mid_cpu_selftest_text_items`, `mid_cpu_selftest_text_pool`). The two render calls share one function,
+`mid_cpu_selftest_text_items`, `mid_cpu_selftest_text_pool`); since version 3 the codes `MID_CPU_BAD_FONTS_SOURCE` (5) and `MID_CPU_NO_FONTS`
+(6) and, with the `mdix` feature, the module `mdix`. The two render calls share one function,
 `render_common`, so the checks, the surface, the clip and the slots behave the same in both. The C declarations are in
 `include/mid_paint_cpu.h`.
 
@@ -103,11 +110,49 @@ The panic path (`MID_CPU_PANIC`) has no test: nothing in the render can be made 
 the `catch_unwind` is a guard that has not been exercised.
 
 
+### `mdix.rs` (feature `mdix-core`; the C call needs `mdix`)
+
+**What it does:** `load_font_file(&mut MidCpuText, FontFile, bytes) -> Adopted` is the whole load as a Rust function over a read
+`FontFile`: it calls `FontFile::load_with` with a closure that asks `bytes(name)` for each source, and, if at least one font loaded,
+hands the library's fonts to `TextContext::replace_fonts` (`docs/mid-paint-cpu.md`). `mid_cpu_text_load_fonts` (feature `mdix`)
+reads the `.mdix` text with `fonts_from_str`, asks the host's `MidCpuFontBytes` callback for each name, writes a
+`MidCpuFontsReport` (listed, loaded, events, message length) and the message lines to the caller's buffer, and returns a code.
+
+**Decisions:**
+- **Two features, so most of it builds below rustc 1.85.** `mdix-core` needs only `mid-text-mdix` without DixScript and holds
+  the load and its tests; `mdix` adds DixScript 1.0.0 (rustc 1.85) and the C call. The Android build and the desktop self-test
+  turn on `mdix` through `mid-editor-ffi`'s `paint-cpu-mdix`; a build that does not has no `mid_cpu_text_load_fonts`, and a host
+  compiled against the version 3 header fails to link, which is the right failure.
+- **A load replaces every font of the handle, and only when something loaded.** The file is the whole set: ids start again at 0 in the
+  order of the file (a font that failed leaves no gap, so the next one takes its id), the file's fallback lists come with it, and the
+  glyph cache is emptied (a mask is made for a font id, and the id may now name another font). When no font loads (`MID_CPU_NO_FONTS`)
+  or the text is refused (`MID_CPU_BAD_FONTS_SOURCE`) the handle is as it was, so a host can go on with the fonts it had; the host
+  falls back to the one DejaVu Sans that way.
+- **A path that leaves the file's directory is refused here.** `load_with` hands the path over as written and applies no rule, so the
+  library checks it with `mid_text_mdix::source_path_stays_beside` (the rule `FontFile::load` uses) before it asks the host, and says
+  so in a message. A host that reads `assets/fonts/<name>` is then not asked for `../../x`. A name with a NUL inside is not asked for.
+- **The callback's bytes are copied at once.** The pointer need be valid only until the callback is called again or the load returns, so
+  a host with one buffer frees it at the next call.
+- **Messages are lines joined with `\n` in the caller's buffer**, cut at a character boundary with a NUL when there is room; the
+  report has the whole length, so a host sees it was given too little room. The first font that loads is id 0, which is what the
+  host's measure and the text self-test (DejaVu Sans as font 0) rely on, so `fonts.mdix` lists the regular font first.
+
+**Tests:** `tests/mdix_core.rs`, 8 tests (feature `mdix-core`) on fonts built for the test with an advance each, against an oracle
+handle filled by `mid_cpu_text_add_font` and the fallback calls: the file's fonts replacing the handle's and taking ids in file order,
+ids going on from the loaded count, fallbacks and general fallbacks working like the C calls (and the oracle without them
+differing), a source with no bytes leaving its font out, nothing loading leaving the handle alone (three ways), a path outside the
+directory never asked for, a raw block id asked for by name, bytes that are not a font, the cache emptied by a load and not by a
+failed one. In `src/mdix.rs`, 4 unit tests of the message buffer (join and NUL, a short buffer, a cut that never splits a character, no
+buffer). `tests/mdix.rs`, 7 tests (feature `mdix`) on the shipped `apps/editor-android/assets/fonts/fonts.mdix` read by DixScript
+with the bundled DejaVu fonts and a host that keeps one buffer: all three fonts loaded in file order with no message and the widths of
+an oracle handle, a load replacing the handle's font, a font without bytes, a short message buffer, nothing loading, text DixScript
+refuses (not a `.mdix`, empty, not UTF-8), and NULL arguments.
+
 ## Not built yet
 
-The host using the text calls (the Android host still draws its own text over the CPU texture), a way to add a font
-that is not TrueType, a font count and per-font information in the stats, and an interface for a font file read from a
-path. The panic path has no test (below).
+A way to add a font that is not TrueType, a font count and per-font information in the stats, a lookup of a font id by its name
+in the file (the host uses font 0, the file's first), and a load that adds to the handle's fonts instead of replacing them.
+The panic path has no test (below).
 
 ## Verification status
 
@@ -134,7 +179,22 @@ caught on the first run and one survivor, the `left_out_glyphs` field, which had
 The wasm build under node 22 (V8, 32-bit) draws the text self-test scene to `0x8a00c6cb0efa4c91`, the hash x86_64 gives
 through the C calls and through the Rust API, so the text path matches across a 32-bit target. clippy reports nothing.
 
-Not run: the browser, the panic path, the text calls from the C host, 32-bit ARM or the phone for text.
+Not run: the browser, the panic path, 32-bit ARM or the phone for text.
+
+`.mdix` fonts, 2026-12-19, rustc 1.75 (the toolchain this sandbox has; DixScript 1.0.0 needs 1.85, so the DixScript reader was not run
+in Rust here): `mdix.rs` and its 8 core tests [run], `TextContext::replace_fonts` and its 3 tests [run], `source_path_stays_beside` and its
+2 tests [run]. Six hand-made mutants of `load_font_file` (never replacing the fonts, no path rule, no check for an empty library, the
+refused paths not reported, replacing the fonts even when nothing loaded, `loaded` taken from `listed`) were all caught, and so was the
+one of `replace_fonts` (the cache not cleared). The C call and its 7 tests were run with the DixScript reader replaced by a stand-in
+that returns the three records of the shipped file [shim]: they pass, and three mutants of the C call (the refusal's text not written,
+the event count, an altered name) were caught. The real reader was run on the shipped `fonts.mdix` with the published Python package
+`midmanstudio-mdix` 1.0.0, which reproduced the three quirks the docs list for the crate (a plain key after a group array drops the
+data, `@RAW` is refused, `"2.0"` is an unsupported version) and read the three records with the fields the schema reads [run]. The
+host's new C (`apps/editor-android/main.c`) compiled with `-Wall -Wextra` against raylib 6.0's headers in three build variants, and its font
+glue ran against the stand-in library with four asset layouts (all three fonts, no `fonts.mdix`, one font file missing, no fonts at
+all) and gave the line and the widths expected [shim]. The header compiles as C99 `-pedantic` and as C++11 and matches the symbols of the
+library. Not run: the Rust call with the real DixScript reader, the desktop self-test, the APK. The CI job `Editor Android APK` runs the first
+two and builds the third.
 
 ## CI and Workflows
 

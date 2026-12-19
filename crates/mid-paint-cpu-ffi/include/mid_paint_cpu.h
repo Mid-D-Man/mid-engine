@@ -17,7 +17,7 @@ extern "C" {
 #endif
 
 /* The version of this interface; it changes when a function or struct does. */
-#define MID_CPU_ABI_VERSION 2u  /* 2 added the text handle and mid_cpu_render_text; the version 1 calls are unchanged */
+#define MID_CPU_ABI_VERSION 3u  /* 2 added the text handle and mid_cpu_render_text; 3 added mid_cpu_text_load_fonts (a build with the mdix feature); the earlier calls are unchanged */
 
 /* Return codes. */
 #define MID_CPU_OK            0  /* the call succeeded */
@@ -25,6 +25,8 @@ extern "C" {
 #define MID_CPU_BAD_SURFACE   2  /* the buffer does not fit width, height, stride */
 #define MID_CPU_PANIC         3  /* a panic was caught inside the call */
 #define MID_CPU_BAD_FONT      4  /* mid_cpu_text_add_font: the bytes are not a font (TrueType outlines only) */
+#define MID_CPU_BAD_FONTS_SOURCE 5  /* mid_cpu_text_load_fonts: the text is not UTF-8, or DixScript would not read it */
+#define MID_CPU_NO_FONTS      6  /* mid_cpu_text_load_fonts: no font in the file could be loaded; the handle is as it was */
 
 /* Flags of mid_cpu_render. */
 #define MID_CPU_FLAG_LINEAR    1u  /* blend in linear light instead of sRGB */
@@ -141,6 +143,34 @@ int32_t mid_cpu_text_add_font(MidCpuText *text, const uint8_t *bytes, size_t len
 int32_t mid_cpu_text_set_fallbacks(MidCpuText *text, uint32_t font, const uint32_t *ids, size_t count);
 /* The general fallbacks: tried after a text's font and its own fallbacks, for any character still missing (0 clears them). */
 int32_t mid_cpu_text_set_general_fallbacks(MidCpuText *text, const uint32_t *ids, size_t count);
+
+/* ---- Fonts from a .mdix file (since version 3; only in a build with the `mdix` feature) --------------------------------
+ * The host's way to the bytes of a font. `name` is the path as written in the file (a plain file name beside it, no `..`, no absolute path;
+ * such a path is never asked for) or the block id of a `source_raw`, NUL-terminated. Return a pointer to the bytes and write their count to
+ * *out_len, or return NULL for "no bytes". The bytes are copied before the next call, so they need to stay valid only until the callback is
+ * called again or mid_cpu_text_load_fonts returns: a host that reads each file into one buffer may free it at the next call and after the load. */
+typedef const uint8_t *(*MidCpuFontBytes)(void *user, const char *name, size_t *out_len);
+
+/* What a load did. `listed`: definitions read from the file's fonts list. `loaded`: fonts now in the handle. `events`: lines of message.
+ * `messages_len`: bytes of the whole message text (lines joined with '\n'), which can exceed the room given. */
+typedef struct MidCpuFontsReport {
+    uint32_t listed;
+    uint32_t loaded;
+    uint32_t events;
+    size_t messages_len;
+} MidCpuFontsReport;
+
+/* Reads the fonts:: list of the .mdix text `source` (UTF-8, not NUL-terminated) and loads each font with the bytes `bytes` gives (asked once for
+ * each definition, in the order of the file). When at least one font loads they replace EVERY font of the handle: ids start again at 0 in the
+ * order of the file (the first font that loads is 0), the fallback lists and general fallbacks the file gave are set, and the glyph cache is
+ * emptied. What was left out comes back as lines in out_messages (messages_cap bytes, NUL-terminated, cut at a character boundary; NULL or 0 for
+ * none) and as counts in out_report (NULL allowed): a bad record, a path outside the file's directory, a font the host had no bytes for, bytes
+ * that are not a font. MID_CPU_OK when at least one font loaded; MID_CPU_BAD_FONTS_SOURCE when the text is not UTF-8 or DixScript refused it;
+ * MID_CPU_NO_FONTS when nothing loaded; MID_CPU_BAD_ARGUMENT for a NULL handle, callback or source (with a length above 0). On every code but
+ * MID_CPU_OK the handle is as it was, and the report and messages are still written, so a host can go on with the fonts it had. */
+int32_t mid_cpu_text_load_fonts(MidCpuText *text, const uint8_t *source, size_t source_len,
+                                MidCpuFontBytes bytes, void *user,
+                                MidCpuFontsReport *out_report, uint8_t *out_messages, size_t messages_cap);
 
 int32_t mid_cpu_text_clear_cache(MidCpuText *text);
 int32_t mid_cpu_text_stats(const MidCpuText *text, MidCpuTextStats *out);
