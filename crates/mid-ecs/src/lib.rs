@@ -49,6 +49,7 @@ pub mod stats;
 pub mod sync;
 pub mod system;
 pub mod system_param;
+mod table_changes;
 pub mod tick;
 pub mod toggle;
 pub mod transform;
@@ -64,7 +65,9 @@ pub mod world_cell;
 // history, not because the bug risk still applies now that the type is
 // real.
 pub use access::{Access, AccessConflicts, FilteredAccess, FilteredAccessSet};
-pub use archetype::{ArchetypeId, ComponentFfiError, FfiSpanMut, QueryBatch};
+pub use archetype::{
+    ArchetypeId, ColumnStamps, ComponentFfiError, FfiSpanMut, QueryBatch, TableStamps,
+};
 pub use batching::BatchingStrategy;
 pub use commands::{ChildSpawner, CommandQueue, Commands, EntityCommands};
 pub use component::{ComponentId, SparseShell};

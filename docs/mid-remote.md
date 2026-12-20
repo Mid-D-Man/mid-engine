@@ -150,6 +150,7 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `rpc.discover` | none | An OpenRPC 1.3.2 document listing the methods of this build and their parameter names |
 | `registry.schema` | none | `{name: description}` for every registered type, in registration order |
 | `world.stats` | none | `{tick, entities, archetypes, shell, resources, pause?}` |
+| `world.changed_tables` | `since?` | `{tick, since, tables: [{id, structure, added, changed}]}` |
 | `world.query` | `with?`, `without?`, `any_of?`, `added?`, `changed?`, `since?`, `select?`, `has?`, `offset?`, `limit?`, `include_disabled?`, `include_toggled?`, `name?`, `with_path?` | `{total, count, rows: [{entity, path?, components, has}]}` |
 | `world.get_components` | `entity`, `components?`, `strict?` | `{components: {name: value}, missing: [name], unreflected?, off?: [name]}` |
 | `world.list_components` | `entity?` | The component names the entity holds, or every registered one |
@@ -181,7 +182,10 @@ Notes by method:
 - **`registry.schema`.** A description is `{"kind":"struct","fields":[{"name","type"}]}`,
   `{"kind":"newtype","type"}` or `{"kind":"enum","variants":[..]}`, plus `component`
   (`"core"`, `"shell"` or `null`) and `resource` (a boolean).
-- **`world.stats`.** `archetypes` is `[{id, rows, components}]`, empty tables included; `shell` is
+- **`world.stats`.** `archetypes` is `[{id, rows, components, structure, columns}]`, empty tables
+  included; `structure` is the tick at which a row last entered or left the table (or a toggleable
+  component of one was switched), and `columns` is `[{component, added, changed}]`, the table's two
+  stamps for each column (gap 13, `docs/mid-ecs-table-changes.md`); `shell` is
   `[{name, entities}]`; `resources` lists the registered resources that are present. A component
   with no registration appears under its Rust type name. Works without a registry. `pause` is
   there only in an `app` build whose world has a `PauseControl`.
@@ -427,6 +431,14 @@ an entry.
   components separately.
 - **`world.reparent_entities` uses `World::add_children`,** which checks every child before moving
   any.
+- **`world.changed_tables` answers from the table stamps (gap 13),** not from rows: it lists the
+  tables where a row entered or left or a toggleable component was switched (`structure`), and the
+  components of each whose column may hold a value inserted (`added`) or inserted or changed
+  (`changed`) after `since` (default 0; `null` as not given; at most 4294967295; the same reading
+  as the `since` of `world.query`). A table with nothing to report is not listed. The columns are a
+  hint, not rows: a mutable query that wrote nothing still marks its columns, and `world.query` with
+  `changed` names the rows. It works without a registry (names fall back to the Rust type name,
+  as in `world.stats`). It is not a watch: a `+watch` that skips a clean table is not built.
 - **The `name` filter of `world.query` is built here and not in `mid-ecs`,** because `Name` is a
   Sparse Shell component of another crate and `reflect_query` cannot see it. It runs the query in
   three steps: the whole query with no rows, to refuse a bad request in `reflect_query`'s own
@@ -434,7 +446,7 @@ an entry.
   `limit` and the values of the returned rows only. `with_path` is added to the finished rows.
 
 **Tests:** `tests/components.rs`, `tests/names.rs`, `tests/resources.rs`, `tests/watching.rs`,
-`tests/serving.rs`, `tests/clone.rs`.
+`tests/serving.rs`, `tests/clone.rs`, `tests/tables.rs`.
 
 ### `watch.rs`
 
@@ -552,6 +564,12 @@ query treating an off component as absent unless `include_toggled` names it, `wi
 `select` and `has`, the `name` filter, the `include_toggled` list check, `world.get_components` and its
 `off` key, `world.list_components`, removing an off component, a query watch seeing the switch as a row
 leaving (and not with `include_toggled`), and `rpc.discover` listing the method and the parameter.
+`tables.rs` (9 tests) covers the stamps over the wire: the `structure` and `columns` of `world.stats`
+(with the numbers of the Rust API), and `world.changed_tables`: nothing listed when nothing happened,
+`since` defaulting to 0 and `null` counting as not given, a write being `changed` and not `added` and
+moving no structure, a spawn being added, changed and structure and a despawn structure only, only the
+touched table listed, a disable showing as structure, the checks of `since` (type, negative, above
+4294967295, an unknown key) and names without a registry.
 
 ## Known limits
 
@@ -721,6 +739,26 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
 - **Clippy** reports exactly what it reports on main; `rustfmt` is clean on the new test file.
 - **Not verified:** `wasm32` and i686, macOS, Windows, Android; no workflow was run.
 
+### Table changes, 2026-12-20
+
+Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
+
+| | before | after |
+|---|---|---|
+| `mid-remote` lib tests, no features | 157 | 166 |
+| `mid-remote` lib tests, `--features app` | 166 | 175 |
+| `tests/tables.rs` (part of the above) | | 9 |
+
+`rpc.discover` lists 26 methods (`world.changed_tables` is the new one); `BASE_METHODS` in
+`tests/framing.rs` is that list.
+
+- **Mutation testing.** Three hand-made mutants of this crate, among the 48 listed in
+  `docs/mid-ecs-table-changes.md`: `added` and `changed` swapped, `structure` always false, and a method
+  that lists clean tables too. All caught.
+- **Clippy** found nothing in the lines this gap wrote in this crate; `rustfmt` is clean on the new test
+  file and on the changed lines.
+- **Not verified:** `wasm32` and i686, macOS, Windows, Android; no workflow was run.
+
 ## CI and Workflows
 
 - `.github/workflows/mid-remote-test.yml`: manual dispatch only. Tests `mid-remote` with and
@@ -736,6 +774,8 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
   `mid-editor`; see `docs/mid-ecs-disabling.md`, "CI and Workflows".
 - `.github/workflows/mid-toggle-test.yml` runs `mid-remote`'s tests again with `mid-ecs` and
   `mid-editor`; see `docs/mid-ecs-toggle.md`, "CI and Workflows".
+- `.github/workflows/mid-table-changes-test.yml` runs `mid-remote`'s tests again with `mid-ecs` and
+  `mid-editor`; see `docs/mid-ecs-table-changes.md`, "CI and Workflows".
 - `.github/workflows/mid-name-test.yml` runs `mid-remote`'s tests again with `mid-name` and
   `mid-editor`; see `docs/mid-name.md`, "CI and Workflows".
 

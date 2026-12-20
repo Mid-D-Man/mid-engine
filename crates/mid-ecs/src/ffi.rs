@@ -2410,6 +2410,138 @@ pub unsafe extern "C" fn mid_ecs_world_static_component_changed_rows(
     }
 }
 
+// ── Table-level change stamps (gap 13) ───────────────────────────────
+//
+// One yes/no answer per table instead of a row list: "did anything in this
+// column change since last_run?" and "did a row enter or leave this table?".
+// Backed by the stamps in `archetype/table_stamps.rs`; the same test the row
+// functions above run first, so a `0` here is exactly what makes them skip a
+// table. Documented in docs/mid-ecs-table-changes.md, section "API".
+
+/// Shared body of [`mid_ecs_world_static_component_table_changed`] and
+/// [`mid_ecs_world_static_component_table_added`].
+///
+/// # Safety
+/// As those two functions.
+unsafe fn static_component_table_dirty(
+    world: *const MidEcsWorld,
+    archetype_id: u32,
+    component_id: u32,
+    last_run: u32,
+    added_only: bool,
+) -> i32 {
+    ffi_guard(|| {
+        if world.is_null() {
+            return MidEcsStatus::NullPointer as i32;
+        }
+        let world = unsafe { &*world };
+        let archetype = ArchetypeId::from_u32(archetype_id);
+        let component = ComponentId::from_u32(component_id);
+        // The same NOT_FOUND conditions as the row functions: a component
+        // never registered for FFI, an unknown archetype, or a signature that
+        // lacks the component.
+        if world
+            .0
+            .archetypes
+            .ticks_span(archetype, component)
+            .is_none()
+        {
+            return MidEcsStatus::NotFound as i32;
+        }
+        let last_run = Tick::new(last_run);
+        // `None` is an archetype that lists the component but has never held a
+        // row, so its table has no column yet: nothing changed.
+        let dirty = if added_only {
+            world
+                .0
+                .static_component_table_added(archetype, component, last_run)
+        } else {
+            world
+                .0
+                .static_component_table_changed(archetype, component, last_run)
+        };
+        i32::from(dirty.unwrap_or(false))
+    })
+}
+
+/// Whether the table of `archetype_id` may hold a value of `component_id`
+/// that was inserted or changed after `last_run`: `1` if so, `0` if it
+/// provably holds none. The `last_run` convention is the one of
+/// [`mid_ecs_world_static_component_changed_rows`]: the tick a caller read
+/// from [`mid_ecs_world_change_tick`] after its last look.
+///
+/// A `0` is a proof; a `1` is a hint. The stamp is set when mutable access to
+/// the component's column is handed out (a mutable Rust query or
+/// `get_static_mut`, or a C call through
+/// [`mid_ecs_world_static_component_raw_span_mut`] /
+/// [`mid_ecs_world_static_component_write`]), not per element, so a `1` can
+/// mean "someone took mutable access and wrote nothing". The row functions
+/// say which rows.
+///
+/// Returns `NotFound` under the conditions of
+/// [`mid_ecs_world_static_component_changed_rows`] (component not registered
+/// for FFI, unknown archetype, signature lacks the component). An archetype
+/// that lists the component but has never held a row is `0`.
+///
+/// # Safety
+/// `world` must be a valid, non-null handle from `mid_ecs_world_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_static_component_table_changed(
+    world: *const MidEcsWorld,
+    archetype_id: u32,
+    component_id: u32,
+    last_run: u32,
+) -> i32 {
+    unsafe { static_component_table_dirty(world, archetype_id, component_id, last_run, false) }
+}
+
+/// As [`mid_ecs_world_static_component_table_changed`], for values
+/// *inserted* after `last_run`: a row spawned or inserted into the table, or
+/// carried into it by an archetype change (every column of a row that enters
+/// a table is stamped added at that moment). A write is not an addition.
+///
+/// # Safety
+/// As [`mid_ecs_world_static_component_table_changed`].
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_static_component_table_added(
+    world: *const MidEcsWorld,
+    archetype_id: u32,
+    component_id: u32,
+    last_run: u32,
+) -> i32 {
+    unsafe { static_component_table_dirty(world, archetype_id, component_id, last_run, true) }
+}
+
+/// Whether a row entered or left the table of `archetype_id` (a spawn, a
+/// despawn, an archetype change either way), or a toggleable component of one
+/// of its rows was switched on or off, after `last_run`: `1` if so, `0` if
+/// not. Exact, unlike the two column functions. A despawn changes no row's
+/// tick, so this is the only way to see one without walking the entity list.
+/// `NotFound` for an archetype id that does not exist.
+///
+/// # Safety
+/// `world` must be a valid, non-null handle from `mid_ecs_world_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_archetype_structure_changed(
+    world: *const MidEcsWorld,
+    archetype_id: u32,
+    last_run: u32,
+) -> i32 {
+    ffi_guard(|| {
+        if world.is_null() {
+            return MidEcsStatus::NullPointer as i32;
+        }
+        let world = unsafe { &*world };
+        match world
+            .0
+            .archetype_structure_changed(ArchetypeId::from_u32(archetype_id), Tick::new(last_run))
+        {
+            Some(changed) => i32::from(changed),
+            None => MidEcsStatus::NotFound as i32,
+        }
+    })
+}
+
 // ── Filtered change queries ──────────────────────────────────────────
 //
 // The C counterpart of Rust's `query_data_filtered_since` with
@@ -5583,6 +5715,164 @@ mod tests {
         assert!(changed_entities_via_ffi(handle, h, last_run, true).is_empty());
         // SAFETY: freed exactly once.
         unsafe { mid_ecs_world_free(handle) };
+    }
+
+    // ---- table-level change stamps (gap 13) ----
+
+    /// `(table_changed, table_added, structure_changed)` for one table.
+    fn table_flags(
+        world: *const MidEcsWorld,
+        archetype: u32,
+        component: u32,
+        last_run: u32,
+    ) -> (i32, i32, i32) {
+        // SAFETY: `world` is a live handle.
+        unsafe {
+            (
+                mid_ecs_world_static_component_table_changed(world, archetype, component, last_run),
+                mid_ecs_world_static_component_table_added(world, archetype, component, last_run),
+                mid_ecs_world_archetype_structure_changed(world, archetype, last_run),
+            )
+        }
+    }
+
+    #[test]
+    fn table_stamps_through_c_follow_writes_spawns_and_despawns() {
+        // Writable, so the C-side write below is allowed.
+        let mut w = World::new();
+        w.register_ffi_static_component_writable::<MidEcsTestHealthStatic>("FfiHealthStatic");
+        let es: Vec<_> = (0..4)
+            .map(|hp| {
+                let e = w.spawn();
+                w.insert_static(e, MidEcsTestHealthStatic { hp });
+                e
+            })
+            .collect();
+        w.increment_change_tick();
+        let handle = MidEcsWorld::from_world(w);
+        let h = static_id(handle, "FfiHealthStatic");
+        let archetype = matching_ids(handle, &[h], &[])[0];
+
+        // A fresh tracker sees the table as added, changed and restructured.
+        assert_eq!(table_flags(handle, archetype, h, 0), (1, 1, 1));
+
+        // Having read the tick, nothing is dirty.
+        // SAFETY: `handle` is live for every call below.
+        let seen = unsafe { mid_ecs_world_change_tick(handle) };
+        assert_eq!(table_flags(handle, archetype, h, seen), (0, 0, 0));
+
+        // A Rust-side write through get_static_mut: changed, not added, and
+        // no row entered or left.
+        unsafe { mid_ecs_world_increment_change_tick(handle) };
+        rust_side(handle)
+            .get_static_mut::<MidEcsTestHealthStatic>(es[1])
+            .unwrap()
+            .hp += 1;
+        assert_eq!(table_flags(handle, archetype, h, seen), (1, 0, 0));
+        // The row functions agree on which rows, and a clean tracker agrees
+        // that there are none.
+        assert_eq!(change_rows(handle, archetype, h, seen, false), vec![1]);
+        let after_rust = unsafe { mid_ecs_world_increment_change_tick(handle) };
+        assert_eq!(table_flags(handle, archetype, h, after_rust), (0, 0, 0));
+        assert!(change_rows(handle, archetype, h, after_rust, false).is_empty());
+
+        // A write from C is the same event (after the tracker's tick moved on).
+        unsafe { mid_ecs_world_increment_change_tick(handle) };
+        let bytes = 7u32.to_ne_bytes();
+        // SAFETY: `bytes` is valid for 4 reads; `es[2]` is a live entity
+        // with a Health.
+        let status = unsafe {
+            mid_ecs_world_static_component_write(handle, es[2].as_ffi(), h, bytes.as_ptr(), 4)
+        };
+        assert_eq!(status, OK);
+        assert_eq!(table_flags(handle, archetype, h, after_rust), (1, 0, 0));
+
+        // A new Health entity: added, changed and a row entered.
+        let before_spawn = unsafe { mid_ecs_world_change_tick(handle) };
+        unsafe { mid_ecs_world_increment_change_tick(handle) };
+        {
+            let w = rust_side(handle);
+            let e = w.spawn();
+            w.insert_static(e, MidEcsTestHealthStatic { hp: 9 });
+        }
+        assert_eq!(table_flags(handle, archetype, h, before_spawn), (1, 1, 1));
+
+        // A despawn changes no row's tick: only the structure answer moves.
+        let before_despawn = unsafe { mid_ecs_world_change_tick(handle) };
+        unsafe { mid_ecs_world_increment_change_tick(handle) };
+        // SAFETY: `es[0]` is alive.
+        assert_eq!(unsafe { mid_ecs_world_despawn(handle, es[0].as_ffi()) }, OK);
+        assert_eq!(table_flags(handle, archetype, h, before_despawn), (0, 0, 1));
+        // SAFETY: freed exactly once.
+        unsafe { mid_ecs_world_free(handle) };
+    }
+
+    #[test]
+    fn table_stamp_functions_report_errors_like_the_row_functions() {
+        let mut w = World::new();
+        w.register_ffi_static_component::<MidEcsTestHealthStatic>("FfiHealthStatic");
+        w.register_ffi_static_component::<MidEcsTestFlagA>("FfiFlagA");
+        let e = w.spawn();
+        w.insert_static(e, MidEcsTestHealthStatic { hp: 1 });
+        w.increment_change_tick();
+        let handle = MidEcsWorld::from_world(w);
+        let h = static_id(handle, "FfiHealthStatic");
+        let s = static_id(handle, "FfiFlagA");
+        let archetype = matching_ids(handle, &[h], &[])[0];
+        let not_found = MidEcsStatus::NotFound as i32;
+        let null = MidEcsStatus::NullPointer as i32;
+
+        // A registered component the archetype's signature lacks, an id
+        // nobody registered, and an archetype that does not exist.
+        assert_eq!(
+            table_flags(handle, archetype, s, 0),
+            (not_found, not_found, 1)
+        );
+        assert_eq!(
+            table_flags(handle, archetype, 9999, 0),
+            (not_found, not_found, 1)
+        );
+        assert_eq!(
+            table_flags(handle, 9999, h, 0),
+            (not_found, not_found, not_found)
+        );
+        // The row functions give NOT_FOUND on exactly the same inputs.
+        // SAFETY: `handle` is live; NULL buffers query the count.
+        unsafe {
+            assert_eq!(
+                mid_ecs_world_static_component_changed_rows(
+                    handle,
+                    archetype,
+                    s,
+                    0,
+                    ptr::null_mut(),
+                    0
+                ),
+                not_found
+            );
+            assert_eq!(
+                mid_ecs_world_static_component_changed_rows(handle, 9999, h, 0, ptr::null_mut(), 0),
+                not_found
+            );
+        }
+
+        // NULL world.
+        // SAFETY: NULL is the documented error case.
+        unsafe {
+            assert_eq!(
+                mid_ecs_world_static_component_table_changed(ptr::null(), archetype, h, 0),
+                null
+            );
+            assert_eq!(
+                mid_ecs_world_static_component_table_added(ptr::null(), archetype, h, 0),
+                null
+            );
+            assert_eq!(
+                mid_ecs_world_archetype_structure_changed(ptr::null(), archetype, 0),
+                null
+            );
+            mid_ecs_world_free(handle);
+        }
     }
 
     // ---- command queue ----

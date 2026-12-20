@@ -793,6 +793,7 @@ impl World {
     /// get old enough to wrap.
     pub fn increment_change_tick(&mut self) -> Tick {
         self.change_tick = Tick::new(self.change_tick.get().wrapping_add(1));
+        self.archetypes.set_now(self.change_tick);
         if self.change_tick.relative_to(self.last_check_tick).get() >= CHECK_TICK_THRESHOLD {
             self.check_change_ticks();
         }
@@ -837,6 +838,7 @@ impl World {
     /// whole world.
     pub(crate) fn advance_change_tick_to(&mut self, tick: Tick) {
         self.change_tick = tick;
+        self.archetypes.set_now(tick);
         if self.change_tick.relative_to(self.last_check_tick).get() >= CHECK_TICK_THRESHOLD {
             self.check_change_ticks();
         }
@@ -847,6 +849,7 @@ impl World {
     #[cfg(test)]
     pub(crate) fn set_change_tick(&mut self, tick: Tick) {
         self.change_tick = tick;
+        self.archetypes.set_now(tick);
     }
 
     // ── Component hooks (`hooks.rs`) ─────────────────────────────────
@@ -1504,6 +1507,13 @@ impl World {
     ) -> Option<Vec<u32>> {
         let this_run = self.change_tick;
         let ticks = self.archetypes.ticks_span(archetype_id, component_id)?;
+        if self
+            .archetypes
+            .column_dirty(archetype_id, component_id, last_run, this_run, added_only)
+            == Some(false)
+        {
+            return Some(Vec::new());
+        }
         Some(
             ticks
                 .iter()

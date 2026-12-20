@@ -576,6 +576,44 @@ int32_t mid_ecs_world_static_component_added_rows(const MidEcsWorld *world, uint
 // mid_ecs_world_static_component_write below.
 int32_t mid_ecs_world_static_component_changed_rows(const MidEcsWorld *world, uint32_t archetype_id, uint32_t component_id, uint32_t last_run, uint32_t *out_rows, size_t out_capacity);
 
+// --- Table-level change stamps: one yes/no per table instead of a row list ---
+//
+// "Did anything in this column change since last_run?" and "did a row enter or
+// leave this table?", answered from a stamp per table without looking at a
+// row. Each returns 1 (yes), 0 (no), or a negative MidEcsStatus. last_run is
+// the convention of mid_ecs_world_static_component_changed_rows above.
+//
+// A 0 from the two column functions is a PROOF that no row of that column
+// changed (resp. was added): it is the test the row functions above run first,
+// and skip the table on. A 1 is a HINT: the stamp is set when MUTABLE ACCESS
+// to the column is handed out (a mutable Rust query or get_static_mut,
+// mid_ecs_world_static_component_raw_span_mut, or
+// mid_ecs_world_static_component_write), not per element, so a 1 can mean
+// "somebody took mutable access and wrote nothing". Call the row functions to
+// learn which rows. mid_ecs_world_archetype_structure_changed is exact.
+//
+// MID_ECS_NOT_FOUND under exactly the conditions the row functions return it
+// (component not registered for FFI, unknown archetype, signature lacks the
+// component). An archetype that lists the component but has never held a row
+// is 0, not an error.
+
+// 1 if a value of component_id in the table of archetype_id was inserted OR
+// changed after last_run.
+int32_t mid_ecs_world_static_component_table_changed(const MidEcsWorld *world, uint32_t archetype_id, uint32_t component_id, uint32_t last_run);
+
+// 1 if a value of component_id was INSERTED after last_run: a row spawned or
+// inserted into the table, or carried into it by an archetype change (every
+// column of a row that enters a table counts as added at that moment). A write
+// is not an addition.
+int32_t mid_ecs_world_static_component_table_added(const MidEcsWorld *world, uint32_t archetype_id, uint32_t component_id, uint32_t last_run);
+
+// 1 if a row entered or left the table of archetype_id (spawn, despawn,
+// archetype change either way) or a toggleable component of one of its rows
+// was switched on or off after last_run. A despawn changes no row's tick, so
+// this is the only way to see one without walking the entity list.
+// MID_ECS_NOT_FOUND only for an archetype id that does not exist.
+int32_t mid_ecs_world_archetype_structure_changed(const MidEcsWorld *world, uint32_t archetype_id, uint32_t last_run);
+
 // --- Filtered change queries: rows added/changed since last_run, across archetypes ---
 //
 // One call replaces the loop a caller otherwise writes: enumerate archetypes

@@ -236,9 +236,13 @@ a value.
 boxes to draw, the hierarchy rows and the play-mode snapshot.
 - `Drawable` is one box read from the world: the entity, its composed transform, its half size, its
   half extents in world units, and its color. `center`, `radius` and `corners` serve the viewport.
-- `refresh` composes transforms and rebuilds the boxes and the root list only when something
-  changed, so an Edit frame with nothing happening costs a flag test. `world_mut` marks everything
-  stale.
+- `refresh` composes transforms and rebuilds the boxes and the root list only when the world's table
+  stamps say something they read changed (gap 13, `docs/mid-ecs-table-changes.md`): the transforms
+  when a row entered or left a table or a local, link or global column was stamped, the rows when a
+  row entered or left, the boxes when that happened or `GlobalTransform` or `BoxShape` was stamped.
+  Two `ChangeTracker`s remember where each piece was last built. `world_mut` is a plain borrow now:
+  borrowing the world and changing nothing, or changing a component no piece reads, redoes nothing.
+  `exit_play` still rebuilds everything.
 - `hierarchy_rows(first, count)` walks the tree in order without building a full list, so a window
   of a 5000-entity scene is cheap to ask for.
 - `enter_play`, `step(dt)` and `exit_play` run play mode. `step` runs one `App` update, which moves
@@ -624,6 +628,15 @@ Sandbox, rustc 1.97.1, x86_64.
   that does not flip, an inspector box that shows "on" for an off component): all caught. Clippy
   reports what it reports on main; `rustfmt` is clean on the changed lines. [sandbox only; no phone,
   no CI run]
+- **Table changes, 2026-12-20 (gap 13).** `mid-editor` 184 tests (143 unit, 41 integration), all
+  passing (before, 133 and 41); `mid-editor-ffi` 8 and `mid-app` 64 are unchanged, and `mid-paint-cpu`
+  passes with 80 tests and a doctest (it grew on `origin/main`, not in this gap). The ten new tests are in
+  `world.rs`: nine for what a refresh redoes and one random-edit run of 30 seeds of 160 steps that
+  compares the view after each refresh with a forced full rebuild. Mutation testing of the editor's
+  part, 9 runs: 6 caught; the 3 that survive (`ChildOf`, `Children`, and both, removed from the
+  transform check) are equivalent, because the Core never overwrites, so a reparent is also a structure
+  change (`docs/mid-ecs-table-changes.md`, choice 14). The golden scenes are unchanged. `rustfmt` is clean
+  on the changed lines and clippy found nothing in them. [sandbox only; no phone, no CI run]
 - **The CPU path on the phone (2026-12-01 and 2026-12-02):** the APK built, installed and ran twice, the CPU path drew
   frames, its picture matches raylib's, the 32-bit ARM build drew the backend's own scene to the pinned hash, the
   three-finger switch worked, and the split line was written [phone]. Its speed is in `docs/mid-paint-cpu.md`, section

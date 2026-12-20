@@ -14,8 +14,9 @@ use std::time::Duration;
 use mid_app::mid_time::Clock;
 use mid_app::{App, TransformPlugin, Update};
 use mid_ecs::{
-    Entity, EntityMap, EntitySchema, GlobalTransform, GlobalTransformLWC, IncludeDisabled,
-    LocalTransform, Mut, Outside, ReflectComponent, ToggleError, With, World,
+    ChangeTracker, ChildOf, Children, Entity, EntityMap, EntitySchema, GlobalTransform,
+    GlobalTransformLWC, IncludeDisabled, LocalTransform, Mut, Outside, ReflectComponent,
+    ToggleError, With, World,
 };
 use mid_math::{Affine3, Quat, Vec3};
 use mid_name::{Name, WorldNames};
@@ -59,6 +60,41 @@ fn bob(world: &mut World) {
         local.translation.y = b.base_y + 0.3 * (t * 2.0 + b.phase).sin();
         local.rotation = Quat::from_axis_angle(up, t * 0.8 + b.phase);
     }
+}
+
+/// Whether the composed transforms may be out of date: a row entered or left
+/// a table, or a column `propagate_transforms` reads was stamped (the locals,
+/// the links of the hierarchy, and the globals it writes or leaves alone),
+/// after `since`.
+fn transforms_dirty(world: &World, since: &ChangeTracker) -> bool {
+    structure_dirty(world, since)
+        || !world.changed_archetypes::<LocalTransform>(since).is_empty()
+        || !world.changed_archetypes::<ChildOf>(since).is_empty()
+        || !world.changed_archetypes::<Children>(since).is_empty()
+        || !world
+            .changed_archetypes::<GlobalTransform>(since)
+            .is_empty()
+        || !world
+            .changed_archetypes::<GlobalTransformLWC>(since)
+            .is_empty()
+}
+
+/// Whether the roots and the row count may be out of date: they follow the
+/// set of entities and the hierarchy's links, and every spawn, despawn, link
+/// and unlink moves a row between tables.
+fn structure_dirty(world: &World, since: &ChangeTracker) -> bool {
+    !world.structure_changed_archetypes(since).is_empty()
+}
+
+/// Whether the boxes may be out of date: the entity set, the disabled state
+/// and a switched-off `BoxShape` (all of them structure), and the two columns
+/// a box is read from.
+fn drawables_dirty(world: &World, since: &ChangeTracker) -> bool {
+    structure_dirty(world, since)
+        || !world
+            .changed_archetypes::<GlobalTransform>(since)
+            .is_empty()
+        || !world.changed_archetypes::<BoxShape>(since).is_empty()
 }
 
 /// One box for the viewport to draw, read from the world.
@@ -188,12 +224,32 @@ pub struct EditorWorld {
     app: App,
     registry: TypeRegistry,
     drawables: Vec<Drawable>,
-    drawables_stale: bool,
-    transforms_fresh: bool,
     roots: Vec<Entity>,
     rows: usize,
-    structure_stale: bool,
     snapshot: Option<Snapshot>,
+    /// Up to which tick the composed transforms are known to be right. A table
+    /// of a column [`transforms_dirty`] reads that the world stamps after it
+    /// means they may not be.
+    composed: ChangeTracker,
+    /// Up to which tick `drawables`, `roots` and `rows` were built from the
+    /// world, in the same sense (see [`drawables_dirty`] and
+    /// [`structure_dirty`]).
+    viewed: ChangeTracker,
+    /// Set by the one wholesale rewrite, the play-mode restore: rebuild
+    /// everything at the next refresh without asking the stamps.
+    rebuild_all: bool,
+    #[cfg(test)]
+    rebuilt: Rebuilt,
+}
+
+/// How many times each piece was redone (tests only), to see that a refresh
+/// that has nothing to do does nothing.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Rebuilt {
+    transforms: u32,
+    structure: u32,
+    drawables: u32,
 }
 
 impl EditorWorld {
@@ -216,12 +272,15 @@ impl EditorWorld {
             app,
             registry: registry(),
             drawables: Vec::new(),
-            drawables_stale: true,
-            transforms_fresh: false,
             roots: Vec::new(),
             rows: 0,
-            structure_stale: true,
             snapshot: None,
+            // A tracker that has seen nothing: the first refresh builds all.
+            composed: ChangeTracker::new(),
+            viewed: ChangeTracker::new(),
+            rebuild_all: false,
+            #[cfg(test)]
+            rebuilt: Rebuilt::default(),
         };
         w.refresh();
         w
@@ -233,12 +292,11 @@ impl EditorWorld {
     }
 
     /// The world, to change. Everything derived from it (the boxes, the
-    /// hierarchy rows, the composed transforms) is rebuilt at the next
-    /// [`Self::refresh`].
+    /// hierarchy rows, the composed transforms) is brought up to date at the
+    /// next [`Self::refresh`], for exactly what the world's table stamps say
+    /// changed since the last one: borrowing the world and changing nothing
+    /// costs nothing.
     pub fn world_mut(&mut self) -> &mut World {
-        self.drawables_stale = true;
-        self.transforms_fresh = false;
-        self.structure_stale = true;
         &mut self.app.world
     }
 
@@ -261,22 +319,52 @@ impl EditorWorld {
     }
 
     /// Brings the boxes and hierarchy rows up to date with the world. Does
-    /// nothing when nothing changed.
+    /// nothing when nothing they read changed.
+    ///
+    /// What changed is asked of the table stamps (gap 13), not remembered by
+    /// the editor: each of the three pieces below has the list of columns it
+    /// reads ([`transforms_dirty`], [`structure_dirty`], [`drawables_dirty`]),
+    /// and is redone when the world stamped one of them, or a row entered or
+    /// left a table, after the tick the piece was last built at. A stamp is
+    /// conservative, so a piece is sometimes redone for nothing, and never
+    /// skipped when it is wrong.
+    ///
+    /// The refresh ends by moving both trackers to the current tick and
+    /// beginning the next one, so that its own writes (the composed
+    /// transforms) are not news at the next refresh and anything written
+    /// after it is.
     pub fn refresh(&mut self) {
-        if !self.transforms_fresh {
+        let all = std::mem::take(&mut self.rebuild_all);
+        if all || transforms_dirty(&self.app.world, &self.composed) {
             self.app.world.propagate_transforms();
-            self.transforms_fresh = true;
+            #[cfg(test)]
+            {
+                self.rebuilt.transforms += 1;
+            }
         }
-        if self.structure_stale {
+        // After the composition, so the globals it just wrote are news to the
+        // boxes.
+        let structure = all || structure_dirty(&self.app.world, &self.viewed);
+        if structure {
             self.rebuild_structure();
+            #[cfg(test)]
+            {
+                self.rebuilt.structure += 1;
+            }
         }
-        if self.drawables_stale {
+        if structure || drawables_dirty(&self.app.world, &self.viewed) {
             self.rebuild_drawables();
+            #[cfg(test)]
+            {
+                self.rebuilt.drawables += 1;
+            }
         }
+        self.composed.update(&self.app.world);
+        self.viewed.update(&self.app.world);
+        self.app.world.increment_change_tick();
     }
 
     fn rebuild_drawables(&mut self) {
-        self.drawables_stale = false;
         self.drawables.clear();
         let world = &self.app.world;
         for (entity, global, shape) in world.query_data::<(Entity, &GlobalTransform, &BoxShape)>() {
@@ -297,7 +385,6 @@ impl EditorWorld {
     }
 
     fn rebuild_structure(&mut self) {
-        self.structure_stale = false;
         let world = &self.app.world;
         self.roots.clear();
         self.roots
@@ -447,10 +534,11 @@ impl EditorWorld {
             return;
         }
         self.app.update_with(Duration::from_secs_f32(dt));
-        // The app's PostUpdate composed the transforms.
-        self.transforms_fresh = true;
-        self.drawables_stale = true;
-        self.structure_stale = true;
+        // The app's PostUpdate composed the transforms, so they are right up
+        // to now; the boxes and rows are built at the next refresh from what
+        // the frame stamped.
+        self.composed.update(&self.app.world);
+        self.app.world.increment_change_tick();
     }
 
     /// Stops playing and puts the world back as it was when play began.
@@ -459,9 +547,9 @@ impl EditorWorld {
         let snapshot = self.snapshot.take()?;
         let report = self.restore(snapshot);
         self.app.world.insert_resource(PlayTime(0.0));
-        self.transforms_fresh = false;
-        self.drawables_stale = true;
-        self.structure_stale = true;
+        // The restore rewrites the scene wholesale (spawns, despawns, every
+        // component put back): not worth asking the stamps.
+        self.rebuild_all = true;
         self.refresh();
         Some(report)
     }
@@ -1675,6 +1763,377 @@ mod tests {
         let labels: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
         for want in ["Name", "LocalTransform", "ChildOf", "BoxShape", "Bob"] {
             assert!(labels.contains(&want), "{want} in {labels:?}");
+        }
+    }
+
+    // ---- what a refresh redoes (gap 13: it asks the table stamps) ----
+
+    /// What one change and the refresh after it redid.
+    fn redone(w: &mut EditorWorld, change: impl FnOnce(&mut EditorWorld)) -> Rebuilt {
+        let before = w.rebuilt;
+        change(w);
+        w.refresh();
+        Rebuilt {
+            transforms: w.rebuilt.transforms - before.transforms,
+            structure: w.rebuilt.structure - before.structure,
+            drawables: w.rebuilt.drawables - before.drawables,
+        }
+    }
+
+    const NOTHING: Rebuilt = Rebuilt {
+        transforms: 0,
+        structure: 0,
+        drawables: 0,
+    };
+
+    #[test]
+    fn a_refresh_with_nothing_changed_redoes_nothing() {
+        let mut w = EditorWorld::demo(8);
+        assert_eq!(redone(&mut w, |_| {}), NOTHING);
+        // Borrowing the world to change it, and not changing it, is free: the
+        // stamps decide, not the borrow.
+        assert_eq!(
+            redone(&mut w, |w| {
+                let _ = w.world_mut();
+            }),
+            NOTHING
+        );
+        assert_eq!(redone(&mut w, |_| {}), NOTHING);
+    }
+
+    #[test]
+    fn the_first_refresh_builds_everything_once() {
+        let w = EditorWorld::demo(8);
+        assert_eq!(
+            w.rebuilt,
+            Rebuilt {
+                transforms: 1,
+                structure: 1,
+                drawables: 1
+            }
+        );
+    }
+
+    #[test]
+    fn editing_a_component_no_piece_reads_redoes_nothing() {
+        let mut w = EditorWorld::demo(8);
+        let one = w.find("Cube.001").unwrap();
+        let r = redone(&mut w, |w| {
+            w.world_mut().get_static_mut::<Bob>(one).unwrap().phase = 3.0;
+        });
+        assert_eq!(r, NOTHING);
+    }
+
+    #[test]
+    fn moving_an_entity_recomposes_and_redraws_but_keeps_the_rows() {
+        let mut w = EditorWorld::demo(8);
+        let one = w.find("Cube.001").unwrap();
+        let before = w.position_of(one).unwrap();
+        let r = redone(&mut w, |w| {
+            w.world_mut()
+                .get_static_mut::<LocalTransform>(one)
+                .unwrap()
+                .translation
+                .x += 5.0;
+        });
+        assert_eq!(
+            r,
+            Rebuilt {
+                transforms: 1,
+                structure: 0,
+                drawables: 1
+            }
+        );
+        assert_eq!(w.position_of(one).unwrap()[0], before[0] + 5.0);
+        let drawn = w.drawables().iter().find(|d| d.entity == one).unwrap();
+        assert_eq!(drawn.center()[0], before[0] + 5.0);
+    }
+
+    #[test]
+    fn changing_a_box_redraws_only() {
+        let mut w = EditorWorld::demo(8);
+        let one = w.find("Cube.001").unwrap();
+        let r = redone(&mut w, |w| {
+            w.world_mut().get_static_mut::<BoxShape>(one).unwrap().color =
+                crate::components::Rgba(0x1234_56FF);
+        });
+        assert_eq!(
+            r,
+            Rebuilt {
+                transforms: 0,
+                structure: 0,
+                drawables: 1
+            }
+        );
+        let drawn = w.drawables().iter().find(|d| d.entity == one).unwrap();
+        assert_eq!(drawn.color, 0x1234_56FF);
+    }
+
+    #[test]
+    fn a_spawn_and_a_despawn_redo_the_rows_and_the_boxes() {
+        let mut w = EditorWorld::demo(8);
+        let r = redone(&mut w, |w| {
+            w.world_mut().spawn();
+        });
+        assert_eq!((w.row_count(), r.structure, r.drawables), (9, 1, 1));
+        let victim = w.find("Cube.007").unwrap();
+        let r = redone(&mut w, |w| {
+            w.world_mut().despawn(victim);
+        });
+        assert_eq!((w.row_count(), w.box_count()), (8, 7));
+        assert_eq!((r.structure, r.drawables), (1, 1));
+    }
+
+    #[test]
+    fn a_disable_and_a_switched_off_box_leave_the_drawn_set() {
+        let mut w = EditorWorld::demo(8);
+        let one = w.find("Cube.001").unwrap();
+        let two = w.find("Cube.002").unwrap();
+        // A disabled cube takes its children with it, so only the counts
+        // matter here, not which cubes go.
+        let before = w.box_count();
+        w.set_disabled(one, true);
+        w.refresh();
+        assert!(w.box_count() < before);
+        w.set_disabled(one, false);
+        w.refresh();
+        assert_eq!(w.box_count(), before);
+
+        let shape = TypeId::of::<BoxShape>();
+        assert_eq!(w.set_component_enabled(two, shape, false), Ok(true));
+        w.refresh();
+        assert_eq!(w.box_count(), before - 1);
+        assert_eq!(w.set_component_enabled(two, shape, true), Ok(true));
+        w.refresh();
+        assert_eq!(w.box_count(), before);
+    }
+
+    #[test]
+    fn a_frame_of_play_does_not_compose_twice_and_an_empty_world_redoes_nothing() {
+        let mut w = EditorWorld::demo(6);
+        w.enter_play();
+        let r = redone(&mut w, |w| w.step(0.1));
+        // The app composed the transforms; the boxes moved; no row did.
+        assert_eq!(
+            r,
+            Rebuilt {
+                transforms: 0,
+                structure: 0,
+                drawables: 1
+            }
+        );
+
+        let mut empty = EditorWorld::demo(0);
+        empty.enter_play();
+        assert_eq!(redone(&mut empty, |w| w.step(0.1)), NOTHING);
+    }
+
+    #[test]
+    fn leaving_play_rebuilds_everything() {
+        let mut w = EditorWorld::demo(4);
+        w.enter_play();
+        w.step(0.1);
+        w.refresh();
+        let before = w.rebuilt;
+        w.exit_play().unwrap();
+        assert_eq!(w.rebuilt.transforms, before.transforms + 1);
+        assert_eq!(w.rebuilt.structure, before.structure + 1);
+        assert_eq!(w.rebuilt.drawables, before.drawables + 1);
+    }
+
+    // ---- the incremental view against a full rebuild ----
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+
+        fn unit(&mut self) -> f32 {
+            (self.next() % 2000) as f32 / 100.0 - 10.0
+        }
+    }
+
+    /// Everything the viewport and the panels read, as plain data.
+    #[derive(Debug, PartialEq)]
+    struct View {
+        drawables: Vec<Drawable>,
+        rows: usize,
+        listed: Vec<HierarchyRow>,
+        globals: Vec<(Entity, Option<Affine3>)>,
+    }
+
+    fn view(w: &EditorWorld) -> View {
+        let mut listed = Vec::new();
+        w.hierarchy_rows(0, usize::MAX, &mut listed);
+        View {
+            drawables: w.drawables().to_vec(),
+            rows: w.row_count(),
+            listed,
+            globals: w
+                .world()
+                .entities()
+                .map(|e| (e, w.world().get_static::<GlobalTransform>(e).map(|g| g.0)))
+                .collect(),
+        }
+    }
+
+    /// The incremental refresh, then a refresh that asks no stamp: the same
+    /// view, and nothing the full one composed that the first had missed.
+    fn assert_view_is_complete(w: &mut EditorWorld, ctx: &str) {
+        w.refresh();
+        let incremental = view(w);
+        w.rebuild_all = true;
+        w.refresh();
+        assert_eq!(incremental, view(w), "{ctx}");
+    }
+
+    fn a_box(rng: &mut Rng) -> BoxShape {
+        BoxShape {
+            half: Vec3::new(0.5 + rng.unit().abs() / 10.0, 0.5, 0.5),
+            color: crate::components::Rgba(rng.next() as u32),
+        }
+    }
+
+    fn random_edit(w: &mut EditorWorld, rng: &mut Rng) -> &'static str {
+        let all: Vec<Entity> = w.world().entities().collect();
+        let pick = |rng: &mut Rng| all[rng.below(all.len())];
+        if all.is_empty() {
+            w.world_mut().spawn_bundle((
+                LocalTransform::from_translation(Vec3::new(rng.unit(), 0.0, 0.0)),
+                GlobalTransform::IDENTITY,
+                a_box(rng),
+            ));
+            return "spawn into an empty world";
+        }
+        match rng.below(15) {
+            0 | 1 => {
+                let e = pick(rng);
+                let dx = rng.unit();
+                if let Some(l) = w.world_mut().get_static_mut::<LocalTransform>(e) {
+                    l.translation.x += dx;
+                }
+                "move"
+            }
+            2 => {
+                let shape = a_box(rng);
+                w.world_mut().spawn_bundle((
+                    LocalTransform::from_translation(Vec3::new(rng.unit(), rng.unit(), 0.0)),
+                    GlobalTransform::IDENTITY,
+                    shape,
+                ));
+                "spawn"
+            }
+            3 => {
+                let e = pick(rng);
+                w.world_mut().despawn(e);
+                "despawn"
+            }
+            4 => {
+                let (a, b) = (pick(rng), pick(rng));
+                let _ = w.world_mut().set_parent(a, b);
+                "reparent"
+            }
+            5 => {
+                let e = pick(rng);
+                w.world_mut().remove_parent(e);
+                "unparent"
+            }
+            6 => {
+                let e = pick(rng);
+                w.world_mut().remove_static::<BoxShape>(e);
+                "remove box"
+            }
+            7 => {
+                let e = pick(rng);
+                let shape = a_box(rng);
+                w.world_mut().insert_static(e, shape);
+                "insert box"
+            }
+            8 => {
+                let e = pick(rng);
+                let off = rng.below(2) == 0;
+                w.set_disabled(e, off);
+                "disable"
+            }
+            9 => {
+                let e = pick(rng);
+                let on = rng.below(2) == 0;
+                let _ = w.set_component_enabled(e, TypeId::of::<BoxShape>(), on);
+                "toggle box"
+            }
+            10 => {
+                let e = pick(rng);
+                let phase = rng.unit();
+                if let Some(b) = w.world_mut().get_static_mut::<Bob>(e) {
+                    b.phase = phase;
+                }
+                "edit an unrelated component"
+            }
+            11 => {
+                let e = pick(rng);
+                let shape = a_box(rng);
+                if let Some(b) = w.world_mut().get_static_mut::<BoxShape>(e) {
+                    *b = shape;
+                }
+                "edit box"
+            }
+            12 => {
+                let e = pick(rng);
+                if rng.below(2) == 0 {
+                    w.world_mut().remove_static::<GlobalTransform>(e);
+                } else {
+                    w.world_mut().insert_static(e, GlobalTransform::IDENTITY);
+                }
+                "global off/on"
+            }
+            13 => {
+                let _ = w.world_mut();
+                "borrow"
+            }
+            _ => {
+                if !w.is_playing() {
+                    w.enter_play();
+                    "enter play"
+                } else if rng.below(3) == 0 {
+                    w.exit_play();
+                    "exit play"
+                } else {
+                    w.step(0.05);
+                    "step"
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn random_edits_leave_the_view_equal_to_a_full_rebuild() {
+        for seed in 1..=30u64 {
+            let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+            let mut w = EditorWorld::demo(1 + (seed as usize % 7));
+            let mut log: Vec<&str> = Vec::new();
+            for step in 0..160 {
+                // Several edits between two refreshes, so the stamps cover
+                // more than one thing at a time.
+                for _ in 0..rng.below(4) {
+                    log.push(random_edit(&mut w, &mut rng));
+                }
+                if rng.below(3) != 0 {
+                    assert_view_is_complete(
+                        &mut w,
+                        &format!("seed {seed} step {step}, edits so far: {log:?}"),
+                    );
+                    log.clear();
+                }
+            }
         }
     }
 }

@@ -44,7 +44,7 @@ for them, so that README line looks stale; how complete the addons are was not c
 | Runtime-defined components | Only through the C side, by name [doc] | `ComponentDescriptor` may stand for something that is not a Rust type [src] | Components are entities, so any id can be one [doc] |
 | Queries | Typed tuples with filters (`With`, `Without`, `Or`), `Added`, `Changed`, `Has`, `Mut`, `Ref`; none built at run time [src] | Typed, plus `QueryBuilder` for run-time queries; `Has`, `AnyOf`, `Allow` [src] | A query language, builders, cached and uncached, variables, traversal, sorting, grouping [doc] |
 | Relationships | `ChildOf` and `Children` only [src] | A `Relationship` trait, one to many, built on hooks; `ChildOf` is one [src] | First-class pairs: any relation, wildcards, transitive, exclusive, symmetric, cleanup traits [doc] |
-| Change detection | A pair of ticks per row for each column [src] | A pair of ticks per row, stored next to each column [src] | A counter per table and component, cached queries only [doc] |
+| Change detection | A pair of ticks per row for each column, and since 2026-12-19 a conservative stamp per table and component that lets a reader skip a clean table (`docs/mid-ecs-table-changes.md`) [src] | A pair of ticks per row, stored next to each column [src] | A counter per table and component, cached queries only [doc] |
 | Hooks and observers | Component hooks, observers with `On<E>`, entity-targeted triggers [src] | Lifecycle events `Add`, `Insert`, `Discard`, `Remove`, `Despawn`; observers; hooks [src] | Observers on `OnAdd`, `OnSet`, `OnRemove`, custom events, `yield_existing`, propagation [doc] |
 | Scheduling | Graph with labels, run conditions, ambiguity detection, single and rayon executors [src] | The same family, single and multi-threaded executors [src] | Systems are entities in pipelines with phases, automatic sync points, worker threads [doc] |
 | Deferred work | A command queue; a deferred spawn returns a slot, not an `Entity` [src] | `Commands`; an `Entity` is allocated at once [src] | Operations are staged while the world is read only inside `progress` [doc] |
@@ -176,7 +176,10 @@ cached queries only and does not see a write through `ensure` without a `modifie
 [doc: `Queries.md`, "Change Detection"].
 
 Implication: a table-level counter next to the per-row ticks would let a consumer such as the
-editor's drawable list skip a whole table cheaply; today `EditorWorld` rebuilds its list on a flag.
+editor's drawable list skip a whole table cheaply. Built on 2026-12-19 as gap 13
+(`docs/mid-ecs-table-changes.md`): a stamp per table and component for added and changed, and one per
+table for rows that enter or leave. The editor's refresh now asks the stamps what to redo instead of
+rebuilding on a flag.
 
 ### Hooks, observers and events
 
@@ -344,7 +347,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 | 10 | Queries across both storages (**typed `With`/`Without` built 2026-12-01**) | Bevy and flecs | "Every entity with X" regardless of storage | L |
 | 11 | Run-time components | Bevy descriptors; flecs | Components defined in data or by a script | L |
 | 12 | Observer propagation, `yield_existing` | Flecs | Rarely needed first | M |
-| 13 | A table-level change counter | Flecs | Cheap bulk skipping for tools | S |
+| 13 | A table-level change counter (**built 2026-12-19**: `docs/mid-ecs-table-changes.md`) | Flecs | Cheap bulk skipping for tools | S |
 
 Not recommended now: flecs-style pairs with wildcard queries (a different storage design), a
 query-string parser in the core (the reflection names and a builder cover the need), and making

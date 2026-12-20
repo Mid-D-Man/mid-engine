@@ -127,8 +127,11 @@ mod iter_mut;
 mod stats;
 // The off bits of toggleable components (gap 6b), a child module for the
 // same reason: it adds methods to the private `Table` and `Archetypes`.
+mod table_stamps;
 mod toggle_match;
 mod toggle_store;
+pub use table_stamps::{ColumnStamps, TableStamps};
+pub(crate) use table_stamps::{Rows, TickColumns};
 pub(crate) use toggle_match::Seg;
 pub(crate) use toggle_store::OffBits;
 
@@ -269,8 +272,8 @@ pub(crate) struct Table {
     /// length as that column, maintained by `ensure_ticks` alongside
     /// every `ensure_column` call and updated everywhere a row is
     /// pushed, migrated, or swap-removed. See `tick.rs`.
-    ticks: SparseSet<ComponentId, Interior<Vec<ComponentTicks>>>,
-    entities: Vec<Entity>,
+    ticks: TickColumns,
+    entities: Rows,
     /// Per toggleable column, which rows have it switched off (gap 6b,
     /// `archetype/toggle_store.rs`). Holds an entry only while some row of
     /// that column is off, so it is empty in a world that never toggles.
@@ -282,8 +285,8 @@ impl Table {
     fn new() -> Self {
         Self {
             columns: SparseSet::new(),
-            ticks: SparseSet::new(),
-            entities: Vec::new(),
+            ticks: TickColumns::new(),
+            entities: Rows::new(),
             off: SparseSet::new(),
         }
     }
@@ -297,17 +300,15 @@ impl Table {
     /// any (i.e. if `row` wasn't already the last row) — the caller must
     /// update *that* entity's own tracked row to match, or its location
     /// goes stale.
-    fn swap_remove_row(&mut self, row: usize) -> Option<Entity> {
+    fn swap_remove_row(&mut self, row: usize, now: Tick) -> Option<Entity> {
         let last = self.entities.len() - 1;
         for (_, column) in self.columns.iter_mut() {
             column.swap_remove_and_drop(row);
         }
-        for (_, ticks) in self.ticks.iter_mut() {
-            ticks.swap_remove(row);
-        }
+        self.ticks.swap_remove_all(row);
         // The row's off bits leave with it (a despawn keeps none).
         drop(self.take_toggles(row, last));
-        self.entities.swap_remove(row);
+        self.entities.leave(row, now);
         if row == last {
             None
         } else {
@@ -527,12 +528,8 @@ macro_rules! impl_bundle_for_tuple {
                         .downcast_mut::<Vec<$t>>()
                         .expect("column type must match component_id's T — component_ids and push_into share one fixed tuple-position order")
                         .push(self.$idx);
-                    ensure_ticks(&mut table.ticks, ids[$idx]);
-                    table
-                        .ticks
-                        .get_mut(ids[$idx])
-                        .expect("just ensured present")
-                        .push(ComponentTicks::new(tick));
+                    table.ticks.ensure(ids[$idx]);
+                    table.ticks.push(ids[$idx], ComponentTicks::new(tick), tick);
                 )+
             }
 
@@ -546,11 +543,7 @@ macro_rules! impl_bundle_for_tuple {
                             // between the two doesn't change which
                             // element is removed from either -- they're
                             // disjoint `Table` fields.
-                            table
-                                .ticks
-                                .get_mut(ids[$idx])
-                                .expect("remove_bundle's fast path only runs when every id in `ids` has a real column, and ensure_ticks always keeps ticks alongside it")
-                                .swap_remove(row);
+                            table.ticks.swap_remove(ids[$idx], row);
                             table
                                 .columns
                                 .get_mut(ids[$idx])
@@ -651,6 +644,13 @@ pub(crate) struct Archetypes {
     /// goes from `false` to `true`; while it is `false` every query runs
     /// exactly the code it ran before toggles existed.
     any_off: bool,
+    /// The world's change tick as of the last time it moved, kept in step by
+    /// `World` ([`Self::set_now`]). The tick a *tickless* structural change
+    /// (despawn, remove, switch a component off) stamps the table's
+    /// `structure` and the destination columns with; a change that is handed
+    /// its own tick (insert, spawn a bundle) uses that one. See
+    /// `archetype/table_stamps.rs`.
+    now: Tick,
 }
 
 const EMPTY_ARCHETYPE: ArchetypeId = ArchetypeId(0);
@@ -660,12 +660,15 @@ impl Archetypes {
     /// of `now` (see `World::check_change_ticks`).
     pub(crate) fn check_ticks(&mut self, now: Tick) {
         for archetype in self.archetypes.values_mut() {
-            for column_ticks in archetype.table.ticks.values_mut() {
-                for ticks in column_ticks.iter_mut() {
-                    ticks.check_tick(now);
-                }
-            }
+            archetype.table.ticks.check_ticks(now);
+            archetype.table.entities.check_tick(now);
         }
+    }
+
+    /// Records the world's change tick: what a structural change that is not
+    /// given a tick stamps with (see the `now` field).
+    pub(crate) fn set_now(&mut self, tick: Tick) {
+        self.now = tick;
     }
 
     pub(crate) fn new() -> Self {
@@ -691,6 +694,7 @@ impl Archetypes {
             toggleable: Vec::new(),
             toggle_types: TypeIdMap::default(),
             any_off: false,
+            now: Tick::new(1),
         }
     }
 
@@ -1191,13 +1195,14 @@ impl Archetypes {
     /// exists rather than treating "never touched the Archetype Core" as
     /// a separate case to check for everywhere.
     pub(crate) fn spawn(&mut self, entity: Entity) {
+        let now = self.now;
         let table = &mut self
             .archetypes
             .get_mut(EMPTY_ARCHETYPE)
             .expect("the empty archetype always exists")
             .table;
         let row = table.len();
-        table.entities.push(entity);
+        table.entities.enter(entity, now);
         self.locations.insert(
             entity,
             EntityLocation {
@@ -1215,6 +1220,7 @@ impl Archetypes {
     /// here is also keyed purely by `Entity::sparse_index()`, not
     /// generation.
     pub(crate) fn despawn(&mut self, entity: Entity) {
+        let now = self.now;
         let Some(location) = self.locations.remove(entity) else {
             return;
         };
@@ -1222,7 +1228,7 @@ impl Archetypes {
             .archetypes
             .get_mut(location.archetype_id)
             .expect("a tracked location must always point at a real archetype");
-        if let Some(swapped) = archetype.table.swap_remove_row(location.row) {
+        if let Some(swapped) = archetype.table.swap_remove_row(location.row, now) {
             self.fix_up_row_after_swap(swapped, location.row);
         }
     }
@@ -1273,7 +1279,7 @@ impl Archetypes {
             ensure_column(&mut to_archetype.table.columns, comp, || {
                 column.new_same_type()
             });
-            ensure_ticks(&mut to_archetype.table.ticks, comp);
+            to_archetype.table.ticks.ensure(comp);
             let dest = to_archetype
                 .table
                 .columns
@@ -1283,26 +1289,19 @@ impl Archetypes {
             let moved_ticks = from_archetype
                 .table
                 .ticks
-                .get_mut(comp)
-                .expect("ensure_ticks always keeps ticks alongside its column")
-                .swap_remove(from_location.row);
-            to_archetype
-                .table
-                .ticks
-                .get_mut(comp)
-                .expect("just ensured present")
-                .push(moved_ticks);
+                .swap_remove(comp, from_location.row);
+            to_archetype.table.ticks.push(comp, moved_ticks, tick);
         }
         let old_last = from_archetype.table.entities.len() - 1;
         let toggles = from_archetype
             .table
             .take_toggles(from_location.row, old_last);
-        from_archetype.table.entities.swap_remove(from_location.row);
+        from_archetype.table.entities.leave(from_location.row, tick);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
-        to_archetype.table.entities.push(entity);
+        to_archetype.table.entities.enter(entity, tick);
         to_archetype.table.put_toggles(new_row, toggles);
         ensure_column(&mut to_archetype.table.columns, component_id, || {
             Box::<Vec<T>>::default()
@@ -1318,13 +1317,11 @@ impl Archetypes {
                 "column for component_id must hold Vec<T> for this T — component_id is T's own id",
             )
             .push(value);
-        ensure_ticks(&mut to_archetype.table.ticks, component_id);
+        to_archetype.table.ticks.ensure(component_id);
         to_archetype
             .table
             .ticks
-            .get_mut(component_id)
-            .expect("just ensured present")
-            .push(ComponentTicks::new(tick));
+            .push(component_id, ComponentTicks::new(tick), tick);
 
         self.locations.insert(
             entity,
@@ -1380,6 +1377,7 @@ impl Archetypes {
         entity: Entity,
         component_id: ComponentId,
     ) -> Option<T> {
+        let now = self.now;
         let from_location = *self.locations.get(entity)?;
         let from_id = from_location.archetype_id;
 
@@ -1411,15 +1409,13 @@ impl Archetypes {
                 from_archetype
                     .table
                     .ticks
-                    .get_mut(comp)
-                    .expect("ensure_ticks always keeps ticks alongside its column")
-                    .swap_remove(from_location.row);
+                    .swap_remove(comp, from_location.row);
                 continue;
             }
             ensure_column(&mut to_archetype.table.columns, comp, || {
                 column.new_same_type()
             });
-            ensure_ticks(&mut to_archetype.table.ticks, comp);
+            to_archetype.table.ticks.ensure(comp);
             let dest = to_archetype
                 .table
                 .columns
@@ -1429,26 +1425,19 @@ impl Archetypes {
             let moved_ticks = from_archetype
                 .table
                 .ticks
-                .get_mut(comp)
-                .expect("ensure_ticks always keeps ticks alongside its column")
-                .swap_remove(from_location.row);
-            to_archetype
-                .table
-                .ticks
-                .get_mut(comp)
-                .expect("just ensured present")
-                .push(moved_ticks);
+                .swap_remove(comp, from_location.row);
+            to_archetype.table.ticks.push(comp, moved_ticks, now);
         }
         let old_last = from_archetype.table.entities.len() - 1;
         let toggles = from_archetype
             .table
             .take_toggles(from_location.row, old_last);
-        from_archetype.table.entities.swap_remove(from_location.row);
+        from_archetype.table.entities.leave(from_location.row, now);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
-        to_archetype.table.entities.push(entity);
+        to_archetype.table.entities.enter(entity, now);
         to_archetype.table.put_toggles(new_row, toggles);
 
         self.locations.insert(
@@ -1543,7 +1532,7 @@ impl Archetypes {
             .expect("edge_for_insert/get_or_create must always yield a real archetype");
 
         let row = to_archetype.table.entities.len();
-        to_archetype.table.entities.push(entity);
+        to_archetype.table.entities.enter(entity, tick);
         bundle.push_into(&mut to_archetype.table, &ids, tick);
 
         self.locations.insert(
@@ -1595,7 +1584,7 @@ impl Archetypes {
             ensure_column(&mut to_archetype.table.columns, comp, || {
                 column.new_same_type()
             });
-            ensure_ticks(&mut to_archetype.table.ticks, comp);
+            to_archetype.table.ticks.ensure(comp);
             let dest = to_archetype
                 .table
                 .columns
@@ -1605,26 +1594,19 @@ impl Archetypes {
             let moved_ticks = from_archetype
                 .table
                 .ticks
-                .get_mut(comp)
-                .expect("ensure_ticks always keeps ticks alongside its column")
-                .swap_remove(from_location.row);
-            to_archetype
-                .table
-                .ticks
-                .get_mut(comp)
-                .expect("just ensured present")
-                .push(moved_ticks);
+                .swap_remove(comp, from_location.row);
+            to_archetype.table.ticks.push(comp, moved_ticks, tick);
         }
         let old_last = from_archetype.table.entities.len() - 1;
         let toggles = from_archetype
             .table
             .take_toggles(from_location.row, old_last);
-        from_archetype.table.entities.swap_remove(from_location.row);
+        from_archetype.table.entities.leave(from_location.row, tick);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
-        to_archetype.table.entities.push(entity);
+        to_archetype.table.entities.enter(entity, tick);
         to_archetype.table.put_toggles(new_row, toggles);
         bundle.push_into(&mut to_archetype.table, &ids, tick);
 
@@ -1655,6 +1637,7 @@ impl Archetypes {
     /// the same "no partial application" reasoning
     /// [`Self::insert_bundle`]'s own doc comment gives.
     pub(crate) fn remove_bundle<B: Bundle>(&mut self, entity: Entity) -> Option<B> {
+        let now = self.now;
         let from_location = *self.locations.get(entity)?;
         let from_id = from_location.archetype_id;
         let ids = B::existing_component_ids(self)?;
@@ -1699,7 +1682,7 @@ impl Archetypes {
             ensure_column(&mut to_archetype.table.columns, comp, || {
                 column.new_same_type()
             });
-            ensure_ticks(&mut to_archetype.table.ticks, comp);
+            to_archetype.table.ticks.ensure(comp);
             let dest = to_archetype
                 .table
                 .columns
@@ -1709,15 +1692,8 @@ impl Archetypes {
             let moved_ticks = from_archetype
                 .table
                 .ticks
-                .get_mut(comp)
-                .expect("ensure_ticks always keeps ticks alongside its column")
-                .swap_remove(from_location.row);
-            to_archetype
-                .table
-                .ticks
-                .get_mut(comp)
-                .expect("just ensured present")
-                .push(moved_ticks);
+                .swap_remove(comp, from_location.row);
+            to_archetype.table.ticks.push(comp, moved_ticks, now);
         }
         let result = B::take_direct(&mut from_archetype.table, &ids, from_location.row);
 
@@ -1725,12 +1701,12 @@ impl Archetypes {
         let toggles = from_archetype
             .table
             .take_toggles(from_location.row, old_last);
-        from_archetype.table.entities.swap_remove(from_location.row);
+        from_archetype.table.entities.leave(from_location.row, now);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
-        to_archetype.table.entities.push(entity);
+        to_archetype.table.entities.enter(entity, now);
         to_archetype.table.put_toggles(new_row, toggles);
 
         self.locations.insert(
@@ -1778,7 +1754,7 @@ impl Archetypes {
     ) -> Option<&mut T> {
         let location = *self.locations.get(entity)?;
         let archetype = self.archetypes.get_mut(location.archetype_id)?;
-        if let Some(ticks) = archetype.table.ticks.get_mut(component_id) {
+        if let Some(ticks) = archetype.table.ticks.get_mut_at(component_id, tick) {
             if let Some(row_ticks) = ticks.as_mut_slice().get_mut(location.row) {
                 row_ticks.changed = tick;
             }
@@ -1854,17 +1830,6 @@ fn ensure_column(
 ) {
     if !columns.contains(id) {
         columns.insert(id, Interior::new(make()));
-    }
-}
-
-/// `ensure_column`'s counterpart for `Table::ticks` -- called alongside
-/// every `ensure_column` so the two stay at the same key set.
-fn ensure_ticks(
-    ticks: &mut SparseSet<ComponentId, Interior<Vec<ComponentTicks>>>,
-    id: ComponentId,
-) {
-    if !ticks.contains(id) {
-        ticks.insert(id, Interior::new(Vec::new()));
     }
 }
 

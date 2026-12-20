@@ -688,7 +688,17 @@ impl World {
         let this_run = self.change_tick();
         let id = self.archetypes.existing_component_id::<T>();
         let matched: Vec<ArchetypeId> = match id {
-            Some(id) => self.archetypes.archetypes_visible_with(id).collect(),
+            // A table whose column stamp is not newer than `last_run` holds no
+            // row that is (see `archetype/table_stamps.rs`): skip it whole.
+            Some(id) => self
+                .archetypes
+                .archetypes_visible_with(id)
+                .filter(|&archetype_id| {
+                    self.archetypes
+                        .column_dirty(archetype_id, id, last_run, this_run, added_only)
+                        .unwrap_or(true)
+                })
+                .collect(),
             None => Vec::new(),
         };
         matched.into_iter().flat_map(move |archetype_id| {

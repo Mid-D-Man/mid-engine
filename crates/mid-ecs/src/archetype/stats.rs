@@ -37,6 +37,9 @@ impl Archetypes {
                             .unwrap_or("<unregistered>")
                     })
                     .collect(),
+                stamps: self
+                    .table_stamps_of(id)
+                    .expect("the archetype was just enumerated"),
             })
             .collect();
         // The sparse set's dense order is insertion order, which is also id

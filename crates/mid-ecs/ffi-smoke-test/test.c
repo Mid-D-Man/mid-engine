@@ -591,6 +591,27 @@ int main(void) {
               && ch_rows[0] == 1 && ch_rows[1] == 3,
           "changed since last_run: the mutated row 1 and the new row 3");
 
+    // The table-level stamps say the same thing without a row list: the table
+    // saw a write, an insert and an entering row since last_run, and nothing
+    // since the tick now.
+    CHECK(mid_ecs_world_static_component_table_changed(cw, ch_a, ch_id, last_run) == 1
+              && mid_ecs_world_static_component_table_added(cw, ch_a, ch_id, last_run) == 1
+              && mid_ecs_world_archetype_structure_changed(cw, ch_a, last_run) == 1,
+          "table stamps since last_run: changed, added and restructured");
+    uint32_t ch_now = mid_ecs_world_change_tick(cw);
+    CHECK(mid_ecs_world_static_component_table_changed(cw, ch_a, ch_id, ch_now) == 0
+              && mid_ecs_world_static_component_table_added(cw, ch_a, ch_id, ch_now) == 0
+              && mid_ecs_world_archetype_structure_changed(cw, ch_a, ch_now) == 0,
+          "table stamps since the tick now: clean (a 0 is what lets the row functions skip the table)");
+    CHECK(mid_ecs_world_static_component_table_changed(cw, ch_a, 9999, 0) == MID_ECS_NOT_FOUND
+              && mid_ecs_world_static_component_table_added(cw, 9999, ch_id, 0) == MID_ECS_NOT_FOUND
+              && mid_ecs_world_archetype_structure_changed(cw, 9999, 0) == MID_ECS_NOT_FOUND,
+          "table stamps: an unknown component or archetype id is MID_ECS_NOT_FOUND");
+    CHECK(mid_ecs_world_static_component_table_changed(NULL, ch_a, ch_id, 0) == MID_ECS_NULL_POINTER
+              && mid_ecs_world_static_component_table_added(NULL, ch_a, ch_id, 0) == MID_ECS_NULL_POINTER
+              && mid_ecs_world_archetype_structure_changed(NULL, ch_a, 0) == MID_ECS_NULL_POINTER,
+          "table stamps on a NULL world are MID_ECS_NULL_POINTER");
+
     // The rows index the same span and entity list a C caller already reads.
     MidEcsFfiSpan ch_span;
     CHECK(mid_ecs_world_static_component_raw_span(cw, ch_a, ch_id, &ch_span) == MID_ECS_OK && ch_span.count == 4,

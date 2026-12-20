@@ -88,3 +88,38 @@ fn switch_off(world: &mut World) {
 
 **Status:** done. Design write-up: `docs/mid-ecs-toggle.md`.
 
+
+## Asking whether a table changed
+
+Each table keeps three kinds of stamp next to its per-row change ticks: a `changed` and an `added` tick
+per column, and one `structure` tick for the table. A stamp is never older than the newest row it
+covers, so "not newer than my last run" proves that no row of that column changed and the table can be
+skipped without reading a row. The readers inside `mid-ecs` (`query_changed`, `Added<T>` and `Changed<T>`
+in a data query, the run-time query) do that themselves: a pass over a table nothing touched costs a few
+hundred instructions instead of a walk over every row. The `structure` tick moves when a row enters or
+leaves the table or a toggleable component is switched, which is what a tool that keeps a list of
+entities needs, because a despawn changes no row's tick.
+
+A write is stamped when mutable access is handed out, not when a value is assigned, so a mutable query
+that writes nothing still marks its table; the per-row ticks stay exact. C has three functions for the
+same questions, the wire has `world.changed_tables` (and `world.stats` lists the stamps), and the
+editor's refresh redoes the boxes, the rows and the composed transforms only for what a table reports.
+
+```rust,no_run
+use mid_ecs::{ChangeTracker, World};
+
+struct Health(u32);
+
+fn redraw_if_needed(world: &mut World, seen: &mut ChangeTracker) {
+    if !world.changed_archetypes::<Health>(seen).is_empty() {
+        // some table may hold a Health written or inserted since the last look
+    }
+    if !world.structure_changed_archetypes(seen).is_empty() {
+        // a row entered or left a table, or a toggleable component was switched
+    }
+    seen.update(world);
+    world.increment_change_tick();
+}
+```
+
+**Status:** done. Design write-up: `docs/mid-ecs-table-changes.md`.

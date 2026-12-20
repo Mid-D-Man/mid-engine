@@ -225,10 +225,11 @@ fn error_messages_name_what_was_wrong() {
     assert!(missing.data.is_none());
 }
 
-const BASE_METHODS: [&str; 25] = [
+const BASE_METHODS: [&str; 26] = [
     "rpc.discover",
     "registry.schema",
     "world.stats",
+    "world.changed_tables",
     "world.query",
     "world.get_components",
     "world.list_components",

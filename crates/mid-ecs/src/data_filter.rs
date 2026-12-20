@@ -514,7 +514,7 @@ pub struct TickFilterFetch<'a> {
 }
 
 macro_rules! impl_tick_filter {
-    ($name:ident, $check:ident) => {
+    ($name:ident, $check:ident, $added_only:expr) => {
         impl<T: 'static> sealed::Sealed for $name<T> {}
 
         impl<T: 'static> DataFilter for $name<T> {
@@ -557,7 +557,12 @@ macro_rules! impl_tick_filter {
             fn init_fetch<'a>(state: &Self::State, table: &'a TableAccess<'_>) -> Self::Fetch<'a> {
                 TickFilterFetch {
                     ticks: match *state {
-                        Some(id) if table.contains(id) => table.peek_ticks(id).unwrap_or(&[]),
+                        // A table whose stamp proves no row qualifies hands the
+                        // filter no ticks at all: every row fails `matches_row`
+                        // without the tick column being read.
+                        Some(id) if table.contains(id) && !table.column_clean(id, $added_only) => {
+                            table.peek_ticks(id).unwrap_or(&[])
+                        }
                         _ => &[],
                     },
                     last_run: table.last_run(),
@@ -595,8 +600,8 @@ macro_rules! impl_tick_filter {
     };
 }
 
-impl_tick_filter!(Added, is_added);
-impl_tick_filter!(Changed, is_changed);
+impl_tick_filter!(Added, is_added, true);
+impl_tick_filter!(Changed, is_changed, false);
 
 // ── Tuples ───────────────────────────────────────────────────────────
 

@@ -225,7 +225,7 @@ impl<'a, T: 'static, I: Iterator<Item = (&'a mut Archetype, Runs)>> IterMut1<'a,
             ..
         } = &mut archetype.table;
         let values = values_mut::<T>(columns.get_mut(id));
-        let tick_col = ticks_mut(ticks.get_mut(id));
+        let tick_col = ticks_mut(ticks.get_mut_at(id, self.this_run));
         let Some(runs) = runs else {
             self.rows = entities
                 .iter()
@@ -341,7 +341,7 @@ impl<'a, A: 'static, B: 'static, I: Iterator<Item = (&'a mut Archetype, Runs)>>
             ..
         } = &mut archetype.table;
         let (col_a, col_b) = columns.get_disjoint_mut(a_id, b_id);
-        let (ticks_a, ticks_b) = ticks.get_disjoint_mut(a_id, b_id);
+        let (ticks_a, ticks_b) = ticks.get_disjoint_mut_at(a_id, b_id, self.this_run);
         let values_a = values_mut::<A>(col_a);
         let values_b = values_mut::<B>(col_b);
         let ticks_a = ticks_mut(ticks_a);
@@ -481,7 +481,7 @@ impl<'a, A: 'static, B: 'static, I: Iterator<Item = (&'a mut Archetype, Runs)>>
         let (col_a, col_b) = columns.get_disjoint_mut(a_id, b_id);
         let values_a = values_mut::<A>(col_a);
         let values_b = values_ref::<B>(col_b);
-        let ticks_a = ticks_mut(ticks.get_mut(a_id));
+        let ticks_a = ticks_mut(ticks.get_mut_at(a_id, self.this_run));
         let Some(runs) = runs else {
             self.rows = entities
                 .iter()

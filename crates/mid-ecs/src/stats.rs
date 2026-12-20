@@ -16,7 +16,7 @@
 //! Per-system run times are a different thing, read from the schedule
 //! (`Schedule::system_timings`).
 
-use crate::archetype::ArchetypeId;
+use crate::archetype::{ArchetypeId, TableStamps};
 use crate::component::ComponentId;
 use crate::world::World;
 
@@ -41,6 +41,10 @@ pub struct ArchetypeStats {
     /// [`Self::component_ids`]. The compiler defines the text, so use it to
     /// show a type to a person, not to look one up.
     pub component_names: Vec<&'static str>,
+    /// The table's change stamps (gap 13): the tick of the last structure
+    /// change and, per column, the conservative added and changed ticks. See
+    /// [`crate::TableStamps`] and `World::changed_archetypes`.
+    pub stamps: TableStamps,
 }
 
 impl ArchetypeStats {

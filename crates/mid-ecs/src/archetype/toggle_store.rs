@@ -315,7 +315,13 @@ impl Archetypes {
         let Some(archetype) = self.archetypes.get_mut(location.archetype_id) else {
             return false;
         };
-        let Some(ticks) = archetype.table.ticks.get_mut(id) else {
+        // The component just appeared to queries: stamp its column added and
+        // changed (and the table's structure, since a row's visible set moved).
+        if let Some(stamp) = archetype.table.ticks.stamp(id) {
+            stamp.mark_entered(tick);
+        }
+        archetype.table.entities.mark_structure(tick);
+        let Some(ticks) = archetype.table.ticks.get_mut_at(id, tick) else {
             return false;
         };
         match ticks.as_mut_slice().get_mut(location.row) {
@@ -332,6 +338,7 @@ impl Archetypes {
     /// when the entity has the component and it was toggleable; `None`
     /// otherwise (no location, no such column, not toggleable).
     pub(crate) fn set_off(&mut self, entity: Entity, id: ComponentId, off: bool) -> Option<bool> {
+        let now = self.now;
         if !self.is_toggleable(id) {
             return None;
         }
@@ -341,6 +348,10 @@ impl Archetypes {
             return None;
         }
         let changed = archetype.table.set_off(id, location.row, off);
+        if changed {
+            // The rows a query sees in this table moved (off) or came back (on).
+            archetype.table.entities.mark_structure(now);
+        }
         if off && changed {
             self.any_off = true;
         }

@@ -11,6 +11,7 @@ mod framing;
 mod names;
 mod resources;
 mod serving;
+mod tables;
 mod toggled;
 mod watching;
 

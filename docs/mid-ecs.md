@@ -473,7 +473,10 @@ entity holds, the registry of those archetypes, and the moves of an entity betwe
 `Disabled` or `InheritedDisabled`; the query iterators skip a hidden archetype unless the query lifts
 that bit (`docs/mid-ecs-disabling.md`). Since gap 6b (2026-12-14) a table also holds, per toggleable
 column, one off bit per row (`archetype/toggle_store.rs`), and the iterators walk runs of rows
-(`archetype/toggle_match.rs`) when something a query reads is off (`docs/mid-ecs-toggle.md`). It also
+(`archetype/toggle_match.rs`) when something a query reads is off (`docs/mid-ecs-toggle.md`). Since
+gap 13 (2026-12-19) a table also keeps its change stamps (`archetype/table_stamps.rs`): the per-row ticks
+and the entity list sit behind two newtypes, so every write path stamps (`docs/mid-ecs-table-changes.md`).
+It also
 backs `World::static_component_types` and `World::entities()` (`Archetypes::entities` walks every
 table), which the reflection bridge and the editor's play-mode snapshot use. Its other behavior is
 described in the sections of the features that use it; this file's section holds only what changed
@@ -510,6 +513,21 @@ switch off behaves like a removal (hooks, observers, the removal log) and a swit
 observers, added and changed ticks). Built 2026-12-14 as gap 6b of `docs/research-ecs-comparison.md`. Lib
 tests: 1,476 (1,632 with `reflect`, 1,637 with all features); 43 doctests (46 with `reflect`); sandbox,
 rustc 1.97. Full documentation: `docs/mid-ecs-toggle.md`.
+
+### `table_stamps.rs` and `table_changes.rs`
+
+**What it does:** a table-level change counter (gap 13). Per (table, component) an `added` and a
+`changed` stamp, per table a `structure` stamp; each is a `Tick` that is never older than the newest row
+it covers, so a reader that finds a stamp not newer than its last run skips the table without reading a
+row. `query_changed`, the `Added<T>` and `Changed<T>` data filters (shared mode) and the run-time query
+do so, and `World` has `changed_archetypes::<T>`, `added_archetypes::<T>`, `structure_changed_archetypes`,
+the id-based `static_component_table_changed` and `_added`, `archetype_structure_changed` and
+`table_stamps`. A write is stamped when mutable access is handed out (conservative: a mutable query that
+writes nothing marks its table; the per-row ticks stay exact). Three C functions, `world.changed_tables`
+and the stamps in `world.stats` expose them, and the editor's refresh uses them. Built 2026-12-19 as gap
+13 of `docs/research-ecs-comparison.md`. Lib tests: 1,491 (1,647 with `reflect`, 1,652 with all
+features); 43 doctests (46 with `reflect`); sandbox, rustc 1.97. Full documentation:
+`docs/mid-ecs-table-changes.md`, sections "Storage: `archetype/table_stamps.rs`" and "API".
 
 ### `stats.rs`
 

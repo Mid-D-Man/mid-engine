@@ -202,10 +202,13 @@ impl<'w> TableAccess<'w> {
                 self.columns.push((id, slot));
             }
         }
-        for (id, column_ticks) in ticks.iter_mut() {
+        for (id, column_ticks, stamp) in ticks.iter_mut_stamped() {
             if let Some(&(_, written, ticked)) = plan.iter().find(|(planned, _, _)| *planned == id)
             {
                 if written {
+                    if let Some(stamp) = stamp {
+                        stamp.mark_changed(self.this_run);
+                    }
                     self.ticks
                         .push((id, TickSlot::Mut(Some(column_ticks.as_mut_slice()))));
                 } else if ticked {
@@ -253,6 +256,9 @@ impl<'w> TableAccess<'w> {
             if let Some(&(_, written, ticked)) = plan.iter().find(|(planned, _, _)| *planned == id)
             {
                 if written {
+                    if let Some(stamp) = archetype.table.ticks.stamp(id) {
+                        stamp.mark_changed(self.this_run);
+                    }
                     // SAFETY: as above, for the tick slice.
                     let ticks = unsafe { column_ticks.get_mut_unchecked() };
                     self.ticks
@@ -386,6 +392,24 @@ impl<'w> TableAccess<'w> {
     #[inline]
     pub(crate) fn last_run(&self) -> Tick {
         self.last_run
+    }
+
+    /// Whether the table's stamp *proves* that no row of `id` was added
+    /// (`added_only`) or added-or-changed after [`Self::last_run`]. Shared
+    /// access only: an exclusive access does not hold the table, so it
+    /// answers `false` ("cannot say") and the rows are checked one by one.
+    /// See `archetype/table_stamps.rs`.
+    #[inline]
+    pub(crate) fn column_clean(&self, id: ComponentId, added_only: bool) -> bool {
+        let Some(stamp) = self.table.and_then(|table| table.ticks.stamp(id)) else {
+            return false;
+        };
+        let tick = if added_only {
+            stamp.added()
+        } else {
+            stamp.changed()
+        };
+        !tick.is_newer_than(self.last_run, self.this_run)
     }
 
     /// The Sparse Shell, for a filter's per-row membership test.
@@ -1187,6 +1211,7 @@ impl<'w, Q: QueryData, F: DataFilter> Iterator for QueryBatch<'w, Q, F> {
 unsafe fn capture_written(
     archetype: &Archetype,
     plan: &[(ComponentId, bool, bool)],
+    this_run: Tick,
 ) -> (Vec<(ComponentId, RawColumn)>, Vec<(ComponentId, RawTicks)>) {
     let mut columns = Vec::new();
     let mut ticks = Vec::new();
@@ -1202,6 +1227,11 @@ unsafe fn capture_written(
             columns.push((id, raw));
         }
         if let Some(column_ticks) = archetype.table.ticks.get(id) {
+            // The one single-threaded point of a parallel query: mark the
+            // column changed here, once, before the windows are cut.
+            if let Some(stamp) = archetype.table.ticks.stamp(id) {
+                stamp.mark_changed(this_run);
+            }
             // SAFETY: as above, for the tick column.
             let vec = unsafe { column_ticks.get_mut_unchecked() };
             ticks.push((
@@ -1280,7 +1310,7 @@ impl Archetypes {
                 let (written, written_ticks) = captured[spec.archetype]
                     .get_or_insert_with(|| {
                         // SAFETY: this function's contract.
-                        unsafe { capture_written(archetype, &plan) }
+                        unsafe { capture_written(archetype, &plan, this_run) }
                     })
                     .clone();
                 windows.push(WindowDesc {
@@ -1443,7 +1473,7 @@ impl Archetypes {
         F::collect_tick_reads(&filter, &mut filter_ticks);
         let plan = build_plan(&entries, &filter_ticks);
         // SAFETY: this function's contract.
-        let (written, written_ticks) = unsafe { capture_written(archetype, &plan) };
+        let (written, written_ticks) = unsafe { capture_written(archetype, &plan, this_run) };
         let window = WindowDesc {
             archetype,
             rows: row..row + 1,
@@ -1678,7 +1708,7 @@ mod tests {
         // A written, B read (with its ticks).
         let plan = vec![(id_a, true, false), (id_b, false, true)];
         // SAFETY: `world` is not touched again until `table` is dropped.
-        let (written, written_ticks) = unsafe { capture_written(archetype, &plan) };
+        let (written, written_ticks) = unsafe { capture_written(archetype, &plan, Tick::new(1)) };
         let desc = WindowDesc {
             archetype,
             rows,

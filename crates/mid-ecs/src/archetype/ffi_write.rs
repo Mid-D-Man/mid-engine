@@ -39,9 +39,7 @@ use std::mem::size_of;
 
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
-use super::{
-    ensure_column, ensure_ticks, Archetype, ArchetypeId, Archetypes, EntityLocation, Table,
-};
+use super::{ensure_column, Archetype, ArchetypeId, Archetypes, EntityLocation, Table};
 use crate::component::ComponentId;
 use crate::tick::{ComponentTicks, Tick};
 use crate::world::Entity;
@@ -225,12 +223,10 @@ where
         .downcast_mut::<Vec<T>>()
         .expect("column type must match component_id's T")
         .push(value);
-    ensure_ticks(&mut table.ticks, component_id);
+    table.ticks.ensure(component_id);
     table
         .ticks
-        .get_mut(component_id)
-        .expect("just ensured present")
-        .push(ComponentTicks::new(tick));
+        .push(component_id, ComponentTicks::new(tick), tick);
     true
 }
 
@@ -300,7 +296,7 @@ impl Archetypes {
         let Table { columns, ticks, .. } = table;
         match columns.get_mut(component_id) {
             Some(column) => {
-                if let Some(row_ticks) = ticks.get_mut(component_id) {
+                if let Some(row_ticks) = ticks.get_mut_at(component_id, this_run) {
                     for stamp in row_ticks.iter_mut() {
                         stamp.changed = this_run;
                     }
@@ -351,7 +347,7 @@ impl Archetypes {
             "a located entity's row exists in each of its archetype's columns"
         );
         if let Some(stamp) = ticks
-            .get_mut(component_id)
+            .get_mut_at(component_id, this_run)
             .and_then(|row_ticks| row_ticks.as_mut_slice().get_mut(location.row))
         {
             stamp.changed = this_run;
@@ -402,7 +398,7 @@ impl Archetypes {
             "a located entity's row exists in each of its archetype's columns"
         );
         if let Some(stamp) = ticks
-            .get_mut(component_id)
+            .get_mut_at(component_id, this_run)
             .and_then(|row_ticks| row_ticks.as_mut_slice().get_mut(location.row))
         {
             stamp.changed = this_run;
@@ -489,6 +485,7 @@ impl Archetypes {
     /// `bundle_ops_match_the_typed_bundles_step_for_step` keep it in step
     /// with both.
     pub(crate) fn remove_many_dropping(&mut self, entity: Entity, ids: &[ComponentId]) -> bool {
+        let now = self.now;
         let Some(&from_location) = self.locations.get(entity) else {
             return false;
         };
@@ -516,15 +513,13 @@ impl Archetypes {
                 from_archetype
                     .table
                     .ticks
-                    .get_mut(comp)
-                    .expect("ensure_ticks always keeps ticks alongside its column")
-                    .swap_remove(from_location.row);
+                    .swap_remove(comp, from_location.row);
                 continue;
             }
             ensure_column(&mut to_archetype.table.columns, comp, || {
                 column.new_same_type()
             });
-            ensure_ticks(&mut to_archetype.table.ticks, comp);
+            to_archetype.table.ticks.ensure(comp);
             let dest = to_archetype
                 .table
                 .columns
@@ -534,26 +529,19 @@ impl Archetypes {
             let moved_ticks = from_archetype
                 .table
                 .ticks
-                .get_mut(comp)
-                .expect("ensure_ticks always keeps ticks alongside its column")
-                .swap_remove(from_location.row);
-            to_archetype
-                .table
-                .ticks
-                .get_mut(comp)
-                .expect("just ensured present")
-                .push(moved_ticks);
+                .swap_remove(comp, from_location.row);
+            to_archetype.table.ticks.push(comp, moved_ticks, now);
         }
         let old_last = from_archetype.table.entities.len() - 1;
         let toggles = from_archetype
             .table
             .take_toggles(from_location.row, old_last);
-        from_archetype.table.entities.swap_remove(from_location.row);
+        from_archetype.table.entities.leave(from_location.row, now);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
-        to_archetype.table.entities.push(entity);
+        to_archetype.table.entities.enter(entity, now);
         to_archetype.table.put_toggles(new_row, toggles);
 
         self.locations.insert(
@@ -651,7 +639,7 @@ impl Archetypes {
             ensure_column(&mut to_archetype.table.columns, comp, || {
                 column.new_same_type()
             });
-            ensure_ticks(&mut to_archetype.table.ticks, comp);
+            to_archetype.table.ticks.ensure(comp);
             let dest = to_archetype
                 .table
                 .columns
@@ -661,26 +649,22 @@ impl Archetypes {
             let moved_ticks = from_archetype
                 .table
                 .ticks
-                .get_mut(comp)
-                .expect("ensure_ticks always keeps ticks alongside its column")
-                .swap_remove(from_location.row);
-            to_archetype
-                .table
-                .ticks
-                .get_mut(comp)
-                .expect("just ensured present")
-                .push(moved_ticks);
+                .swap_remove(comp, from_location.row);
+            to_archetype.table.ticks.push(comp, moved_ticks, this_run);
         }
         let old_last = from_archetype.table.entities.len() - 1;
         let toggles = from_archetype
             .table
             .take_toggles(from_location.row, old_last);
-        from_archetype.table.entities.swap_remove(from_location.row);
+        from_archetype
+            .table
+            .entities
+            .leave(from_location.row, this_run);
         let swapped_entity = (from_location.row != old_last)
             .then(|| from_archetype.table.entities[from_location.row]);
 
         let new_row = to_archetype.table.entities.len();
-        to_archetype.table.entities.push(entity);
+        to_archetype.table.entities.enter(entity, this_run);
         to_archetype.table.put_toggles(new_row, toggles);
         for ((id, bytes), writer) in entries.iter().zip(&writers) {
             assert!(

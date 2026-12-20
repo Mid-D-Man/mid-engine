@@ -533,6 +533,13 @@ impl World {
         added_only: bool,
     ) -> Vec<u32> {
         let this_run = self.change_tick();
+        if self
+            .archetypes
+            .column_dirty(archetype, component, since, this_run, added_only)
+            == Some(false)
+        {
+            return Vec::new();
+        }
         self.archetypes
             .ticks_in(archetype, component)
             .map(|ticks| {
