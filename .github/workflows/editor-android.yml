@@ -64,7 +64,7 @@ jobs:
 
       # The fonts file the phone loads: the reader, the load into a text handle, and the C call (mid_cpu_text_load_fonts) with the shipped
       # apps/editor-android/assets/fonts/fonts.mdix read by DixScript. DixScript 1.0.0 needs rustc 1.85, which stable has.
-      - name: Tests (the .mdix fonts file: reader, load into a text handle, the C call)
+      - name: Tests (the .mdix fonts file - reader, load into a text handle, the C call)
         run: cargo test -p mid-text-mdix -p mid-paint-cpu -p mid-paint-cpu-ffi --features mid-paint-cpu-ffi/mdix --no-fail-fast
 
       - name: Tests (host, scalar math backend, the one 32-bit ARM uses)
