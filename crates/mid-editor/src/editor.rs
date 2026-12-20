@@ -8,7 +8,7 @@
 use std::any::TypeId;
 use std::time::Instant;
 
-use mid_ui::{draw, layout, Color32, DrawCmd, Flow, NodeId, Size, Sizing, Style, Tree};
+use mid_ui::{draw, layout, Color32, DrawCmd, Flow, Insets, NodeId, Size, Sizing, Style, Tree};
 
 use crate::camera::Area;
 use crate::input::{Gesture, Phase, Tracker};
@@ -19,17 +19,40 @@ use crate::viewport::{Viewport, SELECTED};
 use crate::world::{EditorWorld, HierarchyRow};
 use mid_ecs::Entity;
 
-const BG: u32 = rgba(0x1B, 0x1B, 0x1F, 0xFF);
-const BAR: u32 = rgba(0x26, 0x26, 0x2C, 0xFF);
-const VIEW_BG: u32 = rgba(0x15, 0x16, 0x1A, 0xFF);
-const PANEL: u32 = rgba(0x20, 0x20, 0x25, 0xFF);
-const BUTTON: u32 = rgba(0x33, 0x33, 0x3C, 0xFF);
-const ACTIVE: u32 = rgba(0x3D, 0x5A, 0x99, 0xFF);
-const ROW_SELECTED: u32 = rgba(0x3D, 0x5A, 0x99, 0xB0);
-const TEXT: u32 = rgba(0xE6, 0xE6, 0xEA, 0xFF);
-const DIM: u32 = rgba(0x9A, 0x9A, 0xA5, 0xFF);
+// The look follows the flecs explorer: a near-black window, grey-blue cards with rounded corners and a gap between them, a dark blue
+// selected row, dark input fields with green numbers. The values are sampled from a screenshot of it (docs/mid-editor.md, "The look").
+const BG: u32 = rgba(0x16, 0x19, 0x1D, 0xFF);
+const BAR: u32 = rgba(0x25, 0x29, 0x2D, 0xFF);
+const VIEW_BG: u32 = rgba(0x10, 0x12, 0x15, 0xFF);
+const PANEL: u32 = rgba(0x25, 0x29, 0x2D, 0xFF);
+const BUTTON: u32 = rgba(0x33, 0x38, 0x3E, 0xFF);
+/// The dark box a value sits in.
+const FIELD: u32 = rgba(0x1C, 0x1E, 0x21, 0xFF);
+const ACTIVE: u32 = rgba(0x1C, 0x4A, 0x96, 0xFF);
+const ROW_SELECTED: u32 = rgba(0x12, 0x33, 0x6A, 0xFF);
+const TEXT: u32 = rgba(0xE3, 0xE9, 0xED, 0xFF);
+const DIM: u32 = rgba(0x8E, 0x99, 0x9F, 0xFF);
 /// A row or title of an entity that is disabled: dimmer than [`DIM`].
-const DISABLED_TEXT: u32 = rgba(0x6A, 0x6A, 0x74, 0xFF);
+const DISABLED_TEXT: u32 = rgba(0x5D, 0x67, 0x6D, 0xFF);
+/// A number in a value field.
+const VALUE: u32 = rgba(0xB4, 0xE1, 0xC0, 0xFF);
+/// The tags at the ends of the status bar.
+const TAG: u32 = rgba(0x3E, 0x68, 0x52, 0xFF);
+const TAG_TEXT: u32 = rgba(0xE9, 0xED, 0xF2, 0xFF);
+/// The dot before an entity in the hierarchy: on, selected.
+const DOT_ON: u32 = rgba(0x65, 0xB7, 0x87, 0xFF);
+const DOT_SELECTED: u32 = rgba(0xDC, 0xDE, 0xE3, 0xFF);
+
+/// The window's padding and the space between cards, in UI units.
+const CARD_GAP: f32 = 6.0;
+/// The corner radius of a card, a button and a row, in UI units.
+const CARD_RADIUS: f32 = 10.0;
+const BUTTON_RADIUS: f32 = 8.0;
+const ROW_RADIUS: f32 = 6.0;
+/// How far a row or a header bar stands in from the edge of its card, in UI units.
+const ROW_INSET: f32 = 6.0;
+/// The height of the status bar, in UI units.
+const STATUS_HEIGHT: f32 = 26.0;
 
 /// Pixels per UI unit for a screen whose short side is 411 pixels. A Galaxy
 /// A13 is 1080 pixels across, so a unit is about 2.6 pixels there, close to
@@ -99,6 +122,8 @@ pub struct Areas {
     pub tabs: Area,
     /// The panel under (or beside) the viewport.
     pub panel: Area,
+    /// The status bar along the bottom.
+    pub status: Area,
 }
 
 #[derive(Clone, Copy)]
@@ -107,6 +132,7 @@ struct Ids {
     viewport: NodeId,
     tabs: NodeId,
     panel: NodeId,
+    status: NodeId,
 }
 
 /// A small drawing context: where to paint, how to measure text, where taps land.
@@ -146,11 +172,40 @@ impl Ui<'_> {
             a.w,
             a.h,
             if active { ACTIVE } else { BUTTON },
-            8.0 * self.unit,
+            BUTTON_RADIUS * self.unit,
         );
         self.centered(a, 15.0 * self.unit, TEXT, label);
         self.hot.push((a, action));
     }
+
+    /// A tab: a blue pill when it is the one showing, plain text when not.
+    fn tab(&mut self, a: Area, label: &str, active: bool, action: Action) {
+        if active {
+            self.out.rect(a.x, a.y, a.w, a.h, ROW_SELECTED, BUTTON_RADIUS * self.unit);
+        }
+        self.centered(a, 15.0 * self.unit, if active { TEXT } else { DIM }, label);
+        self.hot.push((a, action));
+    }
+
+    /// A read-only value in its dark box: green when it is a number or a list of numbers.
+    fn field(&mut self, a: Area, size: f32, dim: bool, s: &str) {
+        self.out.rect(a.x, a.y, a.w, a.h, FIELD, 4.0 * self.unit);
+        let pad = 8.0 * self.unit;
+        let color = match (dim, looks_numeric(s)) {
+            (true, _) => DISABLED_TEXT,
+            (false, true) => VALUE,
+            (false, false) => TEXT,
+        };
+        let shown = fit(self.measure, s, size, (a.w - 2.0 * pad).max(0.0));
+        self.out.text(a.x + pad, a.y + (a.h - size) * 0.5, size, color, &shown);
+    }
+}
+
+/// Whether a value reads as a number or a list of them ("1.00, 0.00, -2"): digits and the characters that go between them.
+fn looks_numeric(s: &str) -> bool {
+    let s = s.strip_prefix("pos ").unwrap_or(s);
+    s.chars().any(|c| c.is_ascii_digit())
+        && s.chars().all(|c| c.is_ascii_digit() || " .,-+eE()x".contains(c))
 }
 
 fn area_of(tree: &Tree<f32>, id: NodeId) -> Area {
@@ -255,9 +310,14 @@ impl Editor {
 
     fn build_tree(w: f32, h: f32, unit: f32) -> (Tree<f32>, Ids) {
         let fill = |weight: f32| Sizing::Fill(weight);
+        let gap = CARD_GAP * unit;
+        let radius = CARD_RADIUS * unit;
+        // The window: padding and a gap that show its color between the cards.
         let mut tree = Tree::new(Style {
             flow: Flow::Column,
             background: color(BG),
+            padding: Insets::all(gap),
+            gap,
             ..Style::default()
         });
         let root = tree.root();
@@ -267,6 +327,7 @@ impl Editor {
                 Style {
                     height: Sizing::Fixed(56.0 * unit),
                     background: color(BAR),
+                    radius,
                     ..Style::default()
                 },
             )
@@ -279,6 +340,7 @@ impl Editor {
                     Style {
                         height: fill(3.0),
                         background: color(VIEW_BG),
+                        radius,
                         ..Style::default()
                     },
                 )
@@ -289,6 +351,7 @@ impl Editor {
                     Style {
                         height: Sizing::Fixed(56.0 * unit),
                         background: color(BAR),
+                        radius,
                         ..Style::default()
                     },
                 )
@@ -299,6 +362,7 @@ impl Editor {
                     Style {
                         height: fill(2.0),
                         background: color(PANEL),
+                        radius,
                         ..Style::default()
                     },
                 )
@@ -309,6 +373,7 @@ impl Editor {
                     root,
                     Style {
                         flow: Flow::Row,
+                        gap,
                         ..Style::default()
                     },
                 )
@@ -319,6 +384,7 @@ impl Editor {
                     Style {
                         width: fill(3.0),
                         background: color(VIEW_BG),
+                        radius,
                         ..Style::default()
                     },
                 )
@@ -329,6 +395,7 @@ impl Editor {
                     Style {
                         width: fill(2.0),
                         flow: Flow::Column,
+                        gap,
                         ..Style::default()
                     },
                 )
@@ -339,6 +406,7 @@ impl Editor {
                     Style {
                         height: Sizing::Fixed(56.0 * unit),
                         background: color(BAR),
+                        radius,
                         ..Style::default()
                     },
                 )
@@ -348,11 +416,22 @@ impl Editor {
                     side,
                     Style {
                         background: color(PANEL),
+                        radius,
                         ..Style::default()
                     },
                 )
                 .expect("side exists");
         }
+        // The status bar has no card of its own: its tags and text sit on the window.
+        let status = tree
+            .add_child(
+                root,
+                Style {
+                    height: Sizing::Fixed(STATUS_HEIGHT * unit),
+                    ..Style::default()
+                },
+            )
+            .expect("root exists");
         layout::compute(&mut tree, Size::new(w, h));
         (
             tree,
@@ -361,6 +440,7 @@ impl Editor {
                 viewport,
                 tabs,
                 panel,
+                status,
             },
         )
     }
@@ -597,6 +677,7 @@ impl Editor {
             viewport: area_of(&self.tree, self.ids.viewport),
             tabs: area_of(&self.tree, self.ids.tabs),
             panel: area_of(&self.tree, self.ids.panel),
+            status: area_of(&self.tree, self.ids.status),
         }
     }
 
@@ -668,6 +749,7 @@ impl Editor {
             viewport: area_of(&self.tree, self.ids.viewport),
             tabs: area_of(&self.tree, self.ids.tabs),
             panel: area_of(&self.tree, self.ids.panel),
+            status: area_of(&self.tree, self.ids.status),
         };
 
         // The viewport, clipped to its own rectangle.
@@ -751,29 +833,18 @@ impl Editor {
             }
             let _ = extra;
         }
-        let ver = format!("v{}", self.version);
-        let vw = ui.measure.width(&ver, 12.0 * u);
-        if x + vw + gap < top.x + top.w {
-            ui.text(
-                top.x + top.w - vw - gap,
-                top.y + (top.h - 12.0 * u) * 0.5,
-                12.0 * u,
-                DIM,
-                &ver,
-            );
-        }
 
         // The tab strip.
         let tabs = areas.tabs;
-        let tw = tabs.w / Tab::ALL.len() as f32;
+        let tw = (tabs.w - 8.0 * u) / Tab::ALL.len() as f32;
         for (i, t) in Tab::ALL.iter().enumerate() {
             let a = Area {
-                x: tabs.x + tw * i as f32 + u,
+                x: tabs.x + 4.0 * u + tw * i as f32 + u,
                 y: tabs.y + 4.0 * u,
                 w: tw - 2.0 * u,
                 h: tabs.h - 8.0 * u,
             };
-            ui.button(a, t.label(), self.tab == *t, Action::SetTab(*t));
+            ui.tab(a, t.label(), self.tab == *t, Action::SetTab(*t));
         }
 
         // The panel.
@@ -811,22 +882,43 @@ impl Editor {
                 self.world.hierarchy_rows(first, shown, &mut self.rows);
                 for (i, r) in self.rows.iter().enumerate() {
                     let row = Area {
-                        x: p.x + u,
+                        x: p.x + ROW_INSET * u,
                         y: top + rh * i as f32,
-                        w: p.w - 2.0 * u,
+                        w: p.w - 2.0 * ROW_INSET * u,
                         h: rh,
                     };
-                    if self.selected == Some(r.entity) {
-                        ui.out
-                            .rect(row.x, row.y, row.w, row.h, ROW_SELECTED, 6.0 * u);
+                    let selected = self.selected == Some(r.entity);
+                    if selected {
+                        ui.out.rect(
+                            row.x,
+                            row.y,
+                            row.w,
+                            row.h,
+                            ROW_SELECTED,
+                            ROW_RADIUS * u,
+                        );
                     }
                     let indent = 16.0 * u * r.depth.min(8) as f32;
+                    // The dot says what the row is: green on, white selected, grey disabled.
+                    let dot = 8.0 * u;
+                    ui.out.rect(
+                        inner.x + indent + 2.0 * u,
+                        row.y + (rh - dot) * 0.5,
+                        dot,
+                        dot,
+                        match (r.disabled, selected) {
+                            (true, _) => DISABLED_TEXT,
+                            (false, true) => DOT_SELECTED,
+                            (false, false) => DOT_ON,
+                        },
+                        dot * 0.5,
+                    );
                     ui.text_fit(
-                        inner.x + indent,
+                        inner.x + indent + 18.0 * u,
                         row.y + (rh - ts) * 0.5,
                         ts,
                         if r.disabled { DISABLED_TEXT } else { TEXT },
-                        inner.w - indent,
+                        inner.w - indent - 18.0 * u,
                         &self.world.name_of(r.entity),
                     );
                     ui.hot.push((row, Action::Select(r.entity)));
@@ -880,7 +972,14 @@ impl Editor {
                         for (i, row) in rows.iter().enumerate().skip(first).take(visible) {
                             let y = top + rh * (i - first) as f32;
                             if row.header {
-                                ui.out.rect(p.x + u, y, p.w - 2.0 * u, rh, BUTTON, 4.0 * u);
+                                ui.out.rect(
+                                    p.x + ROW_INSET * u,
+                                    y,
+                                    p.w - 2.0 * ROW_INSET * u,
+                                    rh,
+                                    BUTTON,
+                                    ROW_RADIUS * u,
+                                );
                             }
                             // A component that can be switched off has a
                             // checkbox at the right end of its line, and the
@@ -890,7 +989,7 @@ impl Editor {
                             let check = row.toggle.map(|t| {
                                 (
                                     Area {
-                                        x: p.x + p.w - u - rh,
+                                        x: p.x + p.w - ROW_INSET * u - rh,
                                         y,
                                         w: rh,
                                         h: rh,
@@ -915,8 +1014,13 @@ impl Editor {
                             ui.text_fit(x, ty, ts, label_color, label_w, &row.label);
                             if !row.text.is_empty() {
                                 let w = (right - value_x).max(0.0);
-                                let value_color = if off { DISABLED_TEXT } else { TEXT };
-                                ui.text_fit(value_x, ty, ts, value_color, w, &row.text);
+                                let field = Area {
+                                    x: value_x - 6.0 * u,
+                                    y: y + 3.0 * u,
+                                    w: w + 6.0 * u,
+                                    h: rh - 6.0 * u,
+                                };
+                                ui.field(field, ts, off, &row.text);
                             }
                             if let Some((hit, t)) = check {
                                 let side = 18.0 * u;
@@ -1046,6 +1150,25 @@ impl Editor {
             }
         }
         ui.out.pop_clip();
+
+        // The status bar: what is in the scene at the left, the version in the middle, what the editor is doing at the right.
+        let st = areas.status;
+        let tag_size = 12.0 * u;
+        let tag_h = (st.h - 6.0 * u).max(0.0);
+        let tag_y = st.y + (st.h - tag_h) * 0.5;
+        let left = format!("{} entities", self.world.row_count());
+        let right = if self.mode == Mode::Play { "playing" } else { "editing" };
+        let lw = ui.measure.width(&left, tag_size) + 16.0 * u;
+        let rw = ui.measure.width(right, tag_size) + 16.0 * u;
+        let ver = format!("v{}", self.version);
+        let vw = ui.measure.width(&ver, tag_size);
+        ui.out.rect(st.x, tag_y, lw, tag_h, TAG, 4.0 * u);
+        ui.centered(Area { x: st.x, y: tag_y, w: lw, h: tag_h }, tag_size, TAG_TEXT, &left);
+        ui.out.rect(st.x + st.w - rw, tag_y, rw, tag_h, TAG, 4.0 * u);
+        ui.centered(Area { x: st.x + st.w - rw, y: tag_y, w: rw, h: tag_h }, tag_size, TAG_TEXT, right);
+        if lw + vw + rw + 24.0 * u < st.w {
+            ui.text(st.x + (st.w - vw) * 0.5, st.y + (st.h - tag_size) * 0.5, tag_size, DIM, &ver);
+        }
 
         // The selection color is part of the legend of the viewport.
         let _ = SELECTED;

@@ -1,7 +1,7 @@
 //! The editor through its public interface, as a host uses it.
 
 use mid_editor::camera::{Area, Perspective};
-use mid_editor::paint::{KIND_POP_CLIP, KIND_PUSH_CLIP, KIND_TEXT};
+use mid_editor::paint::{KIND_POP_CLIP, KIND_PUSH_CLIP, KIND_RECT, KIND_TEXT};
 use mid_editor::text::TextMeasure;
 use mid_editor::{Editor, FixedWidth, Mode, Phase, Tab};
 
@@ -92,20 +92,21 @@ fn texts(e: &Editor) -> Vec<String> {
 }
 
 #[test]
-fn portrait_stacks_top_bar_viewport_tabs_and_panel_without_overlap() {
+fn portrait_stacks_top_bar_viewport_tabs_and_panel_as_cards_with_a_gap_and_a_status_bar_below() {
     let e = editor(W, H);
     let a = e.areas();
-    assert_eq!(a.top.y, 0.0);
-    assert!((a.top.y + a.top.h - a.viewport.y).abs() < 0.01);
-    assert!((a.viewport.y + a.viewport.h - a.tabs.y).abs() < 0.01);
-    assert!((a.tabs.y + a.tabs.h - a.panel.y).abs() < 0.01);
-    assert!((a.panel.y + a.panel.h - H).abs() < 0.01);
+    let g = 6.0 * e.unit();
+    assert!((a.top.y - g).abs() < 0.01, "the window's padding above the top bar");
+    for (above, below) in [(a.top, a.viewport), (a.viewport, a.tabs), (a.tabs, a.panel), (a.panel, a.status)] {
+        assert!((above.y + above.h + g - below.y).abs() < 0.01, "a gap of one unit step between {above:?} and {below:?}");
+    }
+    assert!((a.status.y + a.status.h + g - H).abs() < 0.01, "the window's padding below the status bar");
     assert!(
         a.viewport.h > a.panel.h,
         "the viewport is the larger of the two"
     );
-    for r in [a.top, a.viewport, a.tabs, a.panel] {
-        assert_eq!((r.x, r.w), (0.0, W));
+    for r in [a.top, a.viewport, a.tabs, a.panel, a.status] {
+        assert!((r.x - g).abs() < 0.01 && (r.w - (W - 2.0 * g)).abs() < 0.01, "{r:?} stands in by the padding on both sides");
     }
     assert!((e.unit() - W / 411.0).abs() < 1e-4);
 }
@@ -114,10 +115,14 @@ fn portrait_stacks_top_bar_viewport_tabs_and_panel_without_overlap() {
 fn landscape_puts_the_viewport_beside_the_panel() {
     let e = editor(H, W);
     let a = e.areas();
-    assert!(a.viewport.x == 0.0 && a.panel.x >= a.viewport.x + a.viewport.w - 0.01);
+    let g = 6.0 * e.unit();
+    assert!((a.viewport.x - g).abs() < 0.01, "the window's padding at the left");
+    assert!((a.panel.x - (a.viewport.x + a.viewport.w + g)).abs() < 0.01, "a gap between the viewport and the panel");
     assert!(a.panel.x == a.tabs.x);
-    assert!((a.tabs.y + a.tabs.h - a.panel.y).abs() < 0.01);
-    assert!((a.viewport.y - a.top.h).abs() < 0.01);
+    assert!((a.tabs.y + a.tabs.h + g - a.panel.y).abs() < 0.01);
+    assert!((a.viewport.y - (a.top.y + a.top.h + g)).abs() < 0.01);
+    assert!((a.status.y + a.status.h + g - W).abs() < 0.01, "the status bar runs under both columns, at the bottom");
+    assert!((a.status.x - g).abs() < 0.01 && (a.status.w - (H - 2.0 * g)).abs() < 0.01);
 }
 
 #[test]
@@ -848,7 +853,7 @@ fn title_color(e: &Editor, name: &str) -> Option<u32> {
 #[test]
 fn the_inspector_title_is_dimmed_for_a_cube_that_is_disabled_in_any_way() {
     use mid_editor::paint::rgba;
-    let dim = rgba(0x6A, 0x6A, 0x74, 0xFF);
+    let dim = rgba(0x5D, 0x67, 0x6D, 0xFF);
     let mut e = editor(W, H);
     select_and_open_inspector(&mut e, "Cube.002");
     let normal = title_color(&e, "Cube.002").unwrap();
@@ -871,4 +876,154 @@ fn the_inspector_title_is_dimmed_for_a_cube_that_is_disabled_in_any_way() {
         Some(normal),
         "a sibling is untouched"
     );
+}
+
+// ---- The look: cards, status bar, dots, value fields ----
+
+/// The text items of the paint list with their color and position.
+fn text_items(e: &Editor) -> Vec<(String, u32, f32, f32)> {
+    let p = e.paint();
+    p.items
+        .iter()
+        .filter(|i| i.kind == KIND_TEXT)
+        .filter_map(|i| p.text_of(i).map(|t| (t.to_string(), i.color, i.a, i.b)))
+        .collect()
+}
+
+/// The rectangles of the paint list that are exactly `color`, as (x, y, w, h, radius).
+fn rects_of(e: &Editor, color: u32) -> Vec<(f32, f32, f32, f32, f32)> {
+    e.paint()
+        .items
+        .iter()
+        .filter(|i| i.kind == KIND_RECT && i.color == color)
+        .map(|i| (i.a, i.b, i.c, i.d, i.extra))
+        .collect()
+}
+
+#[test]
+fn the_regions_are_rounded_cards_on_the_window_color() {
+    use mid_editor::paint::rgba;
+    let e = editor(W, H);
+    let a = e.areas();
+    let u = e.unit();
+    let card = rgba(0x25, 0x29, 0x2D, 0xFF);
+    let cards = rects_of(&e, card);
+    for (name, r) in [("top bar", a.top), ("tab strip", a.tabs), ("panel", a.panel)] {
+        assert!(
+            cards.iter().any(|c| (c.0 - r.x).abs() < 0.01 && (c.1 - r.y).abs() < 0.01 && (c.2 - r.w).abs() < 0.01 && (c.3 - r.h).abs() < 0.01 && (c.4 - 10.0 * u).abs() < 0.01),
+            "the {name} is a card with a corner radius of 10 units"
+        );
+    }
+    assert!(rects_of(&e, rgba(0x16, 0x19, 0x1D, 0xFF)).iter().any(|w| w.2 >= W - 0.01 && w.3 >= H - 0.01), "the window is painted behind the cards");
+}
+
+#[test]
+fn the_status_bar_shows_the_entity_count_the_version_and_what_the_editor_is_doing() {
+    let mut e = editor(W, H);
+    e.set_version("1.2.3");
+    e.frame(0.016);
+    let st = e.areas().status;
+    let inside = |y: f32| y >= st.y && y <= st.y + st.h;
+    let items = text_items(&e);
+    let find = |s: &str| items.iter().find(|t| t.0 == s).cloned();
+    let count = items.iter().find(|t| t.0.ends_with(" entities")).expect("the entity count tag");
+    assert!(inside(count.3) && count.2 < st.x + st.w * 0.3, "the count is a tag at the left: {count:?}");
+    let editing = find("editing").expect("the mode tag");
+    assert!(inside(editing.3) && editing.2 > st.x + st.w * 0.6, "the mode is a tag at the right: {editing:?}");
+    let ver = find("v1.2.3").expect("the version");
+    assert!(inside(ver.3) && ver.2 > count.2 && ver.2 < editing.2, "the version is between the tags: {ver:?}");
+    tap_text(&mut e, "Play");
+    assert!(find_text(&e, "playing").is_some() && find_text(&e, "editing").is_none());
+}
+
+#[test]
+fn the_status_bar_takes_no_taps() {
+    let mut e = editor(W, H);
+    let st = e.areas().status;
+    let before = e.paint().items.len();
+    tap(&mut e, st.x + st.w * 0.5, st.y + st.h * 0.5);
+    tap(&mut e, st.x + 20.0, st.y + st.h * 0.5);
+    assert_eq!(e.mode(), Mode::Edit);
+    assert_eq!(e.paint().items.len(), before);
+}
+
+#[test]
+fn each_hierarchy_row_has_a_dot_green_when_on_white_when_selected_and_grey_when_disabled() {
+    use mid_editor::paint::rgba;
+    let on = rgba(0x65, 0xB7, 0x87, 0xFF);
+    let selected = rgba(0xDC, 0xDE, 0xE3, 0xFF);
+    let grey = rgba(0x5D, 0x67, 0x6D, 0xFF);
+    let round = |r: &(f32, f32, f32, f32, f32)| (r.4 - r.2 * 0.5).abs() < 0.01 && (r.2 - r.3).abs() < 0.01;
+    let mut e = editor(W, H);
+    let visible_rows = |e: &Editor| text_items(e).iter().filter(|t| t.0.starts_with("Cube")).count();
+    let rows = visible_rows(&e);
+    assert!(rows >= 3, "the test screen shows several rows");
+    let dots = |e: &Editor, c: u32| rects_of(e, c).into_iter().filter(round).count();
+    assert_eq!(dots(&e, on), rows, "an on dot for every visible row");
+    assert_eq!(dots(&e, selected) + dots(&e, grey), 0);
+
+    tap_text(&mut e, "Cube.001");
+    assert_eq!(dots(&e, selected), 1, "the selected row's dot is white");
+    assert_eq!(dots(&e, on), rows - 1);
+    let dot = rects_of(&e, selected).into_iter().find(round).unwrap();
+    let name = find_text(&e, "Cube.001").unwrap();
+    assert!(dot.0 + dot.2 <= name.0 && (dot.1 + dot.3 * 0.5 - (name.1 + 8.0 * e.unit())).abs() < 4.0 * e.unit(), "the dot is left of the name, on its line: {dot:?} {name:?}");
+
+    select_and_open_inspector(&mut e, "Cube.002");
+    tap_text(&mut e, "Disable");
+    tap_text(&mut e, "Hierarchy");
+    // Disabling a cube dims its children too, so the grey dots are the rows whose names are dimmed.
+    let dimmed = text_items(&e).iter().filter(|t| t.0.starts_with("Cube") && t.1 == grey).count();
+    assert!(dimmed >= 1);
+    assert_eq!(dots(&e, grey), dimmed, "a disabled row's dot is grey");
+}
+
+#[test]
+fn the_selected_row_is_a_dark_blue_pill_standing_in_from_the_card_edge() {
+    use mid_editor::paint::rgba;
+    let mut e = editor(W, H);
+    tap_text(&mut e, "Cube.001");
+    let pills = rects_of(&e, rgba(0x12, 0x33, 0x6A, 0xFF));
+    let p = e.areas().panel;
+    let u = e.unit();
+    let row = pills.iter().find(|r| r.1 >= p.y && r.3 > 40.0 * u).expect("the selected row's fill, below the tab strip");
+    assert!((row.0 - (p.x + 6.0 * u)).abs() < 0.01 && (row.2 - (p.w - 12.0 * u)).abs() < 0.01 && (row.4 - 6.0 * u).abs() < 0.01, "{row:?}");
+}
+
+#[test]
+fn the_inactive_tabs_are_plain_dim_text_and_the_active_one_is_a_pill() {
+    use mid_editor::paint::rgba;
+    let (text, dim, pill) = (rgba(0xE3, 0xE9, 0xED, 0xFF), rgba(0x8E, 0x99, 0x9F, 0xFF), rgba(0x12, 0x33, 0x6A, 0xFF));
+    let mut e = editor(W, H);
+    let color_of = |e: &Editor, label: &str| text_items(e).into_iter().find(|t| t.0 == label).map(|t| t.1);
+    assert_eq!(color_of(&e, "Hierarchy"), Some(text));
+    for t in ["Inspector", "Project", "Console"] {
+        assert_eq!(color_of(&e, t), Some(dim), "{t}");
+    }
+    let tabs = e.areas().tabs;
+    let pills_in_strip = |e: &Editor| rects_of(e, pill).into_iter().filter(|r| r.1 >= tabs.y && r.1 + r.3 <= tabs.y + tabs.h).count();
+    assert_eq!(pills_in_strip(&e), 1);
+    tap_text(&mut e, "Console");
+    assert_eq!(color_of(&e, "Console"), Some(text));
+    assert_eq!(color_of(&e, "Hierarchy"), Some(dim));
+    assert_eq!(pills_in_strip(&e), 1, "still exactly one");
+}
+
+#[test]
+fn the_inspector_puts_each_value_in_a_dark_field_and_numbers_are_green() {
+    use mid_editor::paint::rgba;
+    let (field, green, text) = (rgba(0x1C, 0x1E, 0x21, 0xFF), rgba(0xB4, 0xE1, 0xC0, 0xFF), rgba(0xE3, 0xE9, 0xED, 0xFF));
+    let mut e = editor(W, H);
+    select_and_open_inspector(&mut e, "Cube.001");
+    let items = text_items(&e);
+    let color = |s: &str| items.iter().find(|t| t.0 == s).map(|t| (t.1, t.2, t.3));
+    for numbers in ["2.50  0.00  0.00", "0.00  0.00  0.00  1.00", "1.00  1.00  1.00", "pos -1.25  0.50  -3.75"] {
+        let (c, x, y) = color(numbers).unwrap_or_else(|| panic!("{numbers:?} is shown"));
+        assert_eq!(c, green, "{numbers:?} is a number");
+        let boxed = rects_of(&e, field).into_iter().any(|f| f.0 < x && x < f.0 + f.2 && f.1 < y && y < f.1 + f.3);
+        assert!(boxed, "{numbers:?} sits in a field");
+    }
+    let (c, _, _) = color("Cube").expect("the parent's name is shown as the ChildOf value");
+    assert_eq!(c, text, "a name is not a number");
+    assert!(rects_of(&e, field).iter().all(|f| (f.4 - 4.0 * e.unit()).abs() < 0.01), "fields have a radius of 4 units");
 }

@@ -13,6 +13,7 @@
 
 #![allow(dead_code)]
 
+use mid_editor::paint::KIND_TEXT;
 use mid_editor::{Editor, FixedWidth, Phase};
 use mid_paint_cpu::{render, PaintView};
 use mid_raster::{Canvas, Surface};
@@ -23,13 +24,13 @@ pub const H: u32 = 891;
 /// The pinned hashes, in the order of [`scenes`]. Set from a run on x86_64. Only the
 /// scenes marked in [`EXACT`] are held to them; for the others they are a reference.
 pub const HASHES: [u64; 7] = [
-    0xbc3b_d90b_38d7_5c6b, // default
-    0x03d1_4587_72f3_7361, // play
-    0x33cd_b8c9_df9e_9e5a, // selected
-    0xa046_3f0d_da67_08da, // 2d
-    0x5fee_60a9_f5b9_4bfa, // 200 cubes
-    0xa921_5f95_f6dd_601e, // 1000 cubes
-    0x9673_aecc_a6e6_d86f, // 5000 cubes
+    0x4444_3fdc_ef05_81d2, // default
+    0x6bf4_a353_6716_bb31, // play
+    0x53f0_b792_a8c1_7452, // selected
+    0xf5c2_7726_f0e6_f2e7, // 2d
+    0xf6ea_e42b_6005_d0ac, // 200 cubes
+    0x81e4_7322_9bc5_3554, // 1000 cubes
+    0x4ab5_c7c3_d5f7_d129, // 5000 cubes
 ];
 
 /// Whether a scene's paint list is bit-identical on every target. The 3D scenes
@@ -47,13 +48,13 @@ pub type Signature = [u64; 4];
 
 /// The pinned signatures, in the order of [`scenes`]. Set from a run on x86_64.
 pub const SIGNATURES: [Signature; 7] = [
-    [12006, 11183195, 11616395, 13916629], // default
-    [11841, 11146104, 11582540, 13883541], // play
-    [12302, 12367602, 12764787, 15250227], // selected
-    [11738, 11749575, 12141688, 14489653], // 2d
-    [26133, 13337125, 13716471, 16364926], // 200 cubes
-    [35746, 14869832, 15231472, 18015050], // 1000 cubes
-    [47360, 16434988, 16693767, 19556096], // 5000 cubes
+    [2891, 10281112, 11780498, 13591312],   // default
+    [2714, 10245478, 11748219, 13559224],   // play
+    [3036, 10478534, 11900363, 13704441],   // selected
+    [2158, 10875739, 12340603, 14197677],   // 2d
+    [13018, 12250596, 13726681, 15924977],  // 200 cubes
+    [21948, 13709527, 15179436, 17491413],  // 1000 cubes
+    [32562, 15219113, 16572445, 18976589],  // 5000 cubes
 ];
 
 /// How far each component of a signature may be from its pinned value, in parts
@@ -101,10 +102,25 @@ pub fn tap(e: &mut Editor, x: f32, y: f32) {
     e.frame(0.016);
 }
 
-fn console_cubes(n_label_x: f32) -> Editor {
+/// Taps the first text on screen that reads `label`, near its left end: a tab, a button or a row is found by its name, so a change of
+/// layout moves the tap with it.
+pub fn tap_label(e: &mut Editor, label: &str) {
+    let (x, y) = {
+        let p = e.paint();
+        let item = p
+            .items
+            .iter()
+            .find(|i| i.kind == KIND_TEXT && p.text_of(i) == Some(label))
+            .unwrap_or_else(|| panic!("no text {label:?} on screen"));
+        (item.a + 4.0, item.b + item.extra * 0.5)
+    };
+    tap(e, x, y);
+}
+
+fn console_cubes(count_label: &str) -> Editor {
     let mut e = editor();
-    tap(&mut e, 345.0, 552.0); // the Console tab
-    tap(&mut e, n_label_x + 8.0, 722.0); // a count button
+    tap_label(&mut e, "Console");
+    tap_label(&mut e, count_label); // a count button
     e.frame(0.016);
     e
 }
@@ -115,7 +131,7 @@ pub fn default_scene() -> Editor {
 
 pub fn play_mode() -> Editor {
     let mut e = editor();
-    tap(&mut e, 90.0, 28.0); // Play
+    tap_label(&mut e, "Play");
     for _ in 0..30 {
         e.frame(0.016);
     }
@@ -124,27 +140,27 @@ pub fn play_mode() -> Editor {
 
 pub fn selected_cube() -> Editor {
     let mut e = editor();
-    tap(&mut e, 60.0, 687.0); // the row "Cube.001"
-    tap(&mut e, 140.0, 552.0); // the Inspector tab
+    tap_label(&mut e, "Cube.001"); // its row
+    tap_label(&mut e, "Inspector"); // the tab
     e
 }
 
 pub fn view_2d() -> Editor {
     let mut e = editor();
-    tap(&mut e, 240.0, 28.0); // 2D
+    tap_label(&mut e, "2D");
     e
 }
 
 pub fn cubes_200() -> Editor {
-    console_cubes(172.0)
+    console_cubes("200")
 }
 
 pub fn cubes_1000() -> Editor {
-    console_cubes(254.0)
+    console_cubes("1000")
 }
 
 pub fn cubes_5000() -> Editor {
-    console_cubes(338.0)
+    console_cubes("5000")
 }
 
 /// A function that builds one scene's editor.

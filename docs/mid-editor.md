@@ -40,7 +40,9 @@ Set `run_tests` to `off` to go straight to the APK.
 
 ### What the app shows
 
-- A top bar with **Edit** and **Play**, and **3D** and **2D**.
+- A top bar with **Edit** and **Play**, and **3D** and **2D**. Since 2026-12-20 every region is a rounded card on a near-black
+  window with a gap between them, in the colors of the flecs explorer ("The look", under `editor.rs`), and a status bar runs along
+  the bottom: a tag with the entity count, the version, and a tag saying whether the editor is editing or playing.
 - The viewport. 3D: a perspective grid and twelve colored wireframe cubes; one finger orbits, two
   fingers zoom and pan, a tap selects a cube (yellow outline). 2D: a top-down orthographic view of
   the same scene. Frame statistics sit in the corner.
@@ -147,7 +149,10 @@ All proposals, for the maintainer to confirm or change.
   | An Add Component button | Not built |
   | A Disable button on the selected entity | Built, in the inspector (gap 6, 2026-12-11) |
   | A left icon rail for tools (entities, query, charts, tables) | Not built |
-  | A status bar with the version | The version is in the top bar |
+  | A status bar with tags at both ends and the version between | Built (2026-12-20): the entity count at the left, the version in the middle, `editing` or `playing` at the right |
+  | Rounded cards with a gap between them on a darker window | Built (2026-12-20), with the flecs palette sampled from the screenshot |
+  | A selected row as a dark blue pill, a colored dot before each entity | Built (2026-12-20): a blue pill, and a dot that is green, white when selected, grey when disabled |
+  | Values in dark rounded fields, numbers in green | Built (2026-12-20), read-only |
 
   The Unity half (scene and game views, play controls, component foldouts) points the same way:
   folds, editing and a rail are the next steps for the panels, and they wait for `mid-ui` to have
@@ -343,7 +348,7 @@ gestures: `Tap`, `Drag` (with where it started), `Pinch` (a ratio and the midpoi
 ### `editor.rs`
 
 **What it does:** `Editor`, the whole core. It builds the `mid-ui` tree for portrait or landscape,
-paints the top bar, viewport, tab strip and panel, keeps the hotspots for the buttons and rows, and
+paints the top bar, viewport, tab strip, panel and status bar, keeps the hotspots for the buttons and rows, and
 routes gestures: a tap on a button or row acts, a tap in the viewport picks, a drag that began in the
 viewport orbits or pans, a drag that began in the panel scrolls the list, a pinch in the viewport
 zooms. `frame` advances time, steps the world in play mode (or refreshes it in edit mode) and
@@ -352,6 +357,29 @@ to Edit restores it and logs what was restored. The inspector of a selected enti
 (`Action::ToggleDisabled`) that reads **Disable** or **Enable** from the entity's own marker; a row
 of a disabled entity, and its title in the inspector, are drawn in a dimmer text color
 (`DISABLED_TEXT`).
+
+**The look** (2026-12-20). Asked for "more like this, with our own UI" after a screenshot of the flecs explorer, so the palette is
+sampled from that screenshot (window `#16191d`, cards `#25292d`, buttons `#33383e`, value fields `#1c1e21`, selected row `#12336a`,
+text `#e3e9ed`, dim text `#8e999f`, tags `#3e6852`, dots `#65b787` and `#dcdee3`, numbers in a field a light green) and the shapes
+are what it shows, built on `mid-ui`'s own `Style` (padding, gap, radius), not on anything of flecs'.
+- **Cards with a gap.** The root of the `mid-ui` tree has padding and a gap of 6 units and each region has a radius of 10, so the
+  window color shows between them. `Areas` gains `status`, and the regions are no longer edge to edge: the two layout tests now say
+  the gap instead.
+- **The tab strip is a row of plain dim labels and one blue pill** (the tab showing), like the selected row, in place of four buttons.
+  Taps and hot areas are as before.
+- **A dot before each entity,** 8 units across: green when on, white on the selected row, grey when disabled (itself or through an
+  ancestor, the rows that are already dimmed). The name starts after it, so children are still indented by their depth.
+- **Values sit in dark fields, and a number is green.** An inspector line's value is drawn in a `FIELD` rectangle; a text that is
+  only digits and the characters between them (`2.50  0.00  0.00`, `pos -1.25  0.50  -3.75`) is the green `VALUE`, any other (a name)
+  `TEXT`, and a disabled component's value is dimmed. The fields are read-only: nothing here is a text input yet.
+- **A status bar, with no card of its own.** The tags are in the editor core, not set by the host, and are the same on every target and
+  in every build (the 2D golden scene has to be bit-identical on wasm32 and native). The entity count is the number of hierarchy rows.
+  The text of the version stays an item of its own, `v` and the version, as the tests and hosts look for it.
+- **What was not copied.** The left icon rail (the tab strip does that job), the search field, folds, a trash icon and an Add Component
+  button: nothing behind them is built, and a button that does nothing would be worse than none. The inspector title stays one text,
+  `name  #n`, because the tests and the dimming rule find it by that text.
+- **The phone's navigation bar.** The status bar is the lowest thing on screen, where `Not built yet` says the navigation bar covers
+  the app; until the host leaves a bottom inset it may be partly or wholly hidden on the phone.
 
 **Decisions:**
 - All text is ASCII, because the bundled font is loaded with the ASCII set.
@@ -366,7 +394,7 @@ of a disabled entity, and its title in the inspector, are drawn in a dimmer text
   so that leaving play can move it to the entity's replacement (`world.rs`). The log line after a
   restore adds `(N revived, N removed, N failed)` only when one of them is not zero.
 
-**Tests:** 12 unit tests (5 for the selection and the log line across a restore, 4 for the component checkboxes: a checkbox on each line of a component that can be switched and on no other, a tap switching it and logging it, the box leaving the viewport when a `BoxShape` is switched off, and a tap on a dead entity or a component it lacks doing nothing), and `tests/editor.rs`, 41 tests through the public interface (the last eight are for disabling: the button toggling and reading back, a disabled cube and its children not drawn while the list keeps them, dimmed rows, a child that is disabled only through its parent offering **Disable** and naming `InheritedDisabled`, a disabled root's subtree not moving in play, play restoring the state, the toggle on a cube disabled only through its parent, and the dimmed inspector title): the layouts, every tab,
+**Tests:** since 2026-12-20, 8 integration tests for the look (`tests/editor.rs`, last in the file): the regions are cards of radius 10 on the window color, the status bar's three parts and where they stand, the status bar taking no taps, a dot on every row in its color (green, white when selected, grey for the rows that are dimmed), the selected row's pill standing in 6 units from the card edge, one blue pill in the tab strip and dim text on the others, and values in dark fields with numbers green and names not. The two layout tests (portrait, landscape) check the gaps and the status bar; the dimmed-title test has the new grey. 12 unit tests (5 for the selection and the log line across a restore, 4 for the component checkboxes: a checkbox on each line of a component that can be switched and on no other, a tap switching it and logging it, the box leaving the viewport when a `BoxShape` is switched off, and a tap on a dead entity or a component it lacks doing nothing), and `tests/editor.rs`, 41 tests through the public interface (the last eight are for disabling: the button toggling and reading back, a disabled cube and its children not drawn while the list keeps them, dimmed rows, a child that is disabled only through its parent offering **Disable** and naming `InheritedDisabled`, a disabled root's subtree not moving in play, play restoring the state, the toggle on a cube disabled only through its parent, and the dimmed inspector title): the layouts, every tab,
 selection from the hierarchy and from the viewport, orbit, pinch, 2D, play and edit, the cube-count
 chips, the statistics, text that must fit the screen at several sizes, indentation, scrolling to the
 end and back, selecting after a scroll, the inspector's components and scroll, play and restore with
@@ -524,7 +552,14 @@ each of the two headers, a library the phone does not have, code that is not 32-
 
 ## Verification status
 
-Sandbox, rustc 1.97.1, x86_64.
+The look, 2026-12-20, sandbox, rustc 1.100.1 from conda-forge (the apt toolchain is 1.75, which cannot build `mid-editor`), x86_64:
+`mid-editor` 133 unit and 48 integration tests, `mid-ui`, `mid-paint-cpu` (golden scenes with new pins, below) and `mid-editor-ffi` with `paint-cpu`
+pass; clippy has one warning in `inspect.rs` that was there before. The editor was drawn through the CPU backend with the bundled DejaVu
+Sans and the images looked at (portrait in the hierarchy, inspector and console tabs, and landscape). Not run: the phone, the desktop
+self-test, wasm32. The golden scenes now tap by label (`tap_label` in `scenes.rs`), and their pinned hashes and signatures were re-set from
+this run; whether the 2D scene is still byte-identical under wasm32 is for CI's `tools/wasm-hash` to say.
+
+Earlier, sandbox, rustc 1.97.1, x86_64.
 
 - `mid-editor`: 127 tests (94 unit, 33 integration), `mid-editor-ffi` 8 and `mid-ui` 62, all passing
   with the default and the scalar `mid-math` backend. `mid-ecs` passes 1,240 tests (1,276 with
@@ -673,8 +708,9 @@ Sandbox, rustc 1.97.1, x86_64.
   second core, and the same switch for the web host. What it costs on the phone is the next number.
 - Editing the world: edit commands, undo and redo, gizmos, text entry. The inspector only reads,
   apart from the Disable/Enable button.
-- Folds in the hierarchy, a search field, component groups, an Add Component button and a tool
-  rail (see "Design direction").
+- Folds in the hierarchy, a search field, component groups, an Add Component button, editable fields, a trash icon and a tool
+  rail (see "Design direction"). A bottom inset for the status bar (the navigation bar covers it on the phone), and shared widgets in
+  `mid-ui` (a button, a fold, a field, a tab, a pill) in place of the editor drawing them itself (`docs/mid-ui-status.md`, "Widgets").
 - Fixes for what the phone showed: a black band about 70 pixels high above the top bar (the status
   bar's area is not drawn) and the navigation bar covering the bottom of the console (the host needs
   a bottom inset or immersive mode). Only the Console tab was seen on the phone; the others have not
