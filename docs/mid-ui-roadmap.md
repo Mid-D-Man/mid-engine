@@ -104,11 +104,15 @@ starts from the explorer screenshot's needs and is checked against the harness s
 ### B4. Input
 
 Pointer and touch events, hit order, focus, capture, scrolling with touch inertia, text input through the
-keypad and the soft keyboard helper (Java first, D11), the composition range for an OS keyboard. The
+keypad and the soft keyboard helper (Kotlin, D11), the composition range for an OS keyboard. The
 references are Parley's editor for composition [src] and the harness input pass for hit order and state [src].
-Hover, press and focus as relations on one entity or as fields of a UI state resource is open (D8).
+Hover, press and focus are fields of a UI state resource (D8, decided 2026-12-20).
 
 *Deliverable:* `docs/mid-ui-input.md`. *Blocks:* A5, A12.
+
+*Status (2026-12-20):* the document is written, and its first slice is built: `mid-ui`'s `input.rs` (capabilities, press and
+activate, drag ownership by axis, capture, release speed, focus, hover, pruning; 38 tests). Scroll physics, the keypad,
+text events, overlays and the host mapping are designed in it and not built.
 
 ### B5. The ECS contract
 
@@ -227,6 +231,10 @@ the maintainer's to answer.
 Needs B4 and A1. Hit order, focus, capture, scroll physics with touch inertia, the keypad as an in-UI widget.
 *Done when* the editor's panels scroll and take numeric input by touch on the phone.
 
+*Status (2026-12-20):* hit order, capture and focus are built (B4's first slice). Left: `ScrollState` with the fling, the catch of a
+moving area, the keypad and numeric field, the text events, the editor using `UiState` in place of its hand-made hot areas, and the
+phone check.
+
 ### A6. The widget kit v1 (roadmap U3)
 
 Needs A1, A4, A5, B3. The eight pieces the explorer screenshot needs: scrolling with row virtualization, a text
@@ -331,7 +339,7 @@ rasterizer.
 | D5 | The first hinting step | A10 | H1, a light vertical-only hinter for Latin, after the unhinted pipeline |
 | D6 | One coverage rasterizer for shapes and glyphs, or two | A2, A4 | One |
 | D7 | Where the text code lives, and the crate names | A4 | A crate of its own, depending on `mid-math` only; names open |
-| D8 | Hover, press, focus as relations on one entity or as fields of a UI state resource | B4, A5 | A UI state resource first; relations when `mid-ecs` has them |
+| D8 | Hover, press, focus as relations on one entity or as fields of a UI state resource | B4, A5 | DECIDED a UI state (fields), 2026-12-20; relations when `mid-ecs` has them and B2 says so |
 | D9 | Hinted against unhinted advances in the measure contract | B1, A1, A4 | The measure returns what the renderer draws |
 | D10 | The six ECS questions (relationships, names and paths, protocol shape, entity numbers on the wire, first run-time query scope, three-way benchmark) | B5, P2 | Needs the maintainer's call; the UI does not depend on all six |
 | D11 | The soft keyboard helper language | A10 | DECIDED Kotlin, not Java (2026-11-26); the work is not reached yet |

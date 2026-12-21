@@ -5,6 +5,7 @@
 //! The widget tree: an arena of nodes addressed by generational ids.
 
 use crate::measure::ContentKey;
+use crate::input::Caps;
 use crate::geom::Rect;
 use crate::real::Real;
 use crate::style::Style;
@@ -23,6 +24,7 @@ struct Node<R: Real> {
     style: Style<R>,
     rect: Rect<R>,
     content: Option<ContentKey>,
+    caps: Caps,
 }
 
 struct Slot<R: Real> {
@@ -45,7 +47,7 @@ impl<R: Real> Tree<R> {
     /// Creates a tree containing only a root node with the given style.
     pub fn new(root_style: Style<R>) -> Self {
         let root = NodeId { index: 0, generation: 0 };
-        let node = Node { parent: None, children: Vec::new(), style: root_style, rect: Rect::ZERO, content: None };
+        let node = Node { parent: None, children: Vec::new(), style: root_style, rect: Rect::ZERO, content: None, caps: Caps::NONE };
         Self { slots: vec![Slot { generation: 0, node: Some(node) }], free: Vec::new(), root, len: 1 }
     }
 
@@ -72,7 +74,7 @@ impl<R: Real> Tree<R> {
         if !self.contains(parent) {
             return None;
         }
-        let node = Node { parent: Some(parent), children: Vec::new(), style, rect: Rect::ZERO, content: None };
+        let node = Node { parent: Some(parent), children: Vec::new(), style, rect: Rect::ZERO, content: None, caps: Caps::NONE };
         let id = match self.free.pop() {
             Some(index) => {
                 let slot = &mut self.slots[index as usize];
@@ -155,6 +157,24 @@ impl<R: Real> Tree<R> {
         match self.node_mut(id) {
             Some(n) => {
                 n.content = content;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// What the node does with a pointer that lands on it or on anything inside it
+    /// ([`Caps::NONE`] for a stale id). See [`crate::input`].
+    pub fn caps(&self, id: NodeId) -> Caps {
+        self.node(id).map_or(Caps::NONE, |n| n.caps)
+    }
+
+    /// Sets the node's capabilities. Returns `false` for a stale id, in which case
+    /// nothing changes.
+    pub fn set_caps(&mut self, id: NodeId, caps: Caps) -> bool {
+        match self.node_mut(id) {
+            Some(n) => {
+                n.caps = caps;
                 true
             }
             None => false,

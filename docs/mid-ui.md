@@ -48,8 +48,9 @@ A browser playground built on both lives in `web/mid-ui-wasm` and `web/ui`
 
 **What it does:** crate docs, module list, flat re-exports (`Color32` is
 re-exported from `mid-math`). Holds the one doctest. `solve` is a private
-module; `measure` and `lazy` are public, and `ContentKey`, `Measure`,
-`NoMeasure` and `LazyRows` are re-exported at the root.
+module; `measure`, `lazy` and `input` are public, and `ContentKey`, `Measure`,
+`NoMeasure`, `LazyRows` and the input types (`Caps`, `UiState`, `PointerEvent`,
+`PointerPhase`, `UiEvent`, `EventKind`) are re-exported at the root.
 
 ### `real.rs`
 
@@ -111,7 +112,7 @@ fields.
 **What it does:** `Tree` arena with generational `NodeId`s: `add_child`,
 `remove` (whole subtree), `parent`, `children`, `style`/`style_mut`, `rect`,
 and since A1 `content`/`set_content`, the optional `ContentKey` a measure is
-asked about for a leaf.
+asked about for a leaf, and since B4 `caps`/`set_caps`, what the node does with a pointer (below).
 
 **Decisions:**
 - Child order is paint order (later is on top).
@@ -123,6 +124,8 @@ asked about for a leaf.
 - The content key belongs to the node, not to its style, because it names what
   the host draws there and is not a layout rule. A stale id is refused by
   `set_content`, and a node in a reused slot starts without content.
+- The capabilities (`Caps`) belong to the node too, for the same reason: they are behavior, not a layout or look rule. A
+  new node, and a node in a reused slot, takes nothing; a stale id is refused by `set_caps` and reads as `Caps::NONE`.
 
 **Tests:** `tests/tree.rs` (ordering, subtree removal, stale ids, slot reuse,
 add/remove churn), and the content key in `tests/size_model.rs`.
@@ -263,6 +266,21 @@ pointer event to a game world).
 
 **Tests:** `tests/hit_draw.rs`.
 
+### `input.rs`
+
+**What it does** (2026-12-20, B4 first slice; the contract is `docs/mid-ui-input.md`): `Caps` (what a node takes: `PRESS`,
+`FOCUS`, `DRAG_X`, `DRAG_Y`) and `UiState`, which takes `PointerEvent`s (touch or mouse, up to five pointers), asks `hit_test` what
+is under them and answers with `UiEvent`s: `Pressed`, `PressCancelled`, `Activated`, `DragStart`, `Drag`, `DragEnd` (with the
+speed the pointer left at), `Focused`, `Hovered`. Also `hover`, `focus`, `cancel_all` and `prune` for a host. It holds no
+widget state, draws nothing and has no clock: the time of an event is in the event.
+
+**Decisions:** all in `docs/mid-ui-input.md`, section 2. In short: hover, press and focus are fields of a state, not relations
+(D8); caps are on the node and found by bubbling from the hit node; tap against drag by a slop the host gives; a drag
+goes to the nearest node above the touch that takes the axis the pointer mostly moved on; the owner keeps the pointer until it
+lifts; a tap on a button leaves the focus alone so a keypad can type; five pointers; a removed node is let go of by `prune`.
+
+**Tests:** `tests/input.rs`, 38 tests.
+
 ### `draw.rs`
 
 **What it does:** `DrawCmd` (`FillRect`, `PushClip`, `PopClip`, and since 2026-12-11 `Content`) and
@@ -287,13 +305,19 @@ padding takes it all), and a cleared key taking the command away.
 ## Not built yet
 
 text (shaping, atlas, line breaking), images and
-vector paths, pointer/keyboard event dispatch and focus, data binding by key,
+vector paths, keyboard and text events, scroll physics, overlays and modal capture, focus traversal by key,
+data binding by key,
 animation (planned on `mid-anim`'s `Track`), flexbox wrap, percent sizes,
 layout priority, baseline alignment, a lazy list attached to a scroller node,
 a per-node user tag, a `mid_geom::Rect` conversion, and the optional `mid-ecs`
 binding crate.
 
 ## Verification status
+
+Input (B4 first slice), 2026-12-20, sandbox, rustc 1.100.1 from conda-forge: the 38 new tests in `tests/input.rs` and every
+earlier `mid-ui` test pass, clippy reports nothing in `input.rs`, `tests/input.rs` or `tree.rs`, `cargo check -p mid-ui --target
+wasm32-unknown-unknown` passes, and thirteen hand-made mutants were each caught (`docs/mid-ui-input.md`, section 8). Not
+run: the phone and any feel of the gesture constants. The paragraph below is the state before it.
 
 Sandbox only, rustc 1.97.1: 111 tests pass (12 unit, 98 integration, 1
 doctest; 62 before A1), clippy with `--all-targets --no-deps` reports nothing

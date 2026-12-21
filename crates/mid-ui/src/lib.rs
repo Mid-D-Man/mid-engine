@@ -35,6 +35,7 @@
 pub mod draw;
 pub mod geom;
 pub mod hit;
+pub mod input;
 pub mod layout;
 pub mod lazy;
 pub mod measure;
@@ -45,6 +46,7 @@ pub mod tree;
 
 pub use draw::DrawCmd;
 pub use geom::{Insets, Point, Rect, Size};
+pub use input::{Caps, EventKind, PointerEvent, PointerPhase, UiEvent, UiState};
 pub use lazy::LazyRows;
 pub use measure::{ContentKey, Measure, NoMeasure};
 pub use mid_math::Color32;
