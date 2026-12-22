@@ -123,3 +123,54 @@ fn redraw_if_needed(world: &mut World, seen: &mut ChangeTracker) {
 ```
 
 **Status:** done. Design write-up: `docs/mid-ecs-table-changes.md`.
+
+## Observers that propagate and replay
+
+An event normally stays at the entity it was triggered at. An event type that writes `impl Propagates`
+names a `Relationship` as its route and moves along it: up to the entity each source points at, or down
+to every entity that points at the target, nearest first. It can start each step with the flag off, so
+an observer has to ask (`on.propagate(true)`) for the event to go on. An observer scoped to an entity
+can ask, when it is added, to hear what happens to the entities below it (`descendants`), so an `Add<T>`
+on a child reaches the panel that holds it. And an `Add<T>` or `Insert<T>` observer can ask to be run
+once for every entity that already has `T` (`yield_existing`), told apart from a live delivery by
+`on.is_replay()`. The number of observers is in `world.stats` and in a C function.
+
+```rust,no_run
+use mid_ecs::hierarchy::ChildOf;
+use mid_ecs::observer::{Add, Direction, ObserverOptions, On, Propagates};
+use mid_ecs::World;
+
+struct Health(u32);
+
+// An event with a route: it goes down the hierarchy, one step at a time.
+struct Pressed;
+impl Propagates for Pressed {
+    type Route = ChildOf;
+    const DIRECTION: Direction = Direction::Down;
+    const AUTO: bool = false;
+}
+
+fn on_pressed(mut on: On<Pressed>) {
+    on.propagate(true); // ask for the next step
+}
+
+fn on_health(on: On<Add<Health>>) {
+    if on.is_replay() {
+        // the entity had Health before this observer was added
+    }
+}
+
+fn setup(world: &mut World) {
+    world.add_observer(on_pressed);
+    // Run once for every entity that already has Health, then for each new one.
+    world.add_observer_with(on_health, ObserverOptions::new().yield_existing());
+    // An observer on a panel that also hears what happens to its children.
+    let panel = world.spawn();
+    world.observe_with(panel, on_health, ObserverOptions::new().descendants());
+}
+```
+
+What a despawn says (`Discard`, `Remove` and `Despawn` of a despawned entity) is not heard from above,
+because the entity and its links are gone by then.
+
+**Status:** done. Design write-up: `docs/mid-ecs-observer-propagation.md`.

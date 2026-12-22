@@ -42,8 +42,20 @@ fn stats_use_registered_names_and_fall_back_to_rust_names() {
     f.world.increment_change_tick();
 
     let stats = f.ok("world.stats", "{}");
-    let expected_keys = ["tick", "entities", "archetypes", "shell", "resources"];
+    let expected_keys = [
+        "tick",
+        "entities",
+        "archetypes",
+        "shell",
+        "observers",
+        "resources",
+    ];
     assert_eq!(keys(&stats), expected_keys);
+    assert_eq!(stats.get("observers"), Some(&json("0")));
+    f.world
+        .add_observer(|_on: mid_ecs::observer::On<mid_ecs::observer::Add<Mood>>| {});
+    let after = f.ok("world.stats", "{}");
+    assert_eq!(after.get("observers"), Some(&json("1")));
     assert_eq!(
         stats.get("tick").unwrap().as_u64(),
         Some(u64::from(f.world.change_tick().get()))

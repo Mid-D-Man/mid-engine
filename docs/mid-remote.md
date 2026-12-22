@@ -186,7 +186,8 @@ Notes by method:
   included; `structure` is the tick at which a row last entered or left the table (or a toggleable
   component of one was switched), and `columns` is `[{component, added, changed}]`, the table's two
   stamps for each column (gap 13, `docs/mid-ecs-table-changes.md`); `shell` is
-  `[{name, entities}]`; `resources` lists the registered resources that are present. A component
+  `[{name, entities}]`; `observers` is the number of observers (gap 12,
+  `docs/mid-ecs-observer-propagation.md`); `resources` lists the registered resources that are present. A component
   with no registration appears under its Rust type name. Works without a registry. `pause` is
   there only in an `app` build whose world has a `PauseControl`.
 - **`world.query`** is `ReflectQuery` as it stands (`docs/mid-ecs-reflect.md`,
@@ -759,6 +760,23 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
   file and on the changed lines.
 - **Not verified:** `wasm32` and i686, macOS, Windows, Android; no workflow was run.
 
+### Observer propagation, 2026-12-22
+
+Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
+
+| | before | after |
+|---|---|---|
+| `mid-remote` lib tests, no features | 166 | 166 |
+| `mid-remote` lib tests, `--features app` | 175 | 175 |
+
+No test was added: the expected keys of the `world.stats` result in `tests/components.rs` gained
+`observers`, and the same test now checks that the value is 0 and that it is 1 after an observer is
+added.
+
+- **Mutation testing.** One hand-made mutant of this crate, among the 64 listed in
+  `docs/mid-ecs-observer-propagation.md`: `observers` always 0. Caught.
+- **Not verified:** `wasm32` and i686, macOS, Windows, Android; no workflow was run.
+
 ## CI and Workflows
 
 - `.github/workflows/mid-remote-test.yml`: manual dispatch only. Tests `mid-remote` with and
@@ -776,6 +794,8 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
   `mid-editor`; see `docs/mid-ecs-toggle.md`, "CI and Workflows".
 - `.github/workflows/mid-table-changes-test.yml` runs `mid-remote`'s tests again with `mid-ecs` and
   `mid-editor`; see `docs/mid-ecs-table-changes.md`, "CI and Workflows".
+- `.github/workflows/mid-observer-propagation-test.yml` runs `mid-remote`'s tests again with `mid-ecs` and
+  `mid-editor`; see `docs/mid-ecs-observer-propagation.md`, "CI and Workflows".
 - `.github/workflows/mid-name-test.yml` runs `mid-remote`'s tests again with `mid-name` and
   `mid-editor`; see `docs/mid-name.md`, "CI and Workflows".
 

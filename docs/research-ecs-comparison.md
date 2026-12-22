@@ -188,8 +188,10 @@ bundle (`lifecycle.rs`) [src]. Flecs observers cover `OnAdd`, `OnSet`, `OnRemove
 multi-term observers, monitors, `yield_existing` (run for what already matches), custom events,
 event propagation up a relationship and entity observers [doc: `ObserversManual.md`]. Mid-ecs has
 component hooks and observers with `On<E>`, including triggers aimed at an entity
-(`World::trigger_targets`) [src: `observer.rs`, `hooks.rs`]. Event propagation and `yield_existing`
-are the two flecs features mid-ecs does not have.
+(`World::trigger_targets`) [src: `observer.rs`, `hooks.rs`]. Event propagation (up `ChildOf` first, then
+along any `Relationship` up or down) and `yield_existing` were the two flecs features this section once
+listed as missing; the first existed when it was written and both are built now (gap 12, **built
+2026-12-22**: `docs/mid-ecs-observer-propagation.md`).
 
 ### Systems, scheduling and deferred work
 
@@ -346,7 +348,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 | 9 | Required components or templates | Bevy `#[require]`; flecs prefabs | Add Component, spawning a configured object, a scene format | M to L |
 | 10 | Queries across both storages (**typed `With`/`Without` built 2026-12-01**) | Bevy and flecs | "Every entity with X" regardless of storage | L |
 | 11 | Run-time components | Bevy descriptors; flecs | Components defined in data or by a script | L |
-| 12 | Observer propagation, `yield_existing` | Flecs | Rarely needed first | M |
+| 12 | Observer propagation, `yield_existing` (**built 2026-12-22**: `docs/mid-ecs-observer-propagation.md`; propagation up `ChildOf` already existed) | Flecs | Rarely needed first | M |
 | 13 | A table-level change counter (**built 2026-12-19**: `docs/mid-ecs-table-changes.md`) | Flecs | Cheap bulk skipping for tools | S |
 
 Not recommended now: flecs-style pairs with wildcard queries (a different storage design), a

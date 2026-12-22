@@ -370,6 +370,11 @@ size_t mid_ecs_world_archetype_count(const MidEcsWorld *world);
 // NULL world. (Archetype Core types are listed per archetype, below.)
 size_t mid_ecs_world_component_type_count(const MidEcsWorld *world);
 
+// How many observers the world has. Observers are added from Rust only (not
+// from C), so this tells a C host whether some exist and how many. 0 on a
+// NULL world.
+size_t mid_ecs_world_observer_count(const MidEcsWorld *world);
+
 // Writes how many entities are in archetype_id's table to *out_rows. Zero is
 // a normal answer. MID_ECS_NULL_POINTER on a NULL world or out_rows;
 // MID_ECS_NOT_FOUND if no such archetype exists (*out_rows is not written).

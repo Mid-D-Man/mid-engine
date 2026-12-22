@@ -2108,6 +2108,25 @@ pub unsafe extern "C" fn mid_ecs_world_component_type_count(world: *const MidEcs
     result.unwrap_or(0)
 }
 
+/// How many observers the world has (`docs/mid-ecs-observer-propagation.md`,
+/// "Stats"). Observers are added from Rust only, so this is a way for a C
+/// host to see that some exist, and how many. `0` on a null `world`.
+///
+/// # Safety
+/// `world` must either be NULL or a valid handle from
+/// `mid_ecs_world_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_ecs_world_observer_count(world: *const MidEcsWorld) -> usize {
+    if world.is_null() {
+        return 0;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let world = unsafe { &*world };
+        world.0.observer_count()
+    }));
+    result.unwrap_or(0)
+}
+
 /// Writes how many entities are in `archetype_id`'s table to
 /// `*out_rows`. Zero is a normal answer: an archetype can exist with no
 /// rows. Takes an id from [`mid_ecs_world_archetypes_matching_static`].
@@ -9820,6 +9839,27 @@ mod tests {
                 1,
                 "FfiHealth has storage; FfiHealthStatic is Archetype Core"
             );
+            mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn observer_count_follows_the_observers_the_rust_side_adds() {
+        // SAFETY: `world` is live until freed at the end of the block; the
+        // Rust-side borrows end before each C call.
+        unsafe {
+            assert_eq!(mid_ecs_world_observer_count(std::ptr::null()), 0);
+            let world = mid_ecs_world_new();
+            assert_eq!(mid_ecs_world_observer_count(world), 0);
+            let first = (*world)
+                .world_mut()
+                .add_observer(|_on: crate::observer::On<crate::observer::Add<u32>>| {});
+            (*world)
+                .world_mut()
+                .add_observer(|_on: crate::observer::On<crate::observer::Remove<u32>>| {});
+            assert_eq!(mid_ecs_world_observer_count(world), 2);
+            assert!((*world).world_mut().remove_observer(first));
+            assert_eq!(mid_ecs_world_observer_count(world), 1);
             mid_ecs_world_free(world);
         }
     }

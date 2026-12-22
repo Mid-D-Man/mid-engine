@@ -318,6 +318,19 @@ impl Commands<'_> {
         });
     }
 
+    /// Queues [`World::add_observer_with`]. A `yield_existing` replay runs
+    /// when the commands are applied, after the observer that queued them (if
+    /// it was one) has finished.
+    pub fn add_observer_with<M: 'static, S: IntoSystem<M> + Send + 'static>(
+        &mut self,
+        system: S,
+        options: crate::observer::ObserverOptions,
+    ) {
+        self.queue(move |world| {
+            world.add_observer_with(system, options);
+        });
+    }
+
     /// Queues any closure over the whole world. The way to queue Sparse
     /// Shell inserts (`World::insert`) or anything else without a
     /// dedicated method.
@@ -481,6 +494,17 @@ impl EntityCommands<'_> {
     ) -> &mut Self {
         self.queue(move |world, entity| {
             world.observe(entity, system);
+        })
+    }
+
+    /// Queues [`World::observe_with`] for this entity.
+    pub fn observe_with<M: 'static, S: IntoSystem<M> + Send + 'static>(
+        &mut self,
+        system: S,
+        options: crate::observer::ObserverOptions,
+    ) -> &mut Self {
+        self.queue(move |world, entity| {
+            world.observe_with(entity, system, options);
         })
     }
 

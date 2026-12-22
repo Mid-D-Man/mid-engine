@@ -351,6 +351,8 @@ int main(void) {
               "component_type_count: the fixture inserts nothing into the Sparse Shell");
         CHECK(mid_ecs_world_archetype_count(NULL) == 0 && mid_ecs_world_component_type_count(NULL) == 0,
               "both counts are 0 on a NULL world, not a crash");
+        CHECK(mid_ecs_world_observer_count(fw) == 0 && mid_ecs_world_observer_count(NULL) == 0,
+              "observer_count: 0 for a world C cannot add an observer to, and 0 on a NULL world");
 
         uint32_t every[16];
         int32_t n_every = mid_ecs_world_archetypes_matching_static(fw, NULL, 0, NULL, 0, NULL, 0, every, 16);

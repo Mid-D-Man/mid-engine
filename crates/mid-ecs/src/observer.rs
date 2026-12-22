@@ -107,6 +107,14 @@ use crate::tick::Tick;
 use crate::world::{Entity, World};
 use crate::world_cell::WorldCell;
 
+mod options;
+mod route;
+
+pub use options::ObserverOptions;
+pub use route::{Direction, Propagates};
+#[doc(hidden)]
+pub use route::{Propagation, Route};
+
 // ── events ───────────────────────────────────────────────────────────
 
 /// Which component moment a lifecycle event stands for (not for use outside
@@ -117,6 +125,14 @@ pub struct Lifecycle {
     pub(crate) kind: HookKind,
     pub(crate) component: TypeId,
     pub(crate) fire: fn(&mut World, Entity),
+    /// Pushes every entity that has the component and is visible to a query
+    /// (not disabled, the component not switched off), in storage order: the
+    /// Archetype Core, then the Sparse Shell.
+    pub(crate) holders: fn(&World, &mut Vec<Entity>),
+    /// Delivers the event to the one observer `id` for each of `entities`,
+    /// as a replay (`yield_existing`). The observer's scope, if it has one,
+    /// is the target it is told, and the entity is the original target.
+    pub(crate) replay: fn(&mut World, u64, Option<Entity>, &[Entity]),
 }
 
 /// A value that can be triggered. Implement it with an empty impl:
@@ -125,8 +141,17 @@ pub trait Event: Send + Sync + 'static {
     /// Whether an event of this type, triggered at an entity, climbs to that
     /// entity's parents and is delivered at each (see the module docs,
     /// "Propagation"). Off unless the type says otherwise; the lifecycle
-    /// events never do.
+    /// events never do. A type with a [`Propagates`] impl has it on, and
+    /// follows that impl's route instead of `ChildOf`.
     const PROPAGATE: bool = false;
+
+    /// How the event travels when [`Self::PROPAGATE`] is on: up `ChildOf`,
+    /// unless the type implements [`Propagates`] (not for use outside this
+    /// crate).
+    #[doc(hidden)]
+    fn propagation() -> Propagation {
+        Propagation::hierarchy_up()
+    }
 
     /// `Some` for the lifecycle events of this module; `None` for every
     /// event a user writes.
@@ -173,6 +198,15 @@ macro_rules! lifecycle_event {
                     kind: HookKind::$kind,
                     component: TypeId::of::<T>(),
                     fire: |world, entity| world.trigger_targets($name::<T>::new(), entity),
+                    holders: |world, out| {
+                        out.extend(world.query_static::<T>().map(|(entity, _)| entity));
+                        out.extend(world.query::<T>().map(|(entity, _)| entity));
+                    },
+                    replay: |world, id, scope, entities| {
+                        for &entity in entities {
+                            world.replay_one($name::<T>::new(), id, scope, entity);
+                        }
+                    },
                 })
             }
         }
@@ -215,6 +249,7 @@ pub struct On<'w, E: Event> {
     target: Option<Entity>,
     original: Option<Entity>,
     propagate: &'w AtomicBool,
+    replay: bool,
 }
 
 impl<E: Event> On<'_, E> {
@@ -237,12 +272,24 @@ impl<E: Event> On<'_, E> {
         self.original
     }
 
-    /// Whether the event goes on to the parent of the current entity after
-    /// the observers of this step have all run. `true` at the start for an
-    /// event with [`Event::PROPAGATE`], and the last observer to set it wins.
-    /// Has no effect on an event that does not propagate.
+    /// Whether the event goes on from the current entity once the observers
+    /// of this step have all run: to its parent for an event that goes up, to
+    /// the entities below it for one that goes down. At the start of each
+    /// step it is `true` for an event with [`Event::PROPAGATE`], or `false`
+    /// when the type's [`Propagates::AUTO`] says so, and the last observer to
+    /// set it wins. For an event that goes down it ends the walk below this
+    /// entity only; the entities beside it still hear the event. Has no
+    /// effect on an event that does not propagate.
     pub fn propagate(&mut self, should_propagate: bool) {
         self.propagate.store(should_propagate, Ordering::Relaxed);
+    }
+
+    /// Whether this delivery is a replay: the observer was added with
+    /// [`ObserverOptions::yield_existing`] and is being told about an entity
+    /// that already had the component. `false` for every delivery of a
+    /// trigger.
+    pub fn is_replay(&self) -> bool {
+        self.replay
     }
 }
 
@@ -262,8 +309,10 @@ struct Delivery<E: Event> {
     target: Option<Entity>,
     /// The entity the event was first triggered at.
     original: Option<Entity>,
-    /// Whether the event climbs on once this step's observers have run.
+    /// Whether the event goes on once this step's observers have run.
     propagate: AtomicBool,
+    /// Whether this is a `yield_existing` replay.
+    replay: bool,
 }
 
 struct TriggerSlot<E: Event>(Option<Delivery<E>>);
@@ -296,6 +345,7 @@ unsafe impl<E: Event> SystemParam for On<'_, E> {
                 target: delivery.target,
                 original: delivery.original,
                 propagate: &delivery.propagate,
+                replay: delivery.replay,
             },
             Some((TriggerSlot(None), _)) => panic!(
                 "`On<{}>` used outside a trigger (system `{}`): an observer must be added with \\
@@ -318,6 +368,9 @@ struct ObserverEntry {
     event: TypeId,
     /// `Some`: runs only for events triggered at this entity.
     scope: Option<Entity>,
+    /// `Some`: also runs for events triggered at an entity below `scope`
+    /// along this route ([`ObserverOptions::descendants`]).
+    descendants: Option<Route>,
     /// `None` while the observer is running.
     system: Option<Box<dyn System>>,
 }
@@ -333,16 +386,31 @@ pub(crate) struct ObserverRegistry {
     by_event: HashMap<TypeId, Vec<u64>>,
     /// While an observer is being added: the `On<E>` parameters its system
     /// has, as `initialize` finds them.
-    probe: Option<Vec<(TypeId, Option<Lifecycle>)>>,
+    probe: Option<Vec<Probe>>,
+    /// How many observers asked to hear what happens below them; while it is
+    /// zero a delivery does not look.
+    climbers: usize,
     queue: VecDeque<Job>,
     dispatching: bool,
+}
+
+/// What `On<E>`'s `init_state` found out about its event type.
+#[derive(Clone, Copy)]
+struct Probe {
+    event: TypeId,
+    lifecycle: Option<Lifecycle>,
+    propagates: bool,
 }
 
 impl ObserverRegistry {
     /// Called by `On<E>`'s `init_state`.
     fn note<E: Event>(&mut self) {
         if let Some(probe) = &mut self.probe {
-            probe.push((TypeId::of::<E>(), E::lifecycle()));
+            probe.push(Probe {
+                event: TypeId::of::<E>(),
+                lifecycle: E::lifecycle(),
+                propagates: E::PROPAGATE,
+            });
         }
     }
 
@@ -361,26 +429,31 @@ impl World {
     /// If the system has no `On<E>` parameter or more than one, or its
     /// parameters conflict.
     pub fn add_observer<M, S: IntoSystem<M>>(&mut self, system: S) -> ObserverId {
-        self.register_observer(None, system)
+        self.register_observer(None, system, ObserverOptions::new())
     }
 
     /// Like [`Self::add_observer`], for events triggered at `entity`
     /// ([`Self::trigger_targets`]) and no others. When `entity` is despawned
     /// the observer is dropped the next time something is triggered at it.
     pub fn observe<M, S: IntoSystem<M>>(&mut self, entity: Entity, system: S) -> ObserverId {
-        self.register_observer(Some(entity), system)
+        self.register_observer(Some(entity), system, ObserverOptions::new())
     }
 
-    fn register_observer<M, S: IntoSystem<M>>(
+    pub(crate) fn register_observer<M, S: IntoSystem<M>>(
         &mut self,
         scope: Option<Entity>,
         system: S,
+        options: ObserverOptions,
     ) -> ObserverId {
         let mut system: Box<dyn System> = Box::new(system.into_system());
         self.observers.probe = Some(Vec::new());
         system.initialize(self);
         let notes = self.observers.probe.take().unwrap_or_default();
-        let (event, lifecycle) = match notes.as_slice() {
+        let Probe {
+            event,
+            lifecycle,
+            propagates,
+        } = match notes.as_slice() {
             [one] => *one,
             [] => panic!("observer `{}` has no `On<E>` parameter", system.name()),
             _ => panic!(
@@ -388,6 +461,7 @@ impl World {
                 system.name()
             ),
         };
+        options.check(system.name(), scope, lifecycle.as_ref(), propagates);
         if let Some(lifecycle) = lifecycle {
             self.hooks.register_lifecycle(lifecycle);
         }
@@ -398,10 +472,19 @@ impl World {
             ObserverEntry {
                 event,
                 scope,
+                descendants: options.descendants,
                 system: Some(system),
             },
         );
         self.observers.by_event.entry(event).or_default().push(id);
+        if options.descendants.is_some() {
+            self.observers.climbers += 1;
+        }
+        if options.yield_existing {
+            if let Some(lifecycle) = lifecycle {
+                self.queue_replay(id, lifecycle, scope, options.descendants);
+            }
+        }
         ObserverId(id)
     }
 
@@ -413,6 +496,9 @@ impl World {
         };
         if let Some(ids) = self.observers.by_event.get_mut(&entry.event) {
             ids.retain(|other| *other != id.0);
+        }
+        if entry.descendants.is_some() {
+            self.observers.climbers -= 1;
         }
         true
     }
@@ -462,56 +548,36 @@ impl World {
     }
 
     /// Runs the observers of `E` for one trigger: at `target`, and for an
-    /// event that propagates at each ancestor in turn.
+    /// event that propagates at each entity of its route in turn
+    /// (`observer/route.rs`).
     fn deliver<E: Event>(&mut self, event: E, target: Option<Entity>) {
         let ids = match self.observers.by_event.get(&TypeId::of::<E>()) {
             Some(ids) if !ids.is_empty() => ids.clone(),
             _ => return,
         };
+        let propagation = E::PROPAGATE.then(E::propagation);
         if let Some(slot) = self.get_resource_mut::<TriggerSlot<E>>() {
             slot.0 = Some(Delivery {
                 event,
                 target,
                 original: target,
-                propagate: AtomicBool::new(E::PROPAGATE),
+                propagate: AtomicBool::new(propagation.is_some_and(|p| p.auto)),
+                replay: false,
             });
         }
-        let mut here = target;
-        // Brent's cycle check, for a `ChildOf` loop made by raw inserts in a
-        // world that never enabled the hierarchy (which refuses them).
-        let mut marker = target;
-        let mut since_marker = 0usize;
-        let mut window = 1usize;
-        loop {
-            self.run_observers(&ids, here);
-            if !E::PROPAGATE {
-                break;
+        match propagation {
+            None => {
+                self.run_observers(&ids, target);
+                if self.observers.climbers > 0 {
+                    if let Some(origin) = target {
+                        self.deliver_to_ancestors::<E>(&ids, origin);
+                    }
+                }
             }
-            let Some(at) = here else { break };
-            let climbs = self
-                .get_resource::<TriggerSlot<E>>()
-                .and_then(|slot| slot.0.as_ref())
-                .is_some_and(|delivery| delivery.propagate.load(Ordering::Relaxed));
-            if !climbs {
-                break;
-            }
-            let Some(parent) = self.parent(at) else { break };
-            since_marker += 1;
-            if Some(parent) == marker {
-                break;
-            }
-            if since_marker == window {
-                marker = Some(parent);
-                window *= 2;
-                since_marker = 0;
-            }
-            if let Some(delivery) = self
-                .get_resource_mut::<TriggerSlot<E>>()
-                .and_then(|slot| slot.0.as_mut())
-            {
-                delivery.target = Some(parent);
-            }
-            here = Some(parent);
+            Some(propagation) => match propagation.direction {
+                Direction::Up => self.deliver_up::<E>(&ids, target, propagation),
+                Direction::Down => self.deliver_down::<E>(&ids, target, propagation),
+            },
         }
         if let Some(slot) = self.get_resource_mut::<TriggerSlot<E>>() {
             slot.0 = None;

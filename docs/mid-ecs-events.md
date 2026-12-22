@@ -11,7 +11,9 @@ owner to run their update in, which `mid-app` (phase 3) now is.
 
 Built: **messages** (phase 4a), **states** (phase 4b), **observers** (phase 4c) and
 **observer propagation** through `ChildOf` (an event bubbling up the hierarchy, see
-`docs/mid-ecs-hierarchy.md`), all in this document. Not built: the rest of what each section
+`docs/mid-ecs-hierarchy.md`), all in this document. Later additions to observers (other routes,
+events that go down, observers that ask for each step, `yield_existing`, and lifecycle events
+heard from above) are in `docs/mid-ecs-observer-propagation.md`. Not built: the rest of what each section
 below lists. Bevy 0.20-dev splits "message" (buffered, read by a system later) from
 "event" (triggered, run by observers at once); this crate follows that split, so
 "event" is the word for what observers will take.
@@ -187,11 +189,13 @@ the last writer in a step decides; the target an observer sees changes from step
 and the original one does not.
 
 **Different, on purpose:**
-- **Propagation is a property of the event type, and always follows `ChildOf`.** `bevy_ecs`
+- **Propagation is a property of the event type, and it follows a `Relationship`.** `bevy_ecs`
   lets each event pick a `Traversal` (any query that yields the next entity) and a
-  non-automatic mode where an observer has to ask for each step. Here there is one
-  traversal, the hierarchy, and the flag starts `true`. Nothing in the repo needs another
-  route or the opt-in mode; both are additions to the trait if something does.
+  non-automatic mode where an observer has to ask for each step. Here the flag alone
+  (`PROPAGATE = true`) follows `ChildOf` going up with the flag on at every step; an event that
+  writes `impl Propagates` instead names its own `Relationship`, a direction (up or down), and
+  whether the flag starts on (`docs/mid-ecs-observer-propagation.md`, added after this
+  section was written).
 - **The event is not mutated.** `bevy_ecs` writes the current entity into the event
   (`set_event_target`). Here the event is shared and read only, and the world keeps the
   current and original entities next to it, which is what `On` reads.
@@ -293,7 +297,9 @@ second `insert_state`; the transition read as a message; `in_state` (alone, with
 `target`, `original_target` and `propagate`), `ObserverId`, the observer table and the
 trigger queue, and `World::add_observer`, `observe`, `remove_observer`, `observer_count`,
 `trigger`, `trigger_targets`. Propagation is the loop in `World::deliver`, which calls
-`run_observers` once per step.
+`run_observers` once per step. Routes, `yield_existing` and `ObserverOptions` were added to this
+file later and live in `observer/route.rs` and `observer/options.rs`; see
+`docs/mid-ecs-observer-propagation.md`.
 
 **Decisions:**
 - **`On<E>` is a read of a resource, `TriggerSlot<E>`,** that the world fills for the
@@ -401,9 +407,11 @@ at one entry.
   component data has; decide it with the C surface for schedules, which does not exist.
 - **Deferred-world writes from hooks** (`DeferredWorld::write_message`). Hooks queue
   commands, and `Commands::write_message` is one.
-- **Other propagation routes and the opt-in mode** (see the propagation design above):
-  a traversal that is not `ChildOf`, a per-event choice of route, an event whose observers
-  must each ask for the next step, and propagation of the lifecycle events.
+- **Lifecycle events that a despawn fires, heard from above.** `Discard`, `Remove` and
+  `Despawn` are delivered after the entity is gone, with its links, so an observer that asked
+  to hear the entities below it does not hear them (`docs/mid-ecs-observer-propagation.md`,
+  "Not built yet"). The other propagation pieces named here before (other routes, the opt-in
+  mode, lifecycle events that climb) are built there.
 - **Propagation from C.** Observers are not on the C surface (decided with hooks, in
   `docs/mid-ecs.md`), so neither is their climb.
 - **Observers before the change** for `Discard`, `Remove` and `Despawn` (Bevy's

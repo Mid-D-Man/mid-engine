@@ -529,11 +529,27 @@ and the stamps in `world.stats` expose them, and the editor's refresh uses them.
 features); 43 doctests (46 with `reflect`); sandbox, rustc 1.97. Full documentation:
 `docs/mid-ecs-table-changes.md`, sections "Storage: `archetype/table_stamps.rs`" and "API".
 
+### `observer/route.rs` and `observer/options.rs`
+
+**What it does:** observer propagation beyond `ChildOf` (gap 12). `Propagates` names a `Relationship` as an
+event's route, a direction (up to the entity a source points at, or down to every entity that points at the
+target) and whether the flag starts on, so an event can move along any relationship and an observer can be
+made to ask for each step (`on.propagate(true)`); `Direction`. `ObserverOptions` (`yield_existing`,
+`descendants`, `descendants_via::<R>`) with `World::add_observer_with` and `observe_with` (and the
+`Commands` forms): `yield_existing` runs an `Add<T>` or `Insert<T>` observer once for every entity that
+already has `T` and is visible to a query, in storage order, told apart from a live delivery by
+`On::is_replay`; `descendants` lets an observer scoped to an entity hear what happens to the entities below
+it. The observer count is in `World::stats` (`observers`), in `mid_ecs_world_observer_count` and in the
+`world.stats` result. Built 2026-12-22 as gap 12 of `docs/research-ecs-comparison.md`. Lib tests: 1,548
+(1,704 with `reflect`, 1,709 with all features); 46 doctests (49 with `reflect`); sandbox, rustc 1.97. Full
+documentation: `docs/mid-ecs-observer-propagation.md`, sections "Routes: `observer/route.rs`" and
+"Options and replay: `observer/options.rs`".
+
 ### `stats.rs`
 
 **What it does:** `World::stats()`, a plain-data snapshot of what a world holds: the entity count,
-every archetype with its row count and component types, and every Sparse Shell type with its holder
-count. Built for the editor's world panel and a remote `stats` call (gap 2 of
+every archetype with its row count and component types, every Sparse Shell type with its holder
+count, and the number of observers. Built for the editor's world panel and a remote `stats` call (gap 2 of
 `docs/research-ecs-comparison.md`). Five C functions read the same numbers. Per-system run times are
 the schedule's, not the world's (`docs/mid-ecs-schedule.md`, "timing.rs"). Full documentation:
 "`stats.rs`: world statistics (gap 2)", at the end of this file.
@@ -4791,7 +4807,7 @@ to come (see "Not done").
 | `World::trim_removals(tick)` / `clear_removals()` / `removal_count::<T>()` / `tracks_removals::<T>()` | Housekeeping and diagnostics. |
 | `World::init_message::<M>()` / `write_message(m)` / `messages_since::<M>(&tracker)` / `message_count::<M>()` | Message logs (`docs/mid-ecs-events.md`): a tick-stamped log per type, read "since the last run" like removals. Systems use `MessageWriter<M>` and `MessageReader<M>`; `Commands::write_message`; run condition `on_message::<M>`. |
 | `World::insert_state(s)` / `init_state::<S>()`, `State<S>`, `NextState<S>`, `StateTransition`, `OnEnter`/`OnExit`/`OnTransition`, `in_state(s)` | States (`docs/mid-ecs-events.md`): a value the world is in, changed by the `StateTransition` schedule, with exit, transition and enter schedules and a message per change. |
-| `World::add_observer(system)` / `observe(entity, system)` / `remove_observer(id)` / `trigger(event)` / `trigger_targets(event, entity)`, `Event`, `On<E>`, `Add<T>` / `Insert<T>` / `Discard<T>` / `Remove<T>` / `Despawn<T>` | Observers (`docs/mid-ecs-events.md`): systems with an `On<E>` parameter run when an event is triggered; lifecycle events are delivered when the structural operation that caused them has finished. `Commands::trigger`, `trigger_targets`, `add_observer`; `EntityCommands::observe`, `trigger`. An event type with `Event::PROPAGATE` set climbs `ChildOf` when triggered at an entity (`On::target`, `On::original_target`, `On::propagate`). |
+| `World::add_observer(system)` / `observe(entity, system)` / `remove_observer(id)` / `trigger(event)` / `trigger_targets(event, entity)`, `Event`, `On<E>`, `Add<T>` / `Insert<T>` / `Discard<T>` / `Remove<T>` / `Despawn<T>` | Observers (`docs/mid-ecs-events.md`): systems with an `On<E>` parameter run when an event is triggered; lifecycle events are delivered when the structural operation that caused them has finished. `Commands::trigger`, `trigger_targets`, `add_observer`; `EntityCommands::observe`, `trigger`. An event type with `Event::PROPAGATE` set climbs `ChildOf` when triggered at an entity (`On::target`, `On::original_target`, `On::propagate`). `Propagates` (another `Relationship`, up or down, optionally one step at a time), `ObserverOptions` with `add_observer_with` / `observe_with` (`yield_existing`, `descendants`) and `On::is_replay`: `docs/mid-ecs-observer-propagation.md`. |
 | `World::trim_messages(tick)` / `clear_messages()` / `trim_messages_for_schedules()` | Housekeeping for the logs; the last is per type and keeps at least one interval. `mid-app` calls it after every frame. |
 | `World::trim_removals_for_schedules()` | Trims at the last run of the schedule system that reads removals and ran longest ago; see `docs/mid-ecs-schedule.md`, "Phase 3 additions in `mid-ecs`". `mid-app` calls it after every frame. |
 
@@ -5837,6 +5853,8 @@ world (a test mutates the world afterwards and checks the snapshot did not move)
   (same length and order; `components()` zips them).
 - `shell: Vec<ShellComponentStats>`: one per Sparse Shell type that has storage,
   in id order, each with `id`, `name` and `entities` (how many hold it now).
+- `observers: usize`: the observers in the world, the same number as `World::observer_count()`
+  (added with gap 12).
 - Helpers: `archetype_count()`, `occupied_archetype_count()`, `shell_type_count()`,
   `total_rows()`.
 
@@ -5879,6 +5897,7 @@ conventions as the archetype enumerations before it: pointers checked, plain
 |---|---|
 | `mid_ecs_world_archetype_count(world)` | archetypes, 0 on a NULL world |
 | `mid_ecs_world_component_type_count(world)` | Shell types with storage, 0 on NULL |
+| `mid_ecs_world_observer_count(world)` | observers in the world, 0 on NULL (gap 12; C cannot add one) |
 | `mid_ecs_world_archetype_row_count(world, archetype_id, *out_rows)` | `OK`, or `NULL_POINTER` / `NOT_FOUND` (`*out_rows` untouched) |
 | `mid_ecs_world_archetype_components(world, archetype_id, buf, cap)` | count, or `NULL_POINTER` / `NOT_FOUND` / `BUFFER_TOO_SMALL` |
 | `mid_ecs_world_static_component_name(world, component_id, buf, cap)` | length without the NUL, or `NULL_POINTER` / `NOT_FOUND` / `BUFFER_TOO_SMALL` |

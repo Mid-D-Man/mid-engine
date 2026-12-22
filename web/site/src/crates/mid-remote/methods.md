@@ -8,7 +8,7 @@ The operations a client can ask for.
 |---|---|
 | `rpc.discover` | Lists the methods and their parameter names |
 | `registry.schema` | Describes every registered type |
-| `world.stats` | Entity, table, Sparse Shell and resource counts, each table's change stamps, and the pause state |
+| `world.stats` | Entity, table, Sparse Shell, observer and resource counts, each table's change stamps, and the pause state |
 | `world.changed_tables` | The tables where a row entered or left, or a column was added to or changed, after a tick; `since` defaults to 0 |
 | `world.query` | Entities by component names, with values; `name` keeps one exact name, `with_path` adds each path; disabled entities are skipped unless `include_disabled` is true, and a switched-off component is absent unless `include_toggled` names it |
 | `world.get_components`, `world.list_components` | Read an entity |

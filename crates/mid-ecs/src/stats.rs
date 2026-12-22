@@ -79,6 +79,9 @@ pub struct WorldStats {
     pub archetypes: Vec<ArchetypeStats>,
     /// Every Sparse Shell component type that has storage, in id order.
     pub shell: Vec<ShellComponentStats>,
+    /// How many observers the world has, the same number as
+    /// [`World::observer_count`].
+    pub observers: usize,
 }
 
 impl WorldStats {
@@ -117,6 +120,7 @@ impl World {
             entities: self.entity_count(),
             archetypes: self.archetypes.stats_rows(),
             shell: self.components.stats_rows(),
+            observers: self.observer_count(),
         }
     }
 }
@@ -190,6 +194,20 @@ mod tests {
         assert_eq!(stats.shell_type_count(), 0);
         assert_eq!(stats.occupied_archetype_count(), 0);
         assert_eq!(stats.total_rows(), 0);
+    }
+
+    #[test]
+    fn the_observer_count_follows_adding_and_removing_observers() {
+        use crate::observer::{Add, On};
+        let mut world = World::new();
+        assert_eq!(world.stats().observers, 0);
+        let first = world.add_observer(|_on: On<Add<Pos>>| {});
+        let e = world.spawn();
+        world.observe(e, |_on: On<Add<Vel>>| {});
+        assert_eq!(world.stats().observers, 2);
+        assert_eq!(world.stats().observers, world.observer_count());
+        world.remove_observer(first);
+        assert_eq!(world.stats().observers, 1);
     }
 
     #[test]

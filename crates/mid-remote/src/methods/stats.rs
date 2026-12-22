@@ -232,6 +232,7 @@ fn stats(context: &mut Context<'_>, _: &Params) -> Result<Value, RpcError> {
         ("entities".to_string(), count(stats.entities)),
         ("archetypes".to_string(), Value::List(archetypes)),
         ("shell".to_string(), Value::List(shell)),
+        ("observers".to_string(), count(stats.observers)),
         ("resources".to_string(), Value::List(resources)),
     ];
     #[cfg(feature = "app")]
