@@ -139,7 +139,9 @@ the roadmap, section "Decisions needed from the maintainer".
    list in, rectangles out) to run in the three node shapes.
 4. **B3, then A5.** B4 is done as of 2026-12-20: `docs/mid-ui-input.md` and its first slice, `mid-ui`'s `input.rs` (hit order,
    press and activate, drag ownership by axis, capture, release speed, focus, hover; 38 tests, 13 mutants caught, not run on the
-   phone). Next in that line: A5's `ScrollState` with the fling, then the keypad and numeric field, then the editor using `UiState`.
+   phone). A5's first slice is built too (2026-12-21): `ScrollState` with the fling and the catch of a coasting area
+   (`crates/mid-ui/src/scroll.rs`; 34 new tests, 19 mutants run, 18 caught and 1 equivalent; not run on the phone). Next in that line: the
+   keypad and numeric field, then the editor using `UiState` and `ScrollState`.
    B3 is the `.mxui` v1 vocabulary now that the size model exists.
 5. **mid-math: the nine test files that `tests/mod.rs` does not declare** (1,860 lines, found 2026-11-26, see
    `docs/mid-math.md`): declare them and fix what fails. Not UI work, and in no plan before this.

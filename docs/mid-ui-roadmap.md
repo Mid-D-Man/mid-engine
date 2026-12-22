@@ -231,9 +231,9 @@ the maintainer's to answer.
 Needs B4 and A1. Hit order, focus, capture, scroll physics with touch inertia, the keypad as an in-UI widget.
 *Done when* the editor's panels scroll and take numeric input by touch on the phone.
 
-*Status (2026-12-20):* hit order, capture and focus are built (B4's first slice). Left: `ScrollState` with the fling, the catch of a
-moving area, the keypad and numeric field, the text events, the editor using `UiState` in place of its hand-made hot areas, and the
-phone check.
+*Status (2026-12-21):* hit order, capture and focus are built (B4's first slice), and so are `ScrollState` with the fling and the catch of a
+coasting area (`crates/mid-ui/src/scroll.rs`, `docs/mid-ui-input.md`, section 4). Left: the keypad and numeric field, the text events, the editor
+using `UiState` and `ScrollState` in place of its hand-made hot areas and whole-row scrolling, and the phone check.
 
 ### A6. The widget kit v1 (roadmap U3)
 

@@ -2,8 +2,9 @@
 
 Written 2026-12-20. The deliverable of B4 in `docs/mid-ui-roadmap.md`: how a touch or a mouse becomes presses,
 drags, focus and text in the UI, and what the code that exists does. The first slice is built
-(`crates/mid-ui/src/input.rs`, `docs/mid-ui.md`, section "input.rs"). Scroll physics, the keypad, text events,
-overlays and the host mapping are design only. Every statement is marked **[built]** (code and tests exist),
+(`crates/mid-ui/src/input.rs`, `docs/mid-ui.md`, section "input.rs"), and since 2026-12-21 so is the scroll state with its
+fling and the catch of a coasting area (`crates/mid-ui/src/scroll.rs`). The keypad, text events, overlays and the host mapping
+are design only. Every statement is marked **[built]** (code and tests exist),
 **[designed]** (decided here, not written) or **[reasoned]** (an argument, not run). **Nothing here has been run on the
 phone.** Every number that says how a gesture feels is a chosen value, not a measured one.
 
@@ -31,7 +32,8 @@ already does.
 | 10 | **Hover is a separate call** (`UiState::hover`), made by hosts that have a mouse. Touch hosts never call it. | [built] |
 | 11 | **Up to five pointers**, each tracked on its own; a sixth is ignored, a repeated down ends the old touch as cancelled, a non-finite position or time is ignored, a cancel needs neither. | [built] |
 | 12 | **A removed node is let go of by `prune`**, once a frame after the host changed the tree: hover and focus clear, a press is cancelled, a drag ends as cancelled. | [built] |
-| 13 | **The soft keyboard helper is Kotlin** (D11, decided 2026-11-26). The roadmap's B4 text said Java first; that text is corrected with this document. | decided |
+| 13 | **A touch on an area that is coasting catches it.** A widget tells `UiState` which of its nodes are coasting (`set_moving`, every frame, from `ScrollState::is_flinging`). A touch that lands on such a node, or inside it, is a `Caught` and a `DragStart` owned by it, with nothing pressed, so the tap that stops a fling does not press a button. The nearest coasting area above the touch is the one caught; a node that takes no drags cannot be; a touch outside the area is untouched. The caught touch is a drag from the first move, with no slop to cross. It does not change the focus. | [built] |
+| 14 | **The soft keyboard helper is Kotlin** (D11, decided 2026-11-26). The roadmap's B4 text said Java first; that text is corrected with this document. | decided |
 
 ## 3. The event model [built]
 
@@ -46,24 +48,32 @@ coordinates and in seconds. What comes out, by touch:
 | tap on a text field | `Focused(field)` |
 | tap on blank panel | `Focused(None)` if something had the focus |
 | anything that went down on nothing interactive | none: `owns` is false and the host gives it to the world |
+| touch on an area that is coasting | `Caught`, `DragStart`: nothing is pressed (decision 13) |
 | cancel (the system took it) | `PressCancelled`, or `DragEnd` with `cancelled: true` and zero speed |
 
 `Pressed` fires at the down, so a button can show it at once; a swipe that starts a scroll cancels it. A widget that
 does not want a flash of "pressed" at the start of every scroll delays that look by about 100 ms: a widget's rule,
 not the layer's.
 
-## 4. Scrolling [designed]
+## 4. Scrolling [built, 2026-12-21]
 
-A pure `ScrollState` in `mid-ui` (slice 2 of A5): the offset, the content size and the viewport size on its axis, a velocity.
-- A `Drag` moves the offset so the content follows the finger. The offset is clamped to the content; there is no overscroll in v1.
-- A `DragEnd` with a velocity starts a fling: `v` decays as `v *= exp(-k * dt)` and the offset advances by `v * dt`, until
-  `|v|` is under 5 units a second or the edge is reached. `k` starts at 4 a second (a time constant of 0.25 s: a release at
-  2000 units a second travels about 500 units). Chosen, to be tuned on the phone.
-- A touch that lands on a flinging area stops it, and that touch does not press what is under it, so a tap meant to stop a
-  fling does not press a button. The host tells `UiState` which node is moving (`set_moving`); the touch then starts as a
-  drag owned by that node. This needs a small addition to the down rule and is not written.
-- The mouse wheel is not a pointer event; it comes as its own scroll event with a delta.
-- `LazyRows` (`docs/mid-ui.md`, "lazy.rs") takes the scroll offset; the two do not know each other.
+`ScrollState` in `crates/mid-ui/src/scroll.rs`: pure numbers, one axis, no nodes and no clock.
+- **The range.** `set_extent(content, viewport)`; the offset is 0 at the start and `max_offset` (content minus window, never below
+  0) at the end, and is brought back inside when the extent changes. A length that is negative or not a number is 0.
+- **A drag** moves the offset so the content follows the finger (the pointer moving toward the start of the axis grows the offset).
+  There is no overscroll in v1: the offset stops at the ends.
+- **A release** starts a fling in the direction the finger was going if it is at least `min_fling` (50 units a second) and is not
+  pushing against the end it is already at; a cancelled release does not.
+- **The fling** decays as `v * exp(-friction * t)` with `friction` 4 a second, so a release at `v` travels about `v / 4` units (a time
+  constant of 0.25 s: 2000 units a second travels about 500). `step(dt)` uses the closed form for both the speed and the distance, so
+  the result does not depend on how the time is cut into frames. The fling stops when the speed is under `stop_speed` (5 units a second) or
+  at an end. These three numbers are `ScrollTuning`, and are chosen values, to be tuned on the phone.
+- **Events.** `handle(node, axis, &kind)` takes the events of the input layer: a catch stops the fling, a drag moves the content, the end
+  of a drag may start a fling; it returns whether the event was about its node.
+- **The catch** is decision 13: a widget passes `is_flinging()` to `UiState::set_moving` every frame.
+- **Not events:** the mouse wheel and a jump are `wheel(delta)` and `scroll_to(offset)`, which also stop a fling; the host calls them.
+- **`LazyRows`** takes the offset (`visible(offset, view)`) and gives the extent (`extent()`); a test runs a fling to the end of
+  1000 rows and checks the last rows are the ones in view.
 
 ## 5. Text input [designed]
 
@@ -96,6 +106,18 @@ first. A modal one needs two more rules: while it is open, hit testing is limite
   rows scroll by a `ScrollState`. Until then nothing in the editor calls `UiState`.
 
 ## 8. Verification
+
+Scroll and catch, 2026-12-21, rustc 1.100.1 from conda-forge: 26 tests in `tests/scroll.rs` (the range, the drag and its clamps, the release
+rules, the fling's distance and its independence of the frame rate against the closed form, the ends, the stop speed, friction 0, bad
+`dt`, wheel and jump, `handle` and its axis, `f32` against `f64`, `LazyRows`, and a fling caught by a real touch in a real tree, which
+then scrolls again or is tapped) and 8 more in `tests/input.rs` for the catch (nearest area, outside touches, a node that takes no
+drags, `set_moving` idempotent, the caught touch as a drag, focus left alone, `prune`). Nineteen hand-made mutants (drag sign,
+no minimum fling, a fling out of an end, a distance that is not the integral, a fling that never stops, no start edge, a drag that
+keeps the fling, a drag taken from any node, a wheel or a shrunken range that keeps the fling, a cancelled release that flings, and
+six of the catch) were run: eighteen were caught, one was equivalent. That one removes the guard that stops `step` during a drag, which
+no public sequence can reach because starting a drag already zeroes the fling. A mutant of `prune` (stale coasting areas kept) first
+survived, and `UiState::is_moving` was added so a test can see it. Clippy reports nothing in the new code and the wasm32 check passes.
+**Not run:** the phone, a real fling, how the friction, the minimum fling or the stop speed feel.
 
 Built slice, 2026-12-20, rustc 1.100.1 from conda-forge, x86_64: 38 tests in `crates/mid-ui/tests/input.rs`, covering
 every row of section 3, the arbitration and capture rules, the release speed (steady, window, rest, noise, a full sample

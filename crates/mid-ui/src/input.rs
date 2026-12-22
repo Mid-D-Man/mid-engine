@@ -120,6 +120,12 @@ pub enum EventKind<R: Real = f32> {
         /// The node that was activated.
         node: NodeId,
     },
+    /// A touch landed on an area that was coasting after a release (see [`UiState::set_moving`]). The area stops, and the touch is a
+    /// drag owned by it from the start: a `DragStart` follows at once, and nothing under the touch is pressed.
+    Caught {
+        /// The area that was caught.
+        node: NodeId,
+    },
     /// A drag began, owned by `node`; `start` is where the pointer went down.
     DragStart {
         /// The node that owns the drag.
@@ -250,6 +256,8 @@ pub struct UiState<R: Real = f32> {
     tracks: Vec<Track<R>>,
     hovered: Option<NodeId>,
     focused: Option<NodeId>,
+    /// Areas that are coasting; a touch landing on one catches it.
+    moving: Vec<NodeId>,
 }
 
 fn abs<R: Real>(v: R) -> R {
@@ -277,7 +285,7 @@ const ANY: Caps = Caps(1 | 2 | 4 | 8);
 impl<R: Real> UiState<R> {
     /// A state that tells a tap from a drag by `slop`: how far a pointer may move before the press stops being a tap.
     pub fn new(slop: R) -> Self {
-        UiState { slop, tracks: Vec::new(), hovered: None, focused: None }
+        UiState { slop, tracks: Vec::new(), hovered: None, focused: None, moving: Vec::new() }
     }
 
     /// The slop distance.
@@ -288,6 +296,40 @@ impl<R: Real> UiState<R> {
     /// Changes the slop distance, for a screen whose unit changed.
     pub fn set_slop(&mut self, slop: R) {
         self.slop = slop;
+    }
+
+    /// Says whether `node`, a node that takes drags, is coasting after a release. A touch that lands on it, or on anything inside it, then
+    /// catches it ([`EventKind::Caught`]) instead of pressing what is under the finger, so the tap that stops a fling does not press a
+    /// button. A widget calls this every frame with [`crate::ScrollState::is_flinging`].
+    pub fn set_moving(&mut self, node: NodeId, moving: bool) {
+        let at = self.moving.iter().position(|n| *n == node);
+        match (moving, at) {
+            (true, None) => self.moving.push(node),
+            (false, Some(i)) => {
+                self.moving.swap_remove(i);
+            }
+            _ => {}
+        }
+    }
+
+    /// `true` while `node` is marked as coasting by [`UiState::set_moving`] (and has not been removed and pruned).
+    pub fn is_moving(&self, node: NodeId) -> bool {
+        self.moving.contains(&node)
+    }
+
+    // The nearest area from `from` upward that is coasting and takes drags.
+    fn caught_by(&self, tree: &Tree<R>, from: NodeId) -> Option<NodeId> {
+        if self.moving.is_empty() {
+            return None;
+        }
+        let mut cur = Some(from);
+        while let Some(id) = cur {
+            if self.moving.contains(&id) && tree.caps(id).intersects(Caps::DRAG) {
+                return Some(id);
+            }
+            cur = tree.parent(id);
+        }
+        None
     }
 
     /// The node under the mouse that takes a press, focus or drag (as of the last [`UiState::hover`]).
@@ -351,9 +393,15 @@ impl<R: Real> UiState<R> {
         if let Some(target) = hit_test(tree, ev.pos) {
             t.owns = true;
             t.target = Some(target);
-            t.pressed = bubble(tree, target, Caps::PRESS);
-            if let Some(node) = t.pressed {
-                out.push(UiEvent { pointer: Some(ev.id), kind: EventKind::Pressed { node } });
+            if let Some(node) = self.caught_by(tree, target) {
+                t.owner = Some(node);
+                out.push(UiEvent { pointer: Some(ev.id), kind: EventKind::Caught { node } });
+                out.push(UiEvent { pointer: Some(ev.id), kind: EventKind::DragStart { node, start: ev.pos } });
+            } else {
+                t.pressed = bubble(tree, target, Caps::PRESS);
+                if let Some(node) = t.pressed {
+                    out.push(UiEvent { pointer: Some(ev.id), kind: EventKind::Pressed { node } });
+                }
             }
         }
         self.tracks.push(t);
@@ -482,6 +530,7 @@ impl<R: Real> UiState<R> {
     /// Lets go of every node that was removed from the tree: the hovered and focused ones, a press, and a drag (ended as cancelled).
     /// A host calls it once a frame, after it changed the tree.
     pub fn prune(&mut self, tree: &Tree<R>, out: &mut Vec<UiEvent<R>>) {
+        self.moving.retain(|n| tree.contains(*n));
         if self.hovered.is_some_and(|n| !tree.contains(n)) {
             self.hovered = None;
             out.push(UiEvent { pointer: None, kind: EventKind::Hovered { node: None } });

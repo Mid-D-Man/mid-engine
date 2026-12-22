@@ -654,6 +654,7 @@ fn f64_gives_the_same_events_as_f32() {
             K::Pressed { .. } => "pressed",
             K::PressCancelled { .. } => "cancelled",
             K::Activated { .. } => "activated",
+            K::Caught { .. } => "caught",
             K::DragStart { .. } => "start",
             K::Drag { .. } => "drag",
             K::DragEnd { .. } => "end",
@@ -723,4 +724,118 @@ fn a_long_run_of_random_touches_keeps_the_events_consistent() {
             assert!(pressed[i].is_none() && dragging[i].is_none(), "nothing is left armed after an up or a cancel");
         }
     }
+}
+
+// ── catching an area that is coasting ───────────────────────────────────────
+
+// An outer list (DRAG_Y) holding an inner list (DRAG_Y) holding a button, and a button beside them, outside both.
+fn nested() -> (Rig, NodeId, NodeId, NodeId, NodeId) {
+    let mut r = rig();
+    let outer = r.add(None, 0.0, 0.0, 300.0, 600.0, Caps::DRAG_Y);
+    let inner = r.add(Some(outer), 10.0, 100.0, 200.0, 300.0, Caps::DRAG_Y);
+    let inside = r.add(Some(inner), 10.0, 20.0, 100.0, 40.0, Caps::PRESS);
+    let beside = r.add(None, 320.0, 100.0, 70.0, 40.0, Caps::PRESS);
+    r.layout();
+    (r, outer, inner, inside, beside)
+}
+
+#[test]
+fn a_touch_on_a_coasting_list_is_caught_and_the_button_under_it_is_not_pressed() {
+    let (mut r, outer, _, _, _) = nested();
+    r.ui.set_moving(outer, true);
+    r.send(0, P::Down, 30.0, 140.0, 0.0); // on the inner button
+    assert_eq!(r.kinds(), vec![K::Caught { node: outer }, K::DragStart { node: outer, start: p(30.0, 140.0) }]);
+    assert!(r.ui.owns(0));
+    assert_eq!(r.ui.dragging(0), Some(outer));
+    assert_eq!(r.ui.pressed(0), None);
+}
+
+#[test]
+fn the_nearest_coasting_area_above_the_touch_is_the_one_caught() {
+    let (mut r, outer, inner, _, _) = nested();
+    r.ui.set_moving(outer, true);
+    r.ui.set_moving(inner, true);
+    r.send(0, P::Down, 30.0, 140.0, 0.0);
+    assert!(matches!(r.kinds().first(), Some(K::Caught { node }) if *node == inner));
+}
+
+#[test]
+fn only_a_coasting_area_catches_and_only_a_touch_inside_it() {
+    let (mut r, outer, inner, inside, beside) = nested();
+    r.send(0, P::Down, 30.0, 140.0, 0.0);
+    assert_eq!(r.kinds(), vec![K::Pressed { node: inside }], "nothing is coasting");
+    r.send(0, P::Up, 30.0, 140.0, 0.04);
+    r.take();
+    r.ui.set_moving(inner, true);
+    r.send(0, P::Down, 340.0, 120.0, 1.0); // beside the lists
+    assert_eq!(r.kinds(), vec![K::Pressed { node: beside }], "a coasting list does not catch a touch outside it");
+    r.send(0, P::Up, 340.0, 120.0, 1.04);
+    r.take();
+    r.ui.set_moving(inner, false);
+    r.ui.set_moving(outer, false);
+    r.send(0, P::Down, 30.0, 140.0, 2.0);
+    assert_eq!(r.kinds(), vec![K::Pressed { node: inside }], "no longer coasting");
+}
+
+#[test]
+fn marking_a_node_moving_is_idempotent_and_a_node_that_takes_no_drags_cannot_be_caught() {
+    let (mut r, _, inner, inside, _) = nested();
+    r.ui.set_moving(inner, true);
+    r.ui.set_moving(inner, true);
+    r.ui.set_moving(inner, false);
+    assert!(!r.ui.is_moving(inner));
+    r.send(0, P::Down, 30.0, 140.0, 0.0);
+    assert_eq!(r.kinds(), vec![K::Pressed { node: inside }], "one false undoes any number of trues");
+    r.send(0, P::Up, 30.0, 140.0, 0.04);
+    r.take();
+    r.ui.set_moving(inside, true); // a button: it takes no drag, so there is nothing to catch
+    r.send(0, P::Down, 30.0, 140.0, 1.0);
+    assert_eq!(r.kinds(), vec![K::Pressed { node: inside }]);
+}
+
+#[test]
+fn a_caught_touch_is_a_drag_from_the_first_move_and_ends_like_one() {
+    let (mut r, _, inner, _, _) = nested();
+    r.ui.set_moving(inner, true);
+    r.send(0, P::Down, 30.0, 300.0, 0.0);
+    r.take();
+    r.send(0, P::Move, 30.0, 297.0, 0.016); // 3 units: well inside the slop, and still a drag
+    assert_eq!(r.kinds(), vec![K::Drag { node: inner, pos: p(30.0, 297.0), delta: p(0.0, -3.0) }]);
+    r.send(0, P::Cancel, 0.0, 0.0, 0.03);
+    assert_eq!(r.kinds(), vec![K::DragEnd { node: inner, velocity: p(0.0, 0.0), cancelled: true }]);
+}
+
+#[test]
+fn a_catch_leaves_the_focus_alone() {
+    let mut r = rig();
+    let field = r.add(None, 0.0, 700.0, 200.0, 40.0, Caps::FOCUS);
+    let list = r.add(None, 0.0, 0.0, 300.0, 600.0, Caps::DRAG_Y);
+    let inside_field = r.add(Some(list), 10.0, 100.0, 200.0, 40.0, Caps::FOCUS);
+    r.layout();
+    let mut out = Vec::new();
+    r.ui.focus(&r.tree, Some(field), &mut out);
+    r.ui.set_moving(list, true);
+    r.send(0, P::Down, 30.0, 120.0, 0.0);
+    r.send(0, P::Up, 30.0, 120.0, 0.05);
+    r.take();
+    assert_eq!(r.ui.focused(), Some(field), "stopping a fling is not tapping {inside_field:?}");
+}
+
+#[test]
+fn removed_coasting_areas_are_forgotten_by_prune() {
+    let (mut r, _, inner, inside, _) = nested();
+    r.ui.set_moving(inner, true);
+    assert!(r.ui.is_moving(inner));
+    r.tree.remove(inner);
+    let mut out = Vec::new();
+    r.ui.prune(&r.tree, &mut out);
+    assert!(out.is_empty());
+    assert!(!r.ui.is_moving(inner), "forgotten once the node is gone");
+    // The slot may be reused by a new node with the same index: the old id must not catch for it.
+    let again = r.add(None, 10.0, 100.0, 200.0, 300.0, Caps::DRAG_Y);
+    let button = r.add(Some(again), 10.0, 20.0, 100.0, 40.0, Caps::PRESS);
+    r.layout();
+    r.send(0, P::Down, 30.0, 140.0, 0.0);
+    assert_eq!(r.kinds(), vec![K::Pressed { node: button }]);
+    let _ = inside;
 }

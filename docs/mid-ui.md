@@ -48,9 +48,9 @@ A browser playground built on both lives in `web/mid-ui-wasm` and `web/ui`
 
 **What it does:** crate docs, module list, flat re-exports (`Color32` is
 re-exported from `mid-math`). Holds the one doctest. `solve` is a private
-module; `measure`, `lazy` and `input` are public, and `ContentKey`, `Measure`,
-`NoMeasure`, `LazyRows` and the input types (`Caps`, `UiState`, `PointerEvent`,
-`PointerPhase`, `UiEvent`, `EventKind`) are re-exported at the root.
+module; `measure`, `lazy`, `input` and `scroll` are public, and `ContentKey`, `Measure`,
+`NoMeasure`, `LazyRows`, the input types (`Caps`, `UiState`, `PointerEvent`,
+`PointerPhase`, `UiEvent`, `EventKind`) and the scroll types (`ScrollState`, `ScrollTuning`, `Axis`) are re-exported at the root.
 
 ### `real.rs`
 
@@ -271,15 +271,37 @@ pointer event to a game world).
 **What it does** (2026-12-20, B4 first slice; the contract is `docs/mid-ui-input.md`): `Caps` (what a node takes: `PRESS`,
 `FOCUS`, `DRAG_X`, `DRAG_Y`) and `UiState`, which takes `PointerEvent`s (touch or mouse, up to five pointers), asks `hit_test` what
 is under them and answers with `UiEvent`s: `Pressed`, `PressCancelled`, `Activated`, `DragStart`, `Drag`, `DragEnd` (with the
-speed the pointer left at), `Focused`, `Hovered`. Also `hover`, `focus`, `cancel_all` and `prune` for a host. It holds no
+speed the pointer left at), `Focused`, `Hovered`. Also `hover`, `focus`, `cancel_all` and `prune` for a host. Since 2026-12-21 a widget can mark a node as
+coasting (`set_moving`, `is_moving`), and a touch that lands on it is a `Caught` and a `DragStart` with nothing pressed. It holds no
 widget state, draws nothing and has no clock: the time of an event is in the event.
 
 **Decisions:** all in `docs/mid-ui-input.md`, section 2. In short: hover, press and focus are fields of a state, not relations
 (D8); caps are on the node and found by bubbling from the hit node; tap against drag by a slop the host gives; a drag
 goes to the nearest node above the touch that takes the axis the pointer mostly moved on; the owner keeps the pointer until it
-lifts; a tap on a button leaves the focus alone so a keypad can type; five pointers; a removed node is let go of by `prune`.
+lifts; a tap on a button leaves the focus alone so a keypad can type; five pointers; a removed node is let go of by `prune`; a
+touch on a coasting area catches it instead of pressing what is under it.
 
-**Tests:** `tests/input.rs`, 38 tests.
+**Tests:** `tests/input.rs`, 45 tests (38, and 7 for the catch).
+
+### `scroll.rs`
+
+**What it does** (2026-12-21, A5 first slice; the contract is `docs/mid-ui-input.md`, section 4): `ScrollState`, the scroll position of one area
+along one axis: `set_extent`, `offset`, `max_offset`, `drag_start`/`drag`/`drag_end`, `step(dt)` for the fling, `wheel`, `scroll_to`,
+`catch`, and `handle(node, axis, &event)` which takes the input layer's events. `ScrollTuning` (friction, minimum fling, stop speed) and
+`Axis`. Pure numbers: no nodes, no clock, no drawing.
+
+**Decisions:**
+- The offset is clamped at both ends and there is no overscroll in v1: it is a simpler thing to get right first, and a bounce can be added
+  to `step` without changing the events.
+- The fling decays as `exp(-friction * t)` and `step` uses the closed form for speed and distance, so a frame of 0.5 s and thirty
+  frames of 1/60 s end in the same place.
+- A release pushing against the end the content is already at does not fling, and a fling that reaches an end stops there with no speed.
+- Changing the extent so the offset has to move also stops the fling, since it was heading for a place that is gone.
+- The three tuning numbers are chosen, not measured.
+- `handle` answers whether an event was about its node and ignores the rest, so a widget can pass every event to it.
+- Lengths that are negative or not numbers count as 0, and a `dt` that is not a positive number moves nothing.
+
+**Tests:** `tests/scroll.rs`, 26 tests.
 
 ### `draw.rs`
 
@@ -305,7 +327,7 @@ padding takes it all), and a cleared key taking the command away.
 ## Not built yet
 
 text (shaping, atlas, line breaking), images and
-vector paths, keyboard and text events, scroll physics, overlays and modal capture, focus traversal by key,
+vector paths, keyboard and text events, overlays and modal capture, overscroll, focus traversal by key,
 data binding by key,
 animation (planned on `mid-anim`'s `Track`), flexbox wrap, percent sizes,
 layout priority, baseline alignment, a lazy list attached to a scroller node,
@@ -313,6 +335,10 @@ a per-node user tag, a `mid_geom::Rect` conversion, and the optional `mid-ecs`
 binding crate.
 
 ## Verification status
+
+Scroll (A5 first slice), 2026-12-21, sandbox, rustc 1.100.1 from conda-forge: the 26 new tests in `tests/scroll.rs`, the 7 new ones in
+`tests/input.rs` and every earlier `mid-ui` test pass, clippy reports nothing in the new code, the wasm32 check passes, and 19 hand-made
+mutants were run, 18 caught and 1 equivalent (`docs/mid-ui-input.md`, section 8). Not run: the phone and the feel of the fling.
 
 Input (B4 first slice), 2026-12-20, sandbox, rustc 1.100.1 from conda-forge: the 38 new tests in `tests/input.rs` and every
 earlier `mid-ui` test pass, clippy reports nothing in `input.rs`, `tests/input.rs` or `tree.rs`, `cargo check -p mid-ui --target
