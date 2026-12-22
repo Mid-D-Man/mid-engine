@@ -35,7 +35,9 @@
 pub mod draw;
 pub mod geom;
 pub mod hit;
+pub mod edit;
 pub mod input;
+pub mod keypad;
 pub mod scroll;
 pub mod layout;
 pub mod lazy;
@@ -47,7 +49,9 @@ pub mod tree;
 
 pub use draw::DrawCmd;
 pub use geom::{Insets, Point, Rect, Size};
+pub use edit::{Cursor, LineEdit, NumberField, TextEvent};
 pub use input::{Caps, EventKind, PointerEvent, PointerPhase, UiEvent, UiState};
+pub use keypad::{Key, Keypad};
 pub use scroll::{Axis, ScrollState, ScrollTuning};
 pub use lazy::LazyRows;
 pub use measure::{ContentKey, Measure, NoMeasure};

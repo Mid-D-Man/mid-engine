@@ -48,9 +48,10 @@ A browser playground built on both lives in `web/mid-ui-wasm` and `web/ui`
 
 **What it does:** crate docs, module list, flat re-exports (`Color32` is
 re-exported from `mid-math`). Holds the one doctest. `solve` is a private
-module; `measure`, `lazy`, `input` and `scroll` are public, and `ContentKey`, `Measure`,
+module; `measure`, `lazy`, `input`, `scroll`, `edit` and `keypad` are public, and `ContentKey`, `Measure`,
 `NoMeasure`, `LazyRows`, the input types (`Caps`, `UiState`, `PointerEvent`,
-`PointerPhase`, `UiEvent`, `EventKind`) and the scroll types (`ScrollState`, `ScrollTuning`, `Axis`) are re-exported at the root.
+`PointerPhase`, `UiEvent`, `EventKind`) the scroll types (`ScrollState`, `ScrollTuning`, `Axis`) and the text and keypad types (`TextEvent`, `Cursor`, `LineEdit`,
+`NumberField`, `Key`, `Keypad`) are re-exported at the root.
 
 ### `real.rs`
 
@@ -303,6 +304,27 @@ along one axis: `set_extent`, `offset`, `max_offset`, `drag_start`/`drag`/`drag_
 
 **Tests:** `tests/scroll.rs`, 26 tests.
 
+### `edit.rs`
+
+**What it does** (2026-12-22, A5; the contract is `docs/mid-ui-input.md`, section 5): `TextEvent` and `Cursor`; `LineEdit`, one line of text with a
+caret, a selection, a character limit and an `accept` function; `NumberField`, an `f64` with a range and decimals that a finger scrubs or
+types into (`handle` takes the input layer's events, `text_event` the text ones, `display`, `caret` and `selection` are what to draw).
+
+**Decisions:** all in `docs/mid-ui-input.md`, 5.1. The accept function sees the whole line an edit would make, not a character, so a
+number's rules are one function and a paste is all or nothing. The field's value is an `f64` whatever the tree's scalar, because
+values are what a host stores and compares, and `handle` is generic over the event's scalar. The number is shown and held with the same
+decimals. `NumberField` does not clear the focus itself; the widget that owns `UiState` does.
+
+**Tests:** `tests/edit.rs`, 28 tests.
+
+### `keypad.rs`
+
+**What it does:** `Keypad::new` adds 15 keys under a node as a column of four rows, each key a node that takes presses, and answers
+`key_of`, `node_of` and `on_event` (an activated key is a `TextEvent`). `Key` has a label (ASCII, as the bundled font is loaded) and the
+event it sends. The caller gives the style of the container and of a key; the keypad sets the keys' sizes.
+
+**Tests:** `tests/keypad.rs`, 13 tests.
+
 ### `draw.rs`
 
 **What it does:** `DrawCmd` (`FillRect`, `PushClip`, `PopClip`, and since 2026-12-11 `Content`) and
@@ -327,7 +349,7 @@ padding takes it all), and a cleared key taking the command away.
 ## Not built yet
 
 text (shaping, atlas, line breaking), images and
-vector paths, keyboard and text events, overlays and modal capture, overscroll, focus traversal by key,
+vector paths, the OS keyboard and composition, overlays and modal capture, overscroll, focus traversal by key,
 data binding by key,
 animation (planned on `mid-anim`'s `Track`), flexbox wrap, percent sizes,
 layout priority, baseline alignment, a lazy list attached to a scroller node,
@@ -335,6 +357,10 @@ a per-node user tag, a `mid_geom::Rect` conversion, and the optional `mid-ecs`
 binding crate.
 
 ## Verification status
+
+Keypad and numeric field, 2026-12-22, sandbox, rustc 1.100.1 from conda-forge: 28 tests in `tests/edit.rs` and 13 in `tests/keypad.rs`
+pass with every earlier `mid-ui` test (228 in all with the doctest), clippy reports nothing in the new code, the wasm32 check passes, and
+21 hand-made mutants were each caught (`docs/mid-ui-input.md`, section 8). Not run: the phone, and no host draws a field or a keypad yet.
 
 Scroll (A5 first slice), 2026-12-21, sandbox, rustc 1.100.1 from conda-forge: the 26 new tests in `tests/scroll.rs`, the 7 new ones in
 `tests/input.rs` and every earlier `mid-ui` test pass, clippy reports nothing in the new code, the wasm32 check passes, and 19 hand-made

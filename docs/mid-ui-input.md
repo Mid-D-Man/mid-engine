@@ -3,8 +3,8 @@
 Written 2026-12-20. The deliverable of B4 in `docs/mid-ui-roadmap.md`: how a touch or a mouse becomes presses,
 drags, focus and text in the UI, and what the code that exists does. The first slice is built
 (`crates/mid-ui/src/input.rs`, `docs/mid-ui.md`, section "input.rs"), and since 2026-12-21 so is the scroll state with its
-fling and the catch of a coasting area (`crates/mid-ui/src/scroll.rs`). The keypad, text events, overlays and the host mapping
-are design only. Every statement is marked **[built]** (code and tests exist),
+fling and the catch of a coasting area (`crates/mid-ui/src/scroll.rs`), and since 2026-12-22 the text events, the line editor, the numeric
+field and the keypad (`edit.rs`, `keypad.rs`). The OS keyboard, overlays and the host mapping are design only. Every statement is marked **[built]** (code and tests exist),
 **[designed]** (decided here, not written) or **[reasoned]** (an argument, not run). **Nothing here has been run on the
 phone.** Every number that says how a gesture feels is a chosen value, not a measured one.
 
@@ -33,7 +33,8 @@ already does.
 | 11 | **Up to five pointers**, each tracked on its own; a sixth is ignored, a repeated down ends the old touch as cancelled, a non-finite position or time is ignored, a cancel needs neither. | [built] |
 | 12 | **A removed node is let go of by `prune`**, once a frame after the host changed the tree: hover and focus clear, a press is cancelled, a drag ends as cancelled. | [built] |
 | 13 | **A touch on an area that is coasting catches it.** A widget tells `UiState` which of its nodes are coasting (`set_moving`, every frame, from `ScrollState::is_flinging`). A touch that lands on such a node, or inside it, is a `Caught` and a `DragStart` owned by it, with nothing pressed, so the tap that stops a fling does not press a button. The nearest coasting area above the touch is the one caught; a node that takes no drags cannot be; a touch outside the area is untouched. The caught touch is a drag from the first move, with no slop to cross. It does not change the focus. | [built] |
-| 14 | **The soft keyboard helper is Kotlin** (D11, decided 2026-11-26). The roadmap's B4 text said Java first; that text is corrected with this document. | decided |
+| 14 | **A numeric field opens all selected, commits on Done or blur, reverts what is not a number, and rounds to its decimals.** A sideways drag scrubs it. The keypad is buttons that leave the focus alone. Details in section 5. | [built] |
+| 15 | **The soft keyboard helper is Kotlin** (D11, decided 2026-11-26). The roadmap's B4 text said Java first; that text is corrected with this document. | decided |
 
 ## 3. The event model [built]
 
@@ -75,19 +76,38 @@ not the layer's.
 - **`LazyRows`** takes the offset (`visible(offset, view)`) and gives the extent (`extent()`); a test runs a fling to the end of
   1000 rows and checks the last rows are the ones in view.
 
-## 5. Text input [designed]
+## 5. Text input
 
-- **Where it lives.** The caret, the selection and the composition range live in the widget layer, above the text crate
-  (`docs/mid-ui-contracts.md`, 3.3, decided 2026-11-26). `UiState` only says which node has the focus.
-- **Events.** The focused node is sent text events, not pointer events: insert a string, backspace, delete forward, move
-  by a character, a word, to the ends (each with a select flag), commit, a composition (the text an OS keyboard is still
-  building, with its range), and an action (done, next, search).
-- **The keypad** is a widget made of `PRESS` buttons that send those events to the focused field. Decision 7 is why a keypad
-  tap does not blur the field.
-- **A numeric field** scrubs on a sideways drag (`DRAG_X`) and takes the keypad on a tap. It parses on commit or blur; a
-  value that does not parse goes back to what it was.
-- **The OS keyboard** is the Kotlin helper (A10): the host shows or hides it on `Focused` with the kind of field, and sends
-  composition and commit back as the events above. Not reached.
+### 5.1 Built 2026-12-22: text events, the line, the numeric field, the keypad
+
+`crates/mid-ui/src/edit.rs` and `keypad.rs`.
+- **Text events** (`TextEvent`): insert a string, backspace, delete forward, move the caret (left, right, start, end, each with a
+  select flag), select all, flip the sign, commit, cancel. They go to the focused field, not to the pointer layer.
+- **The line** (`LineEdit`): text, caret, selection, a character limit and an `accept` function that is asked about the whole line
+  an edit would make, so `-` and `.` are allowed only where they belong and a paste is all or nothing. The caret is a byte index
+  on a character boundary. Word movement is not built.
+- **The numeric field** (`NumberField`, an `f64` with a range and a number of decimals):
+  - opening the line **selects it all**, so the first digit replaces the value;
+  - **commit** takes the line if it is a number, rounds it to the decimals and brings it inside the range; a line that is not a
+    number (empty, `-`, `.`) reverts. **Cancel** reverts;
+  - **losing the focus commits** (the same rules);
+  - a **sideways drag** (`DRAG_X`) scrubs the value by `per_unit` for every unit dragged, from the value the drag began at; a drag
+    takes a line being typed first; a vertical drag belongs to the list around the field (decision 5);
+  - a **tap on a field that already has the focus** opens the line again (the focus does not change, so no `Focused` comes), and a
+    tap while typing leaves the line as it is. So the field takes `PRESS` as well as `FOCUS` and `DRAG_X`;
+  - a value set from outside while typing does not disturb the line, and is what a cancel returns to.
+- **The keypad** (`Keypad::new`) adds 15 `PRESS` keys in four rows: `7 8 9 Del`, `4 5 6 +/-`, `1 2 3 Esc`, `0 . Done` (Done twice as
+  wide). An `Activated` key becomes a `TextEvent` (`on_event`); a tap on a key leaves the focus on the field (decision 7).
+- **Who ends the edit.** The widget that routes events clears the focus when `Done` or `Esc` arrives (`UiState::focus(.., None)`),
+  which the field then sees as losing it. `NumberField` cannot do this itself: it does not own the input state.
+
+### 5.2 Designed, not built
+
+- **The OS keyboard** is the Kotlin helper (A10): the host shows or hides it on `Focused` with the kind of field, and sends commit and
+  composition back. Composition (text the keyboard is still building, with its range) needs a text event of its own.
+- **Where the caret, selection and composition live** is the widget layer, above the text crate (`docs/mid-ui-contracts.md`, 3.3,
+  decided 2026-11-26): `LineEdit` is that layer for one line.
+- **A multi-line field**, word movement, clipboard: later.
 
 ## 6. Overlays and modal capture [designed]
 
@@ -106,6 +126,14 @@ first. A modal one needs two more rules: while it is open, hit testing is limite
   rows scroll by a `ScrollState`. Until then nothing in the editor calls `UiState`.
 
 ## 8. Verification
+
+Keypad and numeric field, 2026-12-22, rustc 1.100.1 from conda-forge: 28 tests in `tests/edit.rs` (the line's insert, selection, deletion,
+multi-byte characters, caret moves, the accept function and the length limit, 20,000 random edits; the field's formatting, range,
+typing rules, commit and cancel, sign, scrubbing, the input layer's events at both scalars, 30,000 random steps) and 13 in
+`tests/keypad.rs` (the 15 keys and their layout, and whole flows through a real tree and `UiState`: tap, type, Done, Esc, tap again,
+blur, scrub, and a vertical drag on a field in a list). Twenty-one hand-made mutants were run and all were caught; one of them
+(reopening a line already open resets it) first survived, and the test for tapping the field while typing was added for it. Clippy
+reports nothing in the new code and the wasm32 check passes. **Not run:** the phone, and no host draws the keypad or a field yet.
 
 Scroll and catch, 2026-12-21, rustc 1.100.1 from conda-forge: 26 tests in `tests/scroll.rs` (the range, the drag and its clamps, the release
 rules, the fling's distance and its independence of the frame rate against the closed form, the ends, the stop speed, friction 0, bad
