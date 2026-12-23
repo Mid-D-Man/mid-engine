@@ -170,7 +170,7 @@ fn setup(world: &mut World) {
 }
 ```
 
-What a despawn says (`Discard`, `Remove` and `Despawn` of a despawned entity) is not heard from above,
-because the entity and its links are gone by then.
+A despawn is heard from above too, also when a whole subtree goes. An observer on an entity that is itself
+despawned hears nothing.
 
 **Status:** done. Design write-up: `docs/mid-ecs-observer-propagation.md`.

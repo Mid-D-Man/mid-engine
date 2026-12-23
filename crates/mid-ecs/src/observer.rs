@@ -387,9 +387,15 @@ pub(crate) struct ObserverRegistry {
     /// While an observer is being added: the `On<E>` parameters its system
     /// has, as `initialize` finds them.
     probe: Option<Vec<Probe>>,
-    /// How many observers asked to hear what happens below them; while it is
-    /// zero a delivery does not look.
-    climbers: usize,
+    /// The routes observers asked to hear along (`descendants`), each with how
+    /// many asked. While it is empty a delivery does not look.
+    climbing: Vec<(Route, usize)>,
+    /// For an entity that is despawned while some observer has asked to hear
+    /// what happens below it: where each route of those observers led from
+    /// it, taken before it went. The events of a despawn are delivered after
+    /// the entity is gone, and a climb that starts at it follows this instead
+    /// (`observer/route.rs`). Emptied when the deliveries are done.
+    gone: HashMap<(Entity, TypeId), Entity>,
     queue: VecDeque<Job>,
     dispatching: bool,
 }
@@ -400,6 +406,14 @@ struct Probe {
     event: TypeId,
     lifecycle: Option<Lifecycle>,
     propagates: bool,
+}
+
+#[cfg(test)]
+impl ObserverRegistry {
+    /// How many observers asked to hear what happens below them.
+    fn climbers(&self) -> usize {
+        self.climbing.iter().map(|(_, asked)| asked).sum()
+    }
 }
 
 impl ObserverRegistry {
@@ -477,8 +491,15 @@ impl World {
             },
         );
         self.observers.by_event.entry(event).or_default().push(id);
-        if options.descendants.is_some() {
-            self.observers.climbers += 1;
+        if let Some(route) = options.descendants {
+            let climbing = &mut self.observers.climbing;
+            match climbing
+                .iter_mut()
+                .find(|(known, _)| known.key == route.key)
+            {
+                Some((_, asked)) => *asked += 1,
+                None => climbing.push((route, 1)),
+            }
         }
         if options.yield_existing {
             if let Some(lifecycle) = lifecycle {
@@ -497,8 +518,17 @@ impl World {
         if let Some(ids) = self.observers.by_event.get_mut(&entry.event) {
             ids.retain(|other| *other != id.0);
         }
-        if entry.descendants.is_some() {
-            self.observers.climbers -= 1;
+        if let Some(route) = entry.descendants {
+            let climbing = &mut self.observers.climbing;
+            if let Some(at) = climbing
+                .iter()
+                .position(|(known, _)| known.key == route.key)
+            {
+                climbing[at].1 -= 1;
+                if climbing[at].1 == 0 {
+                    climbing.swap_remove(at);
+                }
+            }
         }
         true
     }
@@ -543,7 +573,18 @@ impl World {
         self.observers.dispatching = false;
         if let Err(panic) = outcome {
             self.observers.queue.clear();
+            self.observers.gone.clear();
             resume_unwind(panic);
+        }
+        self.forget_gone_if_idle();
+    }
+
+    /// Empties `observers.gone` once nothing waits that could need it: no
+    /// trigger is running (the queue only holds any while one is), and no
+    /// structural operation is still applying the commands its hooks queued.
+    pub(crate) fn forget_gone_if_idle(&mut self) {
+        if !self.observers.gone.is_empty() && !self.observers.dispatching && !self.hooks.flushing {
+            self.observers.gone.clear();
         }
     }
 
@@ -568,7 +609,7 @@ impl World {
         match propagation {
             None => {
                 self.run_observers(&ids, target);
-                if self.observers.climbers > 0 {
+                if !self.observers.climbing.is_empty() {
                     if let Some(origin) = target {
                         self.deliver_to_ancestors::<E>(&ids, origin);
                     }
@@ -997,6 +1038,24 @@ mod tests {
         assert!(std::panic::catch_unwind(AssertUnwindSafe(|| w.trigger(Miss(0)))).is_err());
         w.trigger(Hit(1));
         assert_eq!(logged(&w), ["a hit 1"]);
+    }
+
+    #[test]
+    fn a_panicking_lifecycle_observer_does_not_silence_the_others() {
+        let mut w = world();
+        w.add_observer(|_: On<Add<Tag>>| {
+            panic!("boom");
+        });
+        w.add_observer(|on: On<Add<Hp>>, mut log: ResMut<Log>| {
+            log.0.push(format!("hp on {:?}", on.target()));
+        });
+        let [a, b] = [w.spawn(), w.spawn()];
+        assert!(std::panic::catch_unwind(AssertUnwindSafe(|| {
+            w.insert_static(a, Tag(0));
+        }))
+        .is_err());
+        w.insert_static(b, Hp(1));
+        assert_eq!(logged(&w), [format!("hp on {:?}", Some(b))]);
     }
 
     #[test]

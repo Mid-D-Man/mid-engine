@@ -836,6 +836,86 @@ mod tests {
         assert!(world.hooks.pending.is_empty(), "and the queue dropped");
     }
 
+    // ── a command that panics ────────────────────────────────────────
+
+    /// Inserting `Hp(0)` queues a command that panics; the commands after it
+    /// are those `rest` queues.
+    fn world_with_a_bomb(rest: fn(&mut DeferredWorld<'_>, HookContext)) -> World {
+        struct Rest(fn(&mut DeferredWorld<'_>, HookContext));
+        fn on_add(w: &mut DeferredWorld<'_>, c: HookContext) {
+            if w.get_static::<Hp>(c.entity).is_some_and(|hp| hp.0 == 0) {
+                w.commands().queue(|_| panic!("boom"));
+                let rest = w.get_resource::<Rest>().unwrap().0;
+                rest(w, c);
+            } else {
+                w.commands().entity(c.entity).insert_static(Applied);
+            }
+        }
+        let mut world = World::new();
+        world.insert_resource(Rest(rest));
+        world.register_component_hooks::<Hp>().on_add(on_add);
+        world
+    }
+
+    struct Applied;
+    struct Skipped;
+
+    fn set_off(world: &mut World, e: Entity) {
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            world.insert_static(e, Hp(0));
+        }));
+        assert!(outcome.is_err());
+    }
+
+    #[test]
+    fn a_panicking_command_leaves_the_world_applying_the_next_ones() {
+        let mut world = world_with_a_bomb(|_, _| {});
+        let [a, b] = [world.spawn(), world.spawn()];
+        set_off(&mut world, a);
+        assert!(!world.hooks.flushing);
+        world.insert_static(b, Hp(1));
+        assert!(world.has_static::<Applied>(b));
+    }
+
+    #[test]
+    fn what_waited_behind_a_panicking_command_is_dropped_for_good() {
+        let mut world = world_with_a_bomb(|w, c| {
+            w.commands().entity(c.entity).insert_static(Skipped);
+            w.commands().spawn();
+        });
+        let [a, b] = [world.spawn(), world.spawn()];
+        set_off(&mut world, a);
+        assert!(world.hooks.pending.is_empty());
+        world.insert_static(b, Hp(1));
+        assert!(!world.has_static::<Skipped>(a));
+        // The queued spawn did not happen, then or with the later flush.
+        assert_eq!(world.entity_count(), 2);
+    }
+
+    #[test]
+    fn what_the_round_had_queued_for_the_next_one_is_dropped_too() {
+        struct Feeds;
+        fn feeds(w: &mut DeferredWorld<'_>, c: HookContext) {
+            w.commands().entity(c.entity).insert_static(Skipped);
+        }
+        fn on_add(w: &mut DeferredWorld<'_>, c: HookContext) {
+            // The first queues into the next round before the second panics.
+            w.commands().entity(c.entity).insert_static(Feeds);
+            w.commands().queue(|_| panic!("boom"));
+        }
+        let mut world = World::new();
+        world.register_component_hooks::<Feeds>().on_add(feeds);
+        world.register_component_hooks::<Hp>().on_add(on_add);
+        let e = world.spawn();
+        set_off(&mut world, e);
+        assert!(world.has_static::<Feeds>(e), "it ran");
+        assert!(world.hooks.pending.is_empty());
+        let other = world.spawn();
+        world.insert_static(other, Feeds);
+        assert!(!world.has_static::<Skipped>(e));
+        assert!(world.has_static::<Skipped>(other));
+    }
+
     #[test]
     fn every_structural_operation_applies_the_commands_its_hooks_queued() {
         struct Marker;

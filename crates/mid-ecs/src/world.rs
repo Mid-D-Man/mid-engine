@@ -37,6 +37,7 @@
 
 use std::any::TypeId;
 use std::fmt;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 
 use mid_collections::{FfiSpan, GenerationalIndex, SparseSetIndex};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
@@ -370,6 +371,7 @@ impl World {
         if hooked {
             let types = self.entity_type_ids(entity);
             if !types.is_empty() {
+                self.remember_ancestry(entity);
                 self.fire_removed(entity, &types, true);
             }
         }
@@ -382,6 +384,8 @@ impl World {
         let despawned = self.entities.free(entity);
         if hooked {
             self.flush_hook_commands();
+            // The flush does nothing when the hooks queued nothing.
+            self.forget_gone_if_idle();
         }
         despawned
     }
@@ -946,20 +950,33 @@ impl World {
     /// is done. A nested operation inside that loop leaves it to the loop.
     ///
     /// # Panics
-    /// After `MAX_HOOK_ROUNDS` rounds without the queue emptying: a hook
-    /// that always queues a structural change whose own hook queues
-    /// another. The remaining commands are dropped first.
+    /// If a command panics (a lifecycle observer is run by one), and after
+    /// `MAX_HOOK_ROUNDS` rounds without the queue emptying: a hook that always
+    /// queues a structural change whose own hook queues another. Either way the
+    /// commands still waiting are dropped and the flag is reset before the
+    /// panic goes on, so later operations apply their hooks' commands again.
     pub(crate) fn flush_hook_commands(&mut self) {
         if self.hooks.flushing || self.hooks.pending.is_empty() {
             return;
         }
         self.hooks.flushing = true;
+        let outcome = catch_unwind(AssertUnwindSafe(|| self.apply_hook_rounds()));
+        self.hooks.flushing = false;
+        if outcome.is_err() {
+            self.hooks.pending.clear();
+        }
+        self.forget_gone_if_idle();
+        if let Err(panic) = outcome {
+            resume_unwind(panic);
+        }
+    }
+
+    /// The loop of [`Self::flush_hook_commands`].
+    fn apply_hook_rounds(&mut self) {
         let mut rounds = 0usize;
         while !self.hooks.pending.is_empty() {
             rounds += 1;
             if rounds > MAX_HOOK_ROUNDS {
-                self.hooks.flushing = false;
-                self.hooks.pending.clear();
                 panic!(
                     "commands queued by component hooks did not settle after {MAX_HOOK_ROUNDS} rounds: \
                      a hook that always queues a structural change whose own hook queues another?"
@@ -971,7 +988,6 @@ impl World {
             );
             queue.apply(self);
         }
-        self.hooks.flushing = false;
     }
 
     // ── Removal tracking (`removal.rs`) ──────────────────────────────

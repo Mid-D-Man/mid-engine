@@ -718,7 +718,7 @@ mod tests {
         }));
         assert!(result.is_err());
         assert_eq!(w.observer_count(), 0);
-        assert_eq!(w.observers.climbers, 0);
+        assert_eq!(w.observers.climbers(), 0);
     }
 
     #[test]

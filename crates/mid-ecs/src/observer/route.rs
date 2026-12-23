@@ -263,6 +263,19 @@ impl World {
         }
     }
 
+    /// Before `entity` is despawned: where each route that some observer
+    /// asked to climb leads from it, so that the events of its despawn, which
+    /// are delivered when it is gone, can still be heard from above
+    /// (`deliver_to_ancestors`). Nothing while no observer has asked.
+    pub(crate) fn remember_ancestry(&mut self, entity: Entity) {
+        for at in 0..self.observers.climbing.len() {
+            let route = self.observers.climbing[at].0;
+            if let Some(next) = (route.next)(self, entity) {
+                self.observers.gone.insert((entity, route.key), next);
+            }
+        }
+    }
+
     /// For an event that does not propagate: the observers that asked to
     /// hear what happens below them. Follows each such observer's route up
     /// from `origin`; at each entity it comes to, runs the observers of that
@@ -292,7 +305,16 @@ impl World {
             let mut marker = origin;
             let mut since_marker = 0usize;
             let mut window = 1usize;
-            while let Some(next) = (route.next)(self, here) {
+            loop {
+                // An entity that is gone (its despawn is what is being
+                // delivered) is followed through what was noted before it
+                // went.
+                let next = if self.is_alive(here) {
+                    (route.next)(self, here)
+                } else {
+                    self.observers.gone.get(&(here, route.key)).copied()
+                };
+                let Some(next) = next else { break };
                 since_marker += 1;
                 if next == marker {
                     break;
@@ -716,6 +738,20 @@ mod tests {
 
     // ── what an observer below asks to hear ──────────────────────────
 
+    fn note<E: Event>(
+        label: &'static str,
+    ) -> impl Fn(On<E>, ResMut<Names>) + Send + Sync + 'static {
+        move |on, mut names| {
+            names
+                .0
+                .push((label, on.target().unwrap(), on.original_target().unwrap()));
+        }
+    }
+
+    fn heard(w: &World) -> Vec<(&'static str, Entity, Entity)> {
+        w.get_resource::<Names>().unwrap().0.clone()
+    }
+
     fn log_add(name: &'static str) -> impl Fn(On<Add<Tag>>, ResMut<Names>) + Send + Sync + 'static {
         move |on, mut names| {
             names
@@ -775,20 +811,8 @@ mod tests {
     }
 
     #[test]
-    fn a_removal_climbs_but_what_a_despawn_says_does_not() {
-        // A despawn says Discard, Remove and Despawn after the entity is
-        // gone, with its links; there is nothing left to climb from. (A scoped
-        // observer cannot hear a dead entity at all, the same rule.)
+    fn a_removal_and_a_despawn_are_both_heard_from_above() {
         use crate::observer::{Despawn, Discard, Remove};
-        fn note<E: Event>(
-            label: &'static str,
-        ) -> impl Fn(On<E>, ResMut<Names>) + Send + Sync + 'static {
-            move |on, mut names| {
-                names
-                    .0
-                    .push((label, on.target().unwrap(), on.original_target().unwrap()));
-            }
-        }
         let mut w = world();
         let [root, _, _, g1, _, g3] = tree(&mut w);
         w.insert_static(g1, Tag);
@@ -798,25 +822,330 @@ mod tests {
         w.observe_with(root, note::<Discard<Tag>>("discard"), ask);
         w.observe_with(root, note::<Despawn<Tag>>("despawn"), ask);
         w.remove_static::<Tag>(g1);
-        let names = w.get_resource::<Names>().unwrap().0.clone();
-        assert_eq!(names, [("discard", root, g1), ("remove", root, g1)]);
+        assert_eq!(heard(&w), [("discard", root, g1), ("remove", root, g1)]);
         w.despawn(g3);
-        assert_eq!(w.get_resource::<Names>().unwrap().0, names);
+        assert_eq!(
+            heard(&w)[2..],
+            [
+                ("despawn", root, g3),
+                ("discard", root, g3),
+                ("remove", root, g3)
+            ]
+        );
+        assert!(w.observers.gone.is_empty());
+    }
+
+    #[test]
+    fn a_despawn_climbs_through_entities_that_went_with_it() {
+        use crate::observer::Despawn;
+        let mut w = world();
+        let top = w.spawn();
+        let mut below = vec![top];
+        for _ in 0..4 {
+            below.push(w.spawn_child(*below.last().unwrap()).unwrap());
+        }
+        // Only the leaf says anything; its climb passes three that are gone.
+        let leaf = below[4];
+        w.insert_static(leaf, Tag);
+        let ask = ObserverOptions::new().descendants();
+        w.observe_with(top, note::<Despawn<Tag>>("top"), ask);
+        w.despawn(below[1]);
+        assert!(!w.is_alive(leaf));
+        assert_eq!(heard(&w), [("top", top, leaf)]);
+        assert!(w.observers.gone.is_empty());
+    }
+
+    #[test]
+    fn a_despawned_subtree_is_heard_above_it_once_for_each_entity() {
+        use crate::observer::Despawn;
+        let mut w = world();
+        let [root, k1, _, g1, g2, g3] = tree(&mut w);
+        for e in [k1, g1, g2, g3] {
+            w.insert_static(e, Tag);
+        }
+        let ask = ObserverOptions::new().descendants();
+        w.observe_with(root, note::<Despawn<Tag>>("root"), ask);
+        w.despawn(k1);
+        let heard = heard(&w);
+        assert_eq!(heard.len(), 3);
+        assert!(heard.iter().all(|h| h.1 == root));
+        let originals: HashSet<Entity> = heard.iter().map(|h| h.2).collect();
+        assert_eq!(originals, HashSet::from([k1, g1, g2]));
+    }
+
+    #[test]
+    fn an_observer_on_an_entity_despawned_with_them_does_not_hear_them() {
+        use crate::observer::Despawn;
+        let mut w = world();
+        let [root, k1, _, g1, _, _] = tree(&mut w);
+        w.insert_static(g1, Tag);
+        let ask = ObserverOptions::new().descendants();
+        w.observe_with(k1, note::<Despawn<Tag>>("k1"), ask);
+        w.observe_with(root, note::<Despawn<Tag>>("root"), ask);
+        w.despawn(k1);
+        assert_eq!(heard(&w), [("root", root, g1)]);
+        assert_eq!(w.observer_count(), 1);
+    }
+
+    #[test]
+    fn a_despawn_asked_for_inside_an_observer_is_heard_from_above() {
+        use crate::observer::Despawn;
+        struct Kill(Entity);
+        impl Event for Kill {}
+        let mut w = world();
+        let [root, k1, _, g1, _, _] = tree(&mut w);
+        w.insert_static(g1, Tag);
+        let ask = ObserverOptions::new().descendants();
+        w.observe_with(root, note::<Despawn<Tag>>("root"), ask);
+        // What the despawn says waits for this observer to return.
+        w.add_observer(|on: On<Kill>, mut commands: Commands| commands.despawn(on.event().0));
+        w.trigger(Kill(k1));
+        assert_eq!(heard(&w), [("root", root, g1)]);
+        assert!(w.observers.gone.is_empty());
+
+        // And when the observer runs among the hooks of an insert.
+        struct Doomed;
+        w.add_observer(|on: On<Add<Doomed>>, mut commands: Commands| {
+            commands.despawn(on.target().unwrap());
+        });
+        let g3 = w.spawn_child(root).unwrap();
+        w.insert_static(g3, Tag);
+        w.insert_static(g3, Doomed);
+        assert!(!w.is_alive(g3));
+        assert_eq!(heard(&w)[1..], [("root", root, g3)]);
+        assert!(w.observers.gone.is_empty());
+    }
+
+    #[test]
+    fn a_despawn_climbs_every_route_that_was_asked_for() {
+        use crate::observer::Despawn;
+        let mut w = world();
+        let [e, q, p] = [w.spawn(), w.spawn(), w.spawn()];
+        w.relate::<Follows>(e, q).unwrap();
+        w.set_parent(e, p).unwrap();
+        w.insert_static(e, Tag);
+        let hierarchy = ObserverOptions::new().descendants();
+        let follows = ObserverOptions::new().descendants_via::<Follows>();
+        w.observe_with(p, note::<Despawn<Tag>>("parent"), hierarchy);
+        w.observe_with(q, note::<Despawn<Tag>>("followed"), follows);
+        w.despawn(e);
+        assert_eq!(heard(&w), [("parent", p, e), ("followed", q, e)]);
+    }
+
+    #[test]
+    fn what_is_noted_for_a_despawn_goes_even_when_nothing_is_delivered() {
+        let mut w = world();
+        let [root, _, _, g1, _, _] = tree(&mut w);
+        w.observe_with(
+            root,
+            note::<Hit>("hit"),
+            ObserverOptions::new().descendants(),
+        );
+        // Its parent keeps another child, so no hook queues anything.
+        w.despawn(g1);
+        assert!(heard(&w).is_empty());
+        assert!(w.observers.gone.is_empty());
+    }
+
+    #[test]
+    fn only_the_routes_somebody_asked_for_are_noted() {
+        let mut w = world();
+        let [e, q, p] = [w.spawn(), w.spawn(), w.spawn()];
+        w.relate::<Follows>(e, q).unwrap();
+        w.set_parent(e, p).unwrap();
+        w.observe(p, note::<Hit>("own"));
+        w.remember_ancestry(e);
+        assert!(w.observers.gone.is_empty());
+
+        let hierarchy = ObserverOptions::new().descendants();
+        let a = w.observe_with(p, note::<Hit>("a"), hierarchy);
+        let b = w.observe_with(p, note::<Hit>("b"), hierarchy);
+        w.remember_ancestry(e);
+        let parent_of_e = (e, TypeId::of::<ChildOf>());
+        assert_eq!(w.observers.gone.len(), 1);
+        assert_eq!(w.observers.gone.get(&parent_of_e), Some(&p));
+
+        let follows = ObserverOptions::new().descendants_via::<Follows>();
+        let c = w.observe_with(q, note::<Hit>("c"), follows);
+        w.remember_ancestry(e);
+        assert_eq!(w.observers.gone.len(), 2);
+
+        // A route stays while anyone still asks for it.
+        assert_eq!(w.observers.climbing.len(), 2);
+        w.remove_observer(a);
+        assert_eq!(w.observers.climbing.len(), 2);
+        w.remove_observer(b);
+        assert_eq!(w.observers.climbing.len(), 1);
+        w.remove_observer(c);
+        assert!(w.observers.climbing.is_empty());
+    }
+
+    #[test]
+    fn a_panic_while_a_despawn_is_heard_drops_what_was_noted() {
+        use crate::observer::Despawn;
+        let mut w = world();
+        let [root, _, _, g1, _, _] = tree(&mut w);
+        w.insert_static(g1, Tag);
+        let ask = ObserverOptions::new().descendants();
+        w.observe_with(
+            root,
+            |_: On<Despawn<Tag>>| {
+                panic!("boom");
+            },
+            ask,
+        );
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            w.despawn(g1);
+        }));
+        assert!(outcome.is_err());
+        assert!(w.observers.gone.is_empty());
+    }
+
+    #[test]
+    fn what_was_noted_is_dropped_when_another_hook_command_panics() {
+        fn on_despawn(w: &mut crate::DeferredWorld<'_>, _: crate::HookContext) {
+            w.commands().queue(|_| panic!("boom"));
+        }
+        struct Bomb;
+        let mut w = world();
+        let [root, _, _, g1, _, _] = tree(&mut w);
+        w.register_component_hooks::<Bomb>().on_despawn(on_despawn);
+        w.insert_static(g1, Bomb);
+        w.observe_with(
+            root,
+            note::<Hit>("hit"),
+            ObserverOptions::new().descendants(),
+        );
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            w.despawn(g1);
+        }));
+        assert!(outcome.is_err());
+        assert!(w.observers.gone.is_empty());
+    }
+
+    /// Random `ChildOf` forests with observers scoped to random entities, and
+    /// random despawns, one at a time or several asked for inside one
+    /// observer: every entity that goes says so once to each observer on a
+    /// living entity that was above it.
+    #[test]
+    fn random_despawns_are_heard_above_as_the_model_says() {
+        use crate::observer::Despawn;
+        struct Kill(Vec<Entity>);
+        impl Event for Kill {}
+        #[derive(Default)]
+        struct Said(Vec<(usize, usize)>);
+
+        for seed in 0..400u64 {
+            let mut rng = Lcg(seed * 7919 + 11);
+            let mut w = world();
+            w.insert_resource(Said::default());
+            let n = 2 + rng.below(14) as usize;
+            let ents: Vec<Entity> = (0..n).map(|_| w.spawn()).collect();
+            let mut parent: Vec<Option<usize>> = vec![None; n];
+            let mut tagged = vec![false; n];
+            for i in 0..n {
+                // Mostly the one before, so that the chains are long.
+                if i > 0 && rng.chance(85) {
+                    let p = if rng.chance(50) {
+                        i - 1
+                    } else {
+                        rng.below(i as u32) as usize
+                    };
+                    w.set_parent(ents[i], ents[p]).unwrap();
+                    parent[i] = Some(p);
+                }
+                if rng.chance(70) {
+                    w.insert_static(ents[i], Tag);
+                    tagged[i] = true;
+                }
+            }
+            let mut scopes: Vec<usize> = Vec::new();
+            // Mostly high in the forest, where there is something to hear.
+            for observer in 0..2 + rng.below(6) as usize {
+                let high = 1 + rng.below(n as u32);
+                let scope = rng.below(high) as usize;
+                let all = ents.clone();
+                w.observe_with(
+                    ents[scope],
+                    move |on: On<Despawn<Tag>>, mut said: ResMut<Said>| {
+                        let from = on.original_target().unwrap();
+                        let from = all.iter().position(|e| *e == from).unwrap();
+                        said.0.push((observer, from));
+                    },
+                    ObserverOptions::new().descendants(),
+                );
+                scopes.push(scope);
+            }
+
+            let wanted = 1 + rng.below(3) as usize;
+            let picks: Vec<usize> = (0..wanted)
+                .map(|_| 1 + rng.below(n as u32 - 1) as usize)
+                .collect();
+            // `gone[i]`: `i` or something above it was picked.
+            let mut gone = vec![false; n];
+            for i in 0..n {
+                gone[i] = picks.contains(&i) || parent[i].is_some_and(|p| gone[p]);
+            }
+            if seed % 2 == 0 {
+                w.add_observer(|on: On<Kill>, mut commands: Commands| {
+                    for &e in &on.event().0 {
+                        commands.despawn(e);
+                    }
+                });
+                w.trigger(Kill(picks.iter().map(|&i| ents[i]).collect()));
+            } else {
+                // One at a time: what is above may still be alive when an
+                // earlier one is heard.
+                gone = vec![false; n];
+            }
+
+            let mut expected: Vec<(usize, usize)> = Vec::new();
+            let mut hear = |gone: &[bool], went: &[usize]| {
+                for &i in went {
+                    if !tagged[i] {
+                        continue;
+                    }
+                    let mut at = parent[i];
+                    while let Some(a) = at {
+                        for (observer, scope) in scopes.iter().enumerate() {
+                            if *scope == a && !gone[a] {
+                                expected.push((observer, i));
+                            }
+                        }
+                        at = parent[a];
+                    }
+                }
+            };
+            if seed % 2 == 0 {
+                let went: Vec<usize> = (0..n).filter(|&i| gone[i]).collect();
+                hear(&gone, &went);
+            } else {
+                for &pick in &picks {
+                    let was = gone.clone();
+                    for i in 0..n {
+                        gone[i] = was[i] || i == pick || parent[i].is_some_and(|p| gone[p]);
+                    }
+                    let went: Vec<usize> = (0..n).filter(|&i| gone[i] && !was[i]).collect();
+                    w.despawn(ents[pick]);
+                    hear(&gone, &went);
+                }
+            }
+
+            let mut said = w.get_resource::<Said>().unwrap().0.clone();
+            said.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(
+                said, expected,
+                "seed {seed} parents {parent:?} picks {picks:?}"
+            );
+            assert!(w.observers.gone.is_empty(), "seed {seed}");
+        }
     }
 
     #[test]
     fn every_lifecycle_event_of_a_live_descendant_climbs() {
         use crate::observer::{Discard, Insert, Remove};
         struct Mood(#[allow(dead_code)] u32);
-        fn note<E: Event>(
-            label: &'static str,
-        ) -> impl Fn(On<E>, ResMut<Names>) + Send + Sync + 'static {
-            move |on, mut names| {
-                names
-                    .0
-                    .push((label, on.target().unwrap(), on.original_target().unwrap()));
-            }
-        }
         let mut w = world();
         let [root, _, _, g1, _, _] = tree(&mut w);
         let ask = ObserverOptions::new().descendants();
@@ -945,7 +1274,7 @@ mod tests {
         for add in refused {
             assert!(catch_unwind(AssertUnwindSafe(|| add(&mut w))).is_err());
             assert_eq!(w.observer_count(), 0);
-            assert_eq!(w.observers.climbers, 0);
+            assert_eq!(w.observers.climbers(), 0);
         }
         assert!(
             catch_unwind(AssertUnwindSafe(|| {
@@ -961,18 +1290,18 @@ mod tests {
         let mut w = world();
         let e = w.spawn();
         let id = w.observe_with(e, log_add("e"), ObserverOptions::new().descendants());
-        assert_eq!(w.observers.climbers, 1);
+        assert_eq!(w.observers.climbers(), 1);
         assert!(w.remove_observer(id));
-        assert_eq!(w.observers.climbers, 0);
+        assert_eq!(w.observers.climbers(), 0);
         // One whose entity is gone stays until it is next triggered at (as
         // with any scoped observer), and then counts off the same way.
         fn on_hit(_on: On<Hit>) {}
         let doomed = w.spawn();
         w.observe_with(doomed, on_hit, ObserverOptions::new().descendants());
         w.despawn(doomed);
-        assert_eq!((w.observer_count(), w.observers.climbers), (1, 1));
+        assert_eq!((w.observer_count(), w.observers.climbers()), (1, 1));
         w.trigger_targets(Hit, doomed);
-        assert_eq!((w.observer_count(), w.observers.climbers), (0, 0));
+        assert_eq!((w.observer_count(), w.observers.climbers()), (0, 0));
     }
 
     // ── against a model ──────────────────────────────────────────────

@@ -540,8 +540,8 @@ made to ask for each step (`on.propagate(true)`); `Direction`. `ObserverOptions`
 already has `T` and is visible to a query, in storage order, told apart from a live delivery by
 `On::is_replay`; `descendants` lets an observer scoped to an entity hear what happens to the entities below
 it. The observer count is in `World::stats` (`observers`), in `mid_ecs_world_observer_count` and in the
-`world.stats` result. Built 2026-12-22 as gap 12 of `docs/research-ecs-comparison.md`. Lib tests: 1,548
-(1,704 with `reflect`, 1,709 with all features); 46 doctests (49 with `reflect`); sandbox, rustc 1.97. Full
+`world.stats` result. Built 2026-12-22 as gap 12 of `docs/research-ecs-comparison.md`. Lib tests: 1,557
+(1,713 with `reflect`, 1,718 with all features; the fix to hook flushing later added 5 to each); 46 doctests (49 with `reflect`); sandbox, rustc 1.97. Full
 documentation: `docs/mid-ecs-observer-propagation.md`, sections "Routes: `observer/route.rs`" and
 "Options and replay: `observer/options.rs`".
 
@@ -4952,8 +4952,12 @@ finished, round after round: the commands' own hooks may queue more.
 re-entrantly; the loop that is already running picks the new commands up.
 **A chain that never settles panics** after 1000 rounds ("did not settle"), the
 rest of the queue is dropped and the flag reset first, so the world stays
-usable (a test pins that). A hook that panics leaves the operation half done;
-the world is not unwind-safe across a hook panic.
+usable (a test pins that). **A queued command that panics** (a lifecycle
+observer is run by one) is treated the same way: the commands still waiting
+are dropped, reserved ids go back, the flag is reset, and the panic goes on,
+so later operations apply their hooks' commands again. The observer that
+panicked stays disabled (`docs/mid-ecs-events.md`). A hook that panics leaves
+the operation half done; the world is not unwind-safe across a hook panic.
 
 **Design choices.**
 - *`fn` pointers, one per kind.* Bevy's model. The alternatives (closures,
@@ -4996,6 +5000,18 @@ above on every structural operation, and nothing else for a world with no hooks.
 - No `unsafe` was added in this stage, so no valgrind or Miri result is
   specific to it. The C smoke (201 ok) and the `ffi::` tests run unchanged
   against the wrapped operations.
+
+**Fix, 2026-12-23: the flush flag stayed set after a panicking command.**
+`flush_hook_commands` reset `flushing` only when the loop returned or hit the
+round limit. A command that panicked (or a lifecycle observer, which one
+runs), with the panic caught by the caller, left it set: every later flush
+returned at once, so no hook command and no lifecycle observer ran again in
+that world, and the queue grew. The loop (`apply_hook_rounds`) now runs inside
+`catch_unwind`; on a panic the flag is reset and the queue cleared before
+`resume_unwind`. Five tests; 1,562 lib tests (sandbox, rustc 1.97). Instructions
+per despawn that flushes a lifecycle observer rose from 3,401.5 to 3,405.5
+(Callgrind, the harness of `docs/mid-ecs-observer-propagation.md`, "Cost"),
+and from 5,124.6 to 5,130.6 with a climb.
 
 **Not done.**
 - Events/messages and observers (the rest of item 6).

@@ -313,8 +313,9 @@ file later and live in `observer/route.rs` and `observer/options.rs`; see
 - **The system is taken out of the table while it runs** and put back after, so it can
   `remove_observer` itself through `Commands` (the system is then dropped, not put back).
 - **A panic in an observer** resets the delivery flag and clears the queue before it
-  propagates, so the world can deliver again. That observer is left disabled: its system
-  was taken out and is not put back.
+  propagates, so the world can deliver again (for a lifecycle observer the flag of the
+  hook commands too, `docs/mid-ecs.md`, "Component hooks"). That observer is left disabled:
+  its system was taken out and is not put back.
 - **The list of observers of an event is cloned per trigger.** One allocation per trigger
   with observers, none without, and one for the whole climb of a propagating event, not one
   per step. Performance work is paused; this is where to start.
@@ -407,11 +408,6 @@ at one entry.
   component data has; decide it with the C surface for schedules, which does not exist.
 - **Deferred-world writes from hooks** (`DeferredWorld::write_message`). Hooks queue
   commands, and `Commands::write_message` is one.
-- **Lifecycle events that a despawn fires, heard from above.** `Discard`, `Remove` and
-  `Despawn` are delivered after the entity is gone, with its links, so an observer that asked
-  to hear the entities below it does not hear them (`docs/mid-ecs-observer-propagation.md`,
-  "Not built yet"). The other propagation pieces named here before (other routes, the opt-in
-  mode, lifecycle events that climb) are built there.
 - **Propagation from C.** Observers are not on the C surface (decided with hooks, in
   `docs/mid-ecs.md`), so neither is their climb.
 - **Observers before the change** for `Discard`, `Remove` and `Despawn` (Bevy's
