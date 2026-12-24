@@ -1,0 +1,91 @@
+// Brought to u by MidManStudio
+// Settings Modal: translucent Stack backdrop scrim, rounded centered modal,
+// tab strip, wrapping warning callout with all text style flags, right-aligned footer.
+@CONFIG(
+  version  -> "1.0.0"
+  author   -> "MidManStudio"
+  features -> "quickfuncs,enums,data"
+)
+
+@ENUMS(
+  UiKind   { Label, Button }
+  UiAnchor { TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight }
+  UiFlow   { Stack, Row, Column }
+)
+
+@QUICKFUNCS(
+  ~fill<object>(_w<float>) { return { fill = _w } }
+  ~box<object>(_id<string>, _anchor<enum>, _flow<enum>, _w, _h, _margin, _pad, _gap, _bg, _radius, _clip<bool>, _children<array>) {
+    return { id = _id, anchor = _anchor, flow = _flow, width = _w, height = _h, margin = _margin, padding = _pad, gap = _gap, background = _bg, radius = _radius, clip = _clip, children = _children }
+  }
+  ~btn<object>(_id<string>, _kind<enum>, _w, _h, _bg, _radius, _text<string>, _bind<string>) {
+    return { id = _id, kind = _kind, width = _w, height = _h, background = _bg, radius = _radius, text = _text, bind = _bind, interactive = true }
+  }
+  ~rich<object>(_id<string>, _anchor<enum>, _align<enum>, _w, _h, _pad, _spans<string>) {
+    return { id = _id, anchor = _anchor, align = _align, width = _w, height = _h, padding = _pad, spans = _spans }
+  }
+  ~tp<object>(t<string>) { return { text = t } }
+  ~td<object>(t<string>) { return { text = t, style = "dim" } }
+  ~tt<object>(t<string>) { return { text = t, style = "title" } }
+  ~tw<object>(t<string>) { return { text = t, style = "warn" } }
+  ~tb<object>(t<string>) { return { text = t, style = "strong" } }
+  ~ti<object>(t<string>) { return { text = t, style = "emph" } }
+  ~tu<object>(t<string>) { return { text = t, style = "link" } }
+  ~ts<object>(t<string>) { return { text = t, style = "old" } }
+)
+
+@DATA(
+  screen<string> = "settings_modal"
+
+  fonts::
+    { id = "ui",        source_raw = "DejaVuSans", bold = "ui_bold", italic = "ui_italic" },
+    { id = "ui_bold",   source_raw = "DejaVuSans-Bold" },
+    { id = "ui_italic", source_raw = "DejaVuSans-Oblique" }
+
+  styles::
+    { id = "title",  color = #E6EDF3, size = 18, bold = true },
+    { id = "dim",    color = #8B949E, scale = 0.9 },
+    { id = "strong", color = #E6EDF3, bold = true },
+    { id = "emph",   color = #C9D1D9, italic = true },
+    { id = "warn",   color = #FFC040, highlight = #4D3800B3, bold = true },
+    { id = "link",   color = #79C0FF, underline = true },
+    { id = "old",    color = #8B949E, strike = true }
+
+  root::
+    box("scrim", UiAnchor.TopLeft, UiFlow.Stack, fill(1.0), fill(1.0), 0, 0, 0, #05080ECC, 0, false, [
+      box("modal", UiAnchor.Center, UiFlow.Column, 500, 340, 0, 18, 12, #161B22, 12, true, [
+        box("modal_hdr", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), "fit", 0, 0, 8, #0000, 0, false, [
+          rich("modal_title", UiAnchor.Left, UiAnchor.Left, fill(1.0), "fit", 0, "hdr_title"),
+          btn("btn_close", UiKind.Button, 30, 28, #21262D, 6, "X", "settings_close")
+        ]),
+        box("tabs", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 32, 0, 3, 4, #0D1117, 7, false, [
+          btn("tab_gfx", UiKind.Button, fill(1.0), fill(1.0), #2F81F7, 5, "Graphics", "tab_graphics"),
+          btn("tab_aud", UiKind.Button, fill(1.0), fill(1.0), #0000, 5, "Audio", "tab_audio"),
+          btn("tab_net", UiKind.Button, fill(1.0), fill(1.0), #0000, 5, "Net 128Hz", "tab_net")
+        ]),
+        box("callout", UiAnchor.TopLeft, UiFlow.Column, fill(1.0), "fit", 0, [12, 10], 4, #221B0D, 6, false, [
+          rich("callout_body", UiAnchor.TopLeft, UiAnchor.Left, fill(1.0), "fit", 0, "warn_text")
+        ]),
+        box("rows", UiAnchor.TopLeft, UiFlow.Column, fill(1.0), fill(1.0), 0, 0, 8, #0000, 0, false, [
+          box("opt_rate", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 30, 0, 0, 8, #0000, 0, false, [
+            rich("lbl_rate", UiAnchor.Left, UiAnchor.Left, fill(1.0), "fit", 0, "rate_label"),
+            btn("val_rate", UiKind.Button, 120, 30, #21262D, 6, "128 Hz", "opt_tick_rate")
+          ]),
+          box("opt_scale", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 30, 0, 0, 8, #0000, 0, false, [
+            rich("lbl_scale", UiAnchor.Left, UiAnchor.Left, fill(1.0), "fit", 0, "scale_label"),
+            btn("val_scale", UiKind.Button, 120, 30, #21262D, 6, "100%", "opt_ui_scale")
+          ])
+        ]),
+        box("footer", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 34, 0, 0, 8, #0000, 0, false, [
+          box("ftr_spacer", UiAnchor.Center, UiFlow.Stack, fill(1.0), fill(1.0), 0, 0, 0, #0000, 0, false, []),
+          btn("btn_cancel", UiKind.Button, 90, 34, #21262D, 6, "Cancel", "settings_cancel"),
+          btn("btn_apply", UiKind.Button, 110, 34, #238636, 6, "Apply", "settings_apply")
+        ])
+      ])
+    ])
+
+  hdr_title::   tt("Engine Settings")
+  warn_text::   tw("Note:"), tp(" Switching "), tb("Net Tick"), tp(" from "), ts("60 Hz"), tp(" to "), tb("128 Hz"), tp(" tightens the budget to "), ti("7.8 ms"), tp(" per step. See "), tu("docs/mid-net.md"), tp(".")
+  rate_label::  tb("Network tick "), td("(UDP / WebTransport)")
+  scale_label:: tb("UI scale "), td("(f32 / f64 parity)")
+)
