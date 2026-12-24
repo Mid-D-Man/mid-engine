@@ -21,9 +21,9 @@ on:
         required: true
         default: 'https://github.com/dimforge/parry'
       git_ref:
-        description: 'Upstream branch, tag, or commit SHA (pin a tag/SHA for reproducibility)'
-        required: true
-        default: 'main'
+        description: 'Upstream branch, tag, or commit SHA (leave blank or "auto" to use upstream default branch)'
+        required: false
+        default: 'master'
       source_subpath:
         description: 'Subpath inside upstream repo to copy ("." for whole repo, e.g. "src" or "crates/parry3d")'
         required: true
@@ -87,7 +87,7 @@ jobs:
 
           if not re.match(r"^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]+$", repo):
               sys.exit(f"Invalid repo_url (must be https://): {repo}")
-          if not ref or ref.startswith("-") or re.search(r"[\s;&|`$]", ref):
+          if ref and (ref.startswith("-") or re.search(r"[\s;&|`$]", ref)):
               sys.exit(f"Invalid git_ref: {ref}")
 
           for label, p in (("source_subpath", src_sub), ("dest_dir", dest)):
@@ -116,19 +116,41 @@ jobs:
         run: |
           set -euo pipefail
           rm -rf /tmp/upstream-vendor
-          git clone --depth 1 --branch "${GIT_REF}" "${REPO_URL}" /tmp/upstream-vendor \
-            || (git clone "${REPO_URL}" /tmp/upstream-vendor && git -C /tmp/upstream-vendor checkout --detach "${GIT_REF}")
+          ref="${GIT_REF}"
+          if [ -z "${ref}" ] || [ "${ref}" = "auto" ]; then
+            ref="$(git ls-remote --symref "${REPO_URL}" HEAD | awk '/^ref:/ {sub("refs/heads/", "", $2); print $2; exit}')"
+            echo "Auto-detected default branch: ${ref}"
+          fi
+          if [ -z "${ref}" ]; then
+            git clone --depth 1 "${REPO_URL}" /tmp/upstream-vendor
+            ref="$(git -C /tmp/upstream-vendor rev-parse --abbrev-ref HEAD)"
+          elif ! git clone --depth 1 --branch "${ref}" "${REPO_URL}" /tmp/upstream-vendor; then
+            echo "Shallow clone for ref '${ref}' failed; retrying full clone to check SHA/branch/tag..."
+            rm -rf /tmp/upstream-vendor
+            git clone "${REPO_URL}" /tmp/upstream-vendor
+            if git -C /tmp/upstream-vendor rev-parse --verify --quiet "refs/remotes/origin/${ref}^{commit}" >/dev/null; then
+              git -C /tmp/upstream-vendor checkout --detach "refs/remotes/origin/${ref}"
+            elif git -C /tmp/upstream-vendor rev-parse --verify --quiet "${ref}^{commit}" >/dev/null; then
+              git -C /tmp/upstream-vendor checkout --detach "${ref}"
+            else
+              echo "ERROR: Ref '${ref}' not found in ${REPO_URL}."
+              echo "Available remote branches (first 20):"
+              git -C /tmp/upstream-vendor branch -r | head -n 20
+              exit 1
+            fi
+          fi
           sha="$(git -C /tmp/upstream-vendor rev-parse HEAD)"
           short_sha="${sha:0:8}"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
-          echo "Cloned commit: ${sha}"
+          echo "resolved_ref=${ref}" >> "$GITHUB_OUTPUT"
+          echo "Cloned ${ref} @ ${sha}"
 
       - name: Copy source, preserve license, strip extras, and write VENDOR_INFO.md
         id: copy
         env:
           REPO_URL: ${{ inputs.repo_url }}
-          GIT_REF: ${{ inputs.git_ref }}
+          GIT_REF: ${{ steps.clone.outputs.resolved_ref }}
           RESOLVED_SHA: ${{ steps.clone.outputs.sha }}
           SRC_SUB: ${{ steps.validate.outputs.src_sub }}
           DEST_DIR: ${{ steps.validate.outputs.dest_dir }}
