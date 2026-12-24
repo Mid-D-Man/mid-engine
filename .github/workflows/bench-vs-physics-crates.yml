@@ -1,0 +1,210 @@
+# .github/workflows/bench-vs-physics-crates.yml
+#
+# Runs mid-geom + mid-physics unit tests (debug + release) AND benchmarks
+# mid-physics (TGS Soft & PGS) + mid-geom::DynamicBvh against rapier3d,
+# parry3d, and rstar (with optional avian3d headless bench via workflow input).
+#
+# DO NOT pack this .yml file inside the mdix-scaffold replacement tarball.
+# Place directly at .github/workflows/bench-vs-physics-crates.yml.
+#
+# Run: Actions -> "Physics Tests & Benchmarks vs Crates" -> Run workflow
+
+name: Physics Tests & Benchmarks vs Crates
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_note:
+        description: 'Short note recorded in the run summary'
+        required: false
+        default: 'M0/M1 initial baseline (TGS Soft vs PGS vs Rapier/Parry/RStar)'
+      profile:
+        description: 'Cargo bench profile: bench (LTO) or bench-nolto (faster compile)'
+        required: false
+        type: choice
+        default: 'bench'
+        options:
+          - 'bench'
+          - 'bench-nolto'
+      include_avian:
+        description: 'Also build and run the optional avian3d (minimal Bevy) benchmark'
+        required: false
+        type: choice
+        default: 'false'
+        options:
+          - 'false'
+          - 'true'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  physics-test-and-bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Get Rust version
+        id: rustver
+        run: echo "ver=$(rustc --version)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache cargo registry + build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-physics-vs-crates-${{ inputs.profile }}-${{ inputs.include_avian }}-${{ hashFiles('benches/physics-vs-crates/**/Cargo.toml', 'crates/mid-physics/**/Cargo.toml', 'crates/mid-geom/**/Cargo.toml', 'crates/mid-math/**/Cargo.toml', 'Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-physics-vs-crates-${{ inputs.profile }}-
+
+      - name: Check benchmark parser
+        run: python3 scripts/bench_physics_vs_crates.py selftest
+
+      - name: Confirm environment
+        env:
+          RUST_VERSION: ${{ steps.rustver.outputs.ver }}
+          NOTE: ${{ inputs.baseline_note }}
+          PROFILE: ${{ inputs.profile }}
+          AVIAN: ${{ inputs.include_avian }}
+        run: |
+          {
+            echo "## mid-physics Tests & Benchmarks vs Crates — Build #${{ github.run_number }}"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Rust | \`${RUST_VERSION}\` |"
+            echo "| Branch | \`${{ github.ref_name }}\` |"
+            echo "| Commit | \`${GITHUB_SHA:0:8}\` |"
+            echo "| Profile | \`${PROFILE}\` |"
+            echo "| Include Avian | \`${AVIAN}\` |"
+            echo "| Note | ${NOTE} |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run unit tests (mid-geom & mid-physics, debug)
+        id: test_debug
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-geom -p mid-physics --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-physics-debug-raw.txt
+
+      - name: Run unit tests (mid-geom & mid-physics, release)
+        id: test_release
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-geom -p mid-physics --release --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-physics-release-raw.txt
+
+      - name: Run criterion benchmarks (mid-physics, rapier3d, parry3d, rstar)
+        id: bench_vs
+        continue-on-error: true
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -o pipefail
+          cargo bench -p physics-vs-crates --bench vs_physics_crates --profile "${PROFILE}" -- --color never \
+            2>&1 | tee bench-vs-physics-crates-raw.txt
+
+      - name: Run optional avian3d benchmark
+        id: bench_avian
+        if: inputs.include_avian == 'true'
+        continue-on-error: true
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: |
+          set -o pipefail
+          cargo bench -p physics-vs-crates --features avian --bench vs_avian --profile "${PROFILE}" -- --color never \
+            2>&1 | tee bench-vs-avian-raw.txt
+
+      - name: Publish summary
+        if: always()
+        env:
+          OUT_DEBUG: ${{ steps.test_debug.outcome }}
+          OUT_REL: ${{ steps.test_release.outcome }}
+          OUT_VS: ${{ steps.bench_vs.outcome }}
+          OUT_AVIAN: ${{ steps.bench_avian.outcome }}
+          INC_AVIAN: ${{ inputs.include_avian }}
+        run: |
+          {
+            echo "### Test Status"
+            echo ""
+            echo "| Step | Outcome |"
+            echo "|---|---|"
+            echo "| Tests (debug) | \`${OUT_DEBUG}\` |"
+            echo "| Tests (release) | \`${OUT_REL}\` |"
+            echo "| Bench vs Rapier/Parry/RStar | \`${OUT_VS}\` |"
+            if [ "${INC_AVIAN}" = "true" ]; then
+              echo "| Bench vs Avian3D | \`${OUT_AVIAN}\` |"
+            fi
+            echo ""
+            echo "### Benchmark Results"
+            echo ""
+            echo "Lower is faster. Ratios compare each variant against \`mid_geom_bvh\` or \`mid_physics_tgs\`."
+            echo ""
+            if [ -f bench-vs-physics-crates-raw.txt ]; then
+              python3 scripts/bench_physics_vs_crates.py report vs bench-vs-physics-crates-raw.txt
+            fi
+            if [ "${INC_AVIAN}" = "true" ] && [ -f bench-vs-avian-raw.txt ]; then
+              python3 scripts/bench_physics_vs_crates.py report avian bench-vs-avian-raw.txt
+            fi
+            echo ""
+            echo "<details><summary>Raw bench output (build warnings stripped, capped at 900 KB)</summary>"
+            echo ""
+            echo '```'
+            if [ -f bench-vs-physics-crates-raw.txt ] && grep -q 'Finished `bench' bench-vs-physics-crates-raw.txt; then
+              awk '/Finished `bench/{f=1} f' bench-vs-physics-crates-raw.txt | head -c 900000
+            elif [ -f bench-vs-physics-crates-raw.txt ]; then
+              head -c 900000 bench-vs-physics-crates-raw.txt
+            else
+              echo "(no bench log produced)"
+            fi
+            echo '```'
+            echo ""
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: physics-vs-crates-${{ github.run_number }}
+          path: |
+            test-physics-debug-raw.txt
+            test-physics-release-raw.txt
+            bench-vs-physics-crates-raw.txt
+            bench-vs-avian-raw.txt
+            target/criterion
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Gate on tests and expected benchmark entries
+        if: always()
+        env:
+          OUT_DEBUG: ${{ steps.test_debug.outcome }}
+          OUT_REL: ${{ steps.test_release.outcome }}
+          OUT_VS: ${{ steps.bench_vs.outcome }}
+          OUT_AVIAN: ${{ steps.bench_avian.outcome }}
+          INC_AVIAN: ${{ inputs.include_avian }}
+        run: |
+          status=0
+          for o in "$OUT_DEBUG" "$OUT_REL" "$OUT_VS"; do
+            if [ "$o" != "success" ]; then
+              status=1
+            fi
+          done
+          python3 scripts/bench_physics_vs_crates.py check vs bench-vs-physics-crates-raw.txt || status=1
+          if [ "$INC_AVIAN" = "true" ]; then
+            if [ "$OUT_AVIAN" != "success" ]; then status=1; fi
+            python3 scripts/bench_physics_vs_crates.py check avian bench-vs-avian-raw.txt || status=1
+          fi
+          exit "$status"
