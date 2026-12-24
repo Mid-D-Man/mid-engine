@@ -68,6 +68,7 @@ members = [
     # Sibling to iter1-isolated, same method, pointed at query2_static_ref
     # instead of query_static -- see that crate's own Cargo.toml.
     "benches/query2-ref-isolated",
+    "benches/physics-vs-crates",
 ]
 
 # benches/ecs-vs-bevy-ecs needs rustc 1.95+ (bevy_ecs's own rust-version) --

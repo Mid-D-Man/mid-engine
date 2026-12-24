@@ -16,14 +16,13 @@ pub mod ffi;
 pub mod ffi_mesh;
 
 // ── 2D flat re-exports ────────────────────────────────────────────────────────
-
 pub use d2::shapes::{Circle, Rect};
 pub use d2::raycast::Ray2;
 pub use d2::transform::Transform2D;
 
 // ── 3D flat re-exports ────────────────────────────────────────────────────────
-
-pub use d3::shapes::{AABB, Capsule, Sphere};
+pub use d3::bvh::{BvhNode, DynamicBvh, NULL_NODE};
+pub use d3::shapes::{capsule_intersects_aabb, AABB, Capsule, OBB, Sphere};
 pub use d3::planes::{Frustum, Plane};
 pub use d3::raycast::Ray3;
 pub use d3::transform::Transform;
@@ -32,7 +31,6 @@ pub use d3::transform::Transform;
 //
 // The mesh generators live in `d3::mesh::primitives` and are not re-exported flat: names like
 // `capsule` and `plane` would be easy to confuse with the shapes above.
-
 pub use d3::mesh::{
     AttrData, AttrType, Attribute, Domain, GeomId, GpuIndices, GpuMeshStreams, Instances,
     InstancesError, Mesh, MeshError, MeshHit, RayCastOptions, Shared, Triangulation,

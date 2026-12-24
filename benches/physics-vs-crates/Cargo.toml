@@ -1,0 +1,55 @@
+# benches/physics-vs-crates/Cargo.toml
+#
+# Standalone benchmark crate isolating external physics/broadphase competitor
+# dependencies from mid-physics itself (which stays zero-dependency beyond
+# mid-math and mid-geom).
+#
+# Competitors included by default (pure Rust, no C++ SDK build required):
+#   - mid-physics (TGS Soft) vs mid-physics (PGS) — Decision Gate head-to-head
+#   - rapier3d 0.36  — full rigid-body pipeline (glam-backed, matches parry3d 0.31)
+#   - parry3d  0.31  — standalone BVH broadphase (already cached by mesh-vs-crates)
+#   - rstar    0.12  — safe-Rust R*-tree spatial index
+#
+# Optional competitor (behind `--features avian` to avoid pulling Bevy on quick runs):
+#   - avian3d  0.2 + minimal headless bevy 0.15
+#
+# Note on physx-rs / NVIDIA PhysX 5: `physx` 0.19 requires CMake, a C++ toolchain,
+# and compiling NVIDIA's C++ SDK from source; it is intentionally excluded from
+# the default CI bench crate so Linux CI stays fast and reproducible.
+
+[package]
+name = "physics-vs-crates"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+mid-math = { path = "../../crates/mid-math" }
+mid-geom = { path = "../../crates/mid-geom" }
+mid-physics = { path = "../../crates/mid-physics" }
+
+rapier3d = "0.36"
+parry3d = "0.31"
+rstar = "0.12"
+
+bevy = { version = "0.15", default-features = false, optional = true }
+avian3d = { version = "0.2", default-features = false, features = [
+    "3d",
+    "parry-f32",
+    "default-collider",
+], optional = true }
+
+[features]
+avian = ["dep:bevy", "dep:avian3d"]
+
+[dev-dependencies]
+criterion = { version = "0.5", features = ["html_reports"] }
+
+[[bench]]
+name = "vs_physics_crates"
+harness = false
+
+[[bench]]
+name = "vs_avian"
+harness = false
+required-features = ["avian"]
