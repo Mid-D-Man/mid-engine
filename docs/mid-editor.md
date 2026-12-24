@@ -305,6 +305,38 @@ vectors on one line, nested structs, a derived transform on one line, colors, an
 component counted, a dead reference shown as `dead`, long lists cut with a count, and the depth
 bound.
 
+**Editable numbers** (2026-12-24). A `Row` now names its component and lists the numbers in it that
+can be written back (`Number`: path, value, range). A float, or a struct of at most four floats, is
+editable, one box per number. Read only: quaternions (changing one part alone leaves it not a
+rotation), derived transforms (they are rewritten from others), integers, colors, names, entities,
+booleans and lists. Ranges are plus or minus 1e9, so that no typed value becomes an infinite `f32`;
+`BoxShape.half` stops at 0. `EditorWorld::set_number` writes through `World::set_reflected_path`; a
+component that is switched off takes the value and stays off.
+
+### `hot.rs`
+
+**What it does:** `Hot<K>`, the nodes the pointer can land on: a `mid-ui` tree of its own, apart from
+the layout tree, with absolutely placed nodes. Each frame the editor declares a node per button, row
+and field under a key saying what it is; a key keeps its node id while it is declared, which is what
+lets `UiState` hold a press, a drag and the focus across a repaint. Nodes not declared again are
+removed. The keypad is added to the same tree, over the foot of the viewport, and its frame takes
+presses so that a tap between two keys neither reaches what is under it nor drops the focus.
+
+### `editor/interact.rs`
+
+**What it does:** acts on the events of `UiState`: scrolls the panel, performs button actions, and
+runs the one open `NumberField`. A tap on a box opens it and the keypad. A sideways drag on a box
+scrubs it (50 UI units for a change of one) and writes on every move; an upright drag scrolls. What
+was typed is taken on **Done**, on a tap on anything that takes neither a press nor the focus, before
+any button, tab or row acts, and before a resize. **Esc** and a line that is not a number leave the
+value alone. A field whose entity dies is forgotten.
+
+**Fixes and problems:**
+- The first cut gave the drag to the list node alone, so a drag starting on the panel's title no
+  longer scrolled. The panel node now takes the drag and the list under it only clips.
+- A tap on blank space in a scroll area did not drop the focus, because the area takes drags. Fixed
+  in `mid-ui` (`docs/mid-ui-input.md`, decision 7).
+
 ### `camera.rs`
 
 **What it does:** the cameras. `Orbit` (yaw, pitch, distance, target) turns, zooms and pans along the
@@ -348,10 +380,10 @@ gestures: `Tap`, `Drag` (with where it started), `Pinch` (a ratio and the midpoi
 ### `editor.rs`
 
 **What it does:** `Editor`, the whole core. It builds the `mid-ui` tree for portrait or landscape,
-paints the top bar, viewport, tab strip, panel and status bar, keeps the hotspots for the buttons and rows, and
-routes gestures: a tap on a button or row acts, a tap in the viewport picks, a drag that began in the
-viewport orbits or pans, a drag that began in the panel scrolls the list, a pinch in the viewport
-zooms. `frame` advances time, steps the world in play mode (or refreshes it in edit mode) and
+paints the top bar, viewport, tab strip, panel and status bar, declares what can be touched (`hot.rs`),
+and splits the touches: a pointer that went down on the UI belongs to `mid-ui`'s `UiState`
+(`editor/interact.rs`), every other one to the `Tracker`, where a tap in the viewport picks, a drag
+that began there orbits or pans and a pinch zooms. `frame` advances time, steps the world in play mode (or refreshes it in edit mode) and
 rebuilds the paint list, and times its own work. Switching to Play snapshots the world; switching
 to Edit restores it and logs what was restored. The inspector of a selected entity ends in a button
 (`Action::ToggleDisabled`) that reads **Disable** or **Enable** from the entity's own marker; a row
@@ -366,12 +398,11 @@ are what it shows, built on `mid-ui`'s own `Style` (padding, gap, radius), not o
   window color shows between them. `Areas` gains `status`, and the regions are no longer edge to edge: the two layout tests now say
   the gap instead.
 - **The tab strip is a row of plain dim labels and one blue pill** (the tab showing), like the selected row, in place of four buttons.
-  Taps and hot areas are as before.
 - **A dot before each entity,** 8 units across: green when on, white on the selected row, grey when disabled (itself or through an
   ancestor, the rows that are already dimmed). The name starts after it, so children are still indented by their depth.
 - **Values sit in dark fields, and a number is green.** An inspector line's value is drawn in a `FIELD` rectangle; a text that is
   only digits and the characters between them (`2.50  0.00  0.00`, `pos -1.25  0.50  -3.75`) is the green `VALUE`, any other (a name)
-  `TEXT`, and a disabled component's value is dimmed. The fields are read-only: nothing here is a text input yet.
+  `TEXT`, and a disabled component's value is dimmed. A box with a bar under it can be changed (2026-12-24).
 - **A status bar, with no card of its own.** The tags are in the editor core, not set by the host, and are the same on every target and
   in every build (the 2D golden scene has to be bit-identical on wasm32 and native). The entity count is the number of hierarchy rows.
   The text of the version stays an item of its own, `v` and the version, as the tests and hosts look for it.
@@ -385,9 +416,16 @@ are what it shows, built on `mid-ui`'s own `Style` (padding, gap, radius), not o
 - All text is ASCII, because the bundled font is loaded with the ASCII set.
 - A drag keeps controlling the viewport after the finger leaves it.
 - `cancel_pointers` exists because a lost touch-up would otherwise leave a phantom finger.
-- The panel scrolls in pixels internally and shows whole rows. Dragging in the viewport still
-  orbits and a drag in the panel never does. Changing tab, or changing the cube count, puts the
-  scroll back at the top. A tap on a row after scrolling selects that row.
+- The panel scrolls by pixels with a `ScrollState`: rows are clipped, a flick coasts, a touch on a
+  coasting list stops it and presses nothing, and a bar at the right edge replaces the old
+  "+ N more" line. Dragging in the viewport still orbits and a drag in the panel never does.
+  Changing tab, or changing the cube count, puts the scroll back at the top.
+- A button lights the moment a finger is on it; a row waits 0.1 s, so that rows do not flash at the
+  start of every scroll. The delay is the widget's choice, not `UiState`'s.
+- While the keypad is up the viewport's two text lines are not written: the CPU path draws all text
+  after all shapes, and they would show through the keys.
+- Buttons, tabs and rows act on release with no time limit. The 0.6 s tap limit is now only the
+  viewport's.
 - Changing the cube count while playing builds the new world already playing, so Edit still
   restores it.
 - A selection whose entity died is cleared at the next frame in Edit mode only. In Play it is kept,
@@ -683,6 +721,16 @@ Earlier, sandbox, rustc 1.97.1, x86_64.
   1,000 cubes and 19 to 25 ms at 9,773 items [phone].
 - **Not verified:** the other panels' looks on the screen; the 32-bit x86 job of `editor-android.yml`; frame time on
   the phone in play mode at 1000 and 5000 cubes (the screenshots are Edit mode).
+
+**Touch scrolling and number fields** (2026-12-24, rustc 1.100.1 from conda-forge, on main `a6fe59b`): `mid-editor`,
+`mid-ui`, `mid-editor-ffi` and `mid-paint-cpu` pass, 529 tests. New: 17 integration tests in `tests/editor.rs` (one replacing the "+ N more" test)
+(typing, Done, Esc, commit on tapping elsewhere, scrubbing, ranges, read-only values, play restoring a typed value,
+rotation, the keypad's place, orbit with a finger on the UI, catching a coasting list, the row's delayed press,
+pixel scrolling, random touches), 3 unit tests in `editor.rs`, 1 in `inspect.rs`, 1 in `mid-ui`. Mutants by hand:
+11, 10 caught; the survivor was a second commit on a viewport tap that the input layer already does, and was
+removed. The host self-test ran on Xvfb on both paint paths with no bad CPU frames, built without
+`paint-cpu-mdix` and with the font-list call stubbed, so it drew with the one fallback font. The 2D golden scene is
+identical under wasm32. Not run on CI or the phone.
 
 ## CI and Workflows
 

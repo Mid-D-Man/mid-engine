@@ -501,6 +501,18 @@ fn tapping_a_field_focuses_it_and_tapping_nothing_lets_go() {
 }
 
 #[test]
+fn tapping_the_blank_space_of_a_scroll_area_lets_go_of_the_focus() {
+    let mut r = rig();
+    let list = r.add(None, 0.0, 0.0, 200.0, 400.0, Caps::DRAG_Y);
+    let field = r.add(Some(list), 0.0, 0.0, 200.0, 40.0, Caps::FOCUS);
+    r.layout();
+    tap(&mut r, 50.0, 20.0, 0.0);
+    assert_eq!(r.kinds(), vec![K::Focused { node: Some(field) }]);
+    tap(&mut r, 50.0, 300.0, 1.0); // on the list, on none of its rows
+    assert_eq!(r.kinds(), vec![K::Focused { node: None }]);
+}
+
+#[test]
 fn tapping_a_button_leaves_the_focus_where_it_is_so_a_keypad_can_type_into_a_field() {
     let (mut r, text, key, _) = focus_rig();
     tap(&mut r, 50.0, 20.0, 0.0);

@@ -19,8 +19,25 @@ const MAX_ITEMS: usize = 8;
 /// one line, the position they put the entity at.
 const COLLAPSED: [&str; 2] = ["mid_ecs::GlobalTransform", "mid_ecs::GlobalTransformLWC"];
 
+/// The widest range a number can be typed or dragged to. It keeps a value the
+/// component holds as `f32` finite.
+const LIMIT: f64 = 1.0e9;
+
+/// A number in a line that the inspector can write back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Number {
+    /// Where it is inside the component (`translation.x`).
+    pub path: String,
+    /// What it holds now.
+    pub value: f64,
+    /// The least it can be set to.
+    pub min: f64,
+    /// The most it can be set to.
+    pub max: f64,
+}
+
 /// One line of the inspector.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     /// How far the line is indented, in levels.
     pub indent: u8,
@@ -34,6 +51,12 @@ pub struct Row {
     /// was opted in with `World::register_toggleable`), the type and whether
     /// the component is on; `None` for any other line.
     pub toggle: Option<Toggle>,
+    /// The registered name of the component the line belongs to; empty for a
+    /// line that belongs to none.
+    pub component: String,
+    /// The numbers of the line that can be edited, in the order `text` shows
+    /// them. Empty for a line that is read only.
+    pub numbers: Vec<Number>,
 }
 
 /// The state of a component that can be switched off, as a line shows it.
@@ -82,10 +105,15 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
                     text: format!("pos {text}"),
                     header: true,
                     toggle: toggle_of(world, registry, name, entity),
+                    component: name.clone(),
+                    numbers: Vec::new(),
                 });
                 continue;
             }
         }
+        // A derived component is rewritten from others, so nothing typed into
+        // it would stay.
+        let derived = COLLAPSED.contains(&name.as_str());
         match inline(world, registry, &ty, value) {
             Some(text) => out.push(Row {
                 indent: 0,
@@ -93,6 +121,12 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
                 text,
                 header: true,
                 toggle: toggle_of(world, registry, name, entity),
+                component: name.clone(),
+                numbers: if derived {
+                    Vec::new()
+                } else {
+                    numbers(registry, name, &ty, value, "")
+                },
             }),
             None => {
                 out.push(Row {
@@ -101,8 +135,14 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
                     text: String::new(),
                     header: true,
                     toggle: toggle_of(world, registry, name, entity),
+                    component: name.clone(),
+                    numbers: Vec::new(),
                 });
-                fields(world, registry, &ty, value, 1, &mut out);
+                let at = Part {
+                    component: name,
+                    editable: !derived,
+                };
+                fields(world, registry, &at, &ty, value, "", 1, &mut out);
             }
         }
     }
@@ -113,9 +153,71 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
             text: String::new(),
             header: false,
             toggle: None,
+            component: String::new(),
+            numbers: Vec::new(),
         });
     }
     out
+}
+
+/// `field` under `path`.
+fn join(path: &str, field: &str) -> String {
+    if path.is_empty() {
+        field.to_string()
+    } else {
+        format!("{path}.{field}")
+    }
+}
+
+/// The range of the number at `path` of `component`.
+fn range(component: &str, path: &str) -> (f64, f64) {
+    // A box cannot be less than nothing across.
+    if component == "mid_editor::BoxShape" && path.starts_with("half") {
+        (0.0, LIMIT)
+    } else {
+        (-LIMIT, LIMIT)
+    }
+}
+
+/// The numbers of `value` that can be edited one by one, when all of it is
+/// numbers: a float, or a struct of up to four floats. A quaternion is left
+/// out, because changing one of its parts alone leaves it not a rotation.
+fn numbers(
+    registry: &TypeRegistry,
+    component: &str,
+    ty: &Ty,
+    value: &Value,
+    path: &str,
+) -> Vec<Number> {
+    let number = |path: String, value: &Value| {
+        let value = value.as_f64().filter(|v| v.is_finite())?;
+        let (min, max) = range(component, &path);
+        Some(Number {
+            path,
+            value,
+            min,
+            max,
+        })
+    };
+    match ty {
+        Ty::Float { .. } => number(path.to_string(), value).into_iter().collect(),
+        Ty::Named(name) if name != "mid_math::Quat" && name != "mid_math::DQuat" => {
+            match registry.get(name).map(|r| &r.info().kind) {
+                Some(Kind::Newtype(inner)) => numbers(registry, component, inner, value, path),
+                Some(Kind::Struct(list))
+                    if list.len() <= 4 && list.iter().all(|f| matches!(f.ty, Ty::Float { .. })) =>
+                {
+                    let all: Option<Vec<Number>> = list
+                        .iter()
+                        .map(|f| number(join(path, &f.name), value.get(&f.name)?))
+                        .collect();
+                    all.unwrap_or_default()
+                }
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The `translation` of a newtype around a transform struct, as one line.
@@ -142,13 +244,22 @@ fn registration<'r>(registry: &'r TypeRegistry, ty: &Ty) -> Option<&'r Registrat
     }
 }
 
+/// The component whose fields are being listed.
+struct Part<'a> {
+    component: &'a str,
+    editable: bool,
+}
+
 /// Adds a line for each field of the struct `ty` (through newtypes), at
-/// `indent`.
+/// `indent`; `path` is where `value` is inside the component.
+#[allow(clippy::too_many_arguments)]
 fn fields(
     world: &World,
     registry: &TypeRegistry,
+    part: &Part<'_>,
     ty: &Ty,
     value: &Value,
+    path: &str,
     indent: u8,
     out: &mut Vec<Row>,
 ) {
@@ -159,12 +270,13 @@ fn fields(
         return;
     };
     match &reg.info().kind {
-        Kind::Newtype(inner) => fields(world, registry, inner, value, indent, out),
+        Kind::Newtype(inner) => fields(world, registry, part, inner, value, path, indent, out),
         Kind::Struct(list) => {
             for field in list {
                 let Some(v) = value.get(&field.name) else {
                     continue;
                 };
+                let at = join(path, &field.name);
                 match inline(world, registry, &field.ty, v) {
                     Some(text) => out.push(Row {
                         indent,
@@ -172,6 +284,12 @@ fn fields(
                         text,
                         header: false,
                         toggle: None,
+                        component: part.component.to_string(),
+                        numbers: if part.editable {
+                            numbers(registry, part.component, &field.ty, v, &at)
+                        } else {
+                            Vec::new()
+                        },
                     }),
                     None => {
                         out.push(Row {
@@ -180,8 +298,10 @@ fn fields(
                             text: String::new(),
                             header: false,
                             toggle: None,
+                            component: part.component.to_string(),
+                            numbers: Vec::new(),
                         });
-                        fields(world, registry, &field.ty, v, indent + 1, out);
+                        fields(world, registry, part, &field.ty, v, &at, indent + 1, out);
                     }
                 }
             }
@@ -274,6 +394,11 @@ mod tests {
     use crate::components::registry;
     use crate::scene::spawn_demo;
     use mid_name::Name;
+
+    const DERIVED_PART: Part<'static> = Part {
+        component: "mid_ecs::GlobalTransform",
+        editable: false,
+    };
 
     fn demo() -> (World, TypeRegistry) {
         let mut w = World::new();
@@ -377,8 +502,10 @@ mod tests {
         fields(
             &w,
             &r,
+            &DERIVED_PART,
             &Ty::Named("mid_ecs::GlobalTransform".into()),
             &value,
+            "",
             1,
             &mut out,
         );
@@ -403,6 +530,41 @@ mod tests {
                 .unwrap()
                 .header
         );
+    }
+
+    #[test]
+    fn the_floats_of_a_component_can_be_edited_and_nothing_else() {
+        let (w, r) = demo();
+        let rows = rows(&w, &r, find(&w, "Cube.001"));
+        let paths = |label: &str| -> Vec<String> {
+            rows.iter()
+                .find(|r| r.label == label)
+                .unwrap_or_else(|| panic!("no row {label}"))
+                .numbers
+                .iter()
+                .map(|n| n.path.clone())
+                .collect()
+        };
+        assert_eq!(
+            paths("translation"),
+            ["translation.x", "translation.y", "translation.z"]
+        );
+        assert_eq!(paths("scale"), ["scale.x", "scale.y", "scale.z"]);
+        assert_eq!(paths("half"), ["half.x", "half.y", "half.z"]);
+        assert_eq!(paths("Bob"), ["base_y", "phase"]);
+        // A quaternion, a color, a name, an entity, a derived transform.
+        for label in ["rotation", "color", "Name", "ChildOf", "GlobalTransform"] {
+            assert!(paths(label).is_empty(), "{label}");
+        }
+        for row in &rows {
+            for n in &row.numbers {
+                assert!(n.min <= n.value && n.value <= n.max, "{n:?}");
+                assert!((n.min as f32).is_finite() && (n.max as f32).is_finite());
+            }
+        }
+        let half = rows.iter().find(|r| r.label == "half").unwrap();
+        assert_eq!(half.component, "mid_editor::BoxShape");
+        assert_eq!(half.numbers[0].min, 0.0, "a box is not less than nothing");
     }
 
     #[test]
@@ -458,10 +620,12 @@ mod tests {
         fields(
             &w,
             &r,
+            &DERIVED_PART,
             &Ty::Named("mid_ecs::GlobalTransform".into()),
             &w.get_static::<mid_ecs::GlobalTransform>(find(&w, "Cube"))
                 .unwrap()
                 .to_value(),
+            "",
             MAX_DEPTH + 1,
             &mut out,
         );

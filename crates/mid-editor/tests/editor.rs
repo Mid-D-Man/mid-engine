@@ -80,6 +80,14 @@ fn scroll_panel(e: &mut Editor, up: bool, times: usize) {
     let (from, to) = if up { (a, b) } else { (b, a) };
     for _ in 0..times {
         drag(e, (panel.x + 200.0, from), (panel.x + 200.0, to));
+        settle(e);
+    }
+}
+
+/// Lets a list that was flung come to rest.
+fn settle(e: &mut Editor) {
+    for _ in 0..150 {
+        e.frame(0.016);
     }
 }
 
@@ -199,14 +207,30 @@ fn the_hierarchy_lists_the_cubes_and_a_tap_on_a_row_selects_it() {
 }
 
 #[test]
-fn a_long_hierarchy_ends_with_a_count_of_the_rest() {
+fn a_list_that_does_not_fit_has_a_scrollbar_and_one_that_fits_has_none() {
+    // The bar is 3 units wide at the right edge of the panel.
+    fn bar(e: &Editor) -> Option<(f32, f32)> {
+        let (u, panel) = (e.unit(), e.areas().panel);
+        e.paint()
+            .items
+            .iter()
+            .find(|i| {
+                i.kind == KIND_RECT
+                    && (i.c - 3.0 * u).abs() < 0.01
+                    && (i.a - (panel.x + panel.w - 5.0 * u)).abs() < 0.01
+            })
+            .map(|i| (i.b, i.d))
+    }
     let mut e = editor(W, H);
     tap_text(&mut e, "Console");
     tap_text(&mut e, "1000");
-    assert_eq!(e.world().box_count(), 1000);
     tap_text(&mut e, "Hierarchy");
-    let more = texts(&e).into_iter().find(|s| s.starts_with("+ "));
-    assert!(more.is_some_and(|s| s.ends_with(" more")));
+    let (top, len) = bar(&e).expect("1000 rows do not fit");
+    scroll_panel(&mut e, true, 1);
+    let (after, same) = bar(&e).unwrap();
+    assert!(after > top && same == len, "it moves down and keeps its length");
+    tap_text(&mut e, "Project");
+    assert!(bar(&e).is_none());
 }
 
 #[test]
@@ -521,9 +545,6 @@ fn dragging_in_the_hierarchy_scrolls_it_and_dragging_back_returns() {
         visible_cube_numbers(&e)
     );
     assert_eq!(e.viewport().orbit.yaw, yaw, "a panel drag never orbits");
-    let more = texts(&e).into_iter().find(|s| s.starts_with("+ "));
-    assert!(more.is_some(), "rows remain below");
-
     scroll_panel(&mut e, false, 12);
     assert!(find_text(&e, "Cube").is_some(), "back at the top");
 }
@@ -557,7 +578,8 @@ fn tapping_a_row_after_scrolling_selects_that_row() {
     tap_text(&mut e, "200");
     tap_text(&mut e, "Hierarchy");
     scroll_panel(&mut e, true, 10);
-    let n = *visible_cube_numbers(&e).iter().max().unwrap();
+    // The last row in sight may be cut by the foot of the panel.
+    let n = visible_cube_numbers(&e).iter().max().unwrap() - 1;
     let name = format!("Cube.{n:03}");
     tap_text(&mut e, &name);
     assert_eq!(e.selected(), e.world().find(&name));
@@ -1017,7 +1039,8 @@ fn the_inspector_puts_each_value_in_a_dark_field_and_numbers_are_green() {
     select_and_open_inspector(&mut e, "Cube.001");
     let items = text_items(&e);
     let color = |s: &str| items.iter().find(|t| t.0 == s).map(|t| (t.1, t.2, t.3));
-    for numbers in ["2.50  0.00  0.00", "0.00  0.00  0.00  1.00", "1.00  1.00  1.00", "pos -1.25  0.50  -3.75"] {
+    // The translation and scale can be changed, a box to a number; the rotation and the derived position cannot, a box to a line.
+    for numbers in ["2.50", "0.00  0.00  0.00  1.00", "1.00", "pos -1.25  0.50  -3.75"] {
         let (c, x, y) = color(numbers).unwrap_or_else(|| panic!("{numbers:?} is shown"));
         assert_eq!(c, green, "{numbers:?} is a number");
         let boxed = rects_of(&e, field).into_iter().any(|f| f.0 < x && x < f.0 + f.2 && f.1 < y && y < f.1 + f.3);
@@ -1026,4 +1049,391 @@ fn the_inspector_puts_each_value_in_a_dark_field_and_numbers_are_green() {
     let (c, _, _) = color("Cube").expect("the parent's name is shown as the ChildOf value");
     assert_eq!(c, text, "a name is not a number");
     assert!(rects_of(&e, field).iter().all(|f| (f.4 - 4.0 * e.unit()).abs() < 0.01), "fields have a radius of 4 units");
+}
+
+// ── fields and the keypad ───────────────────────────────────────────────────
+
+/// An editor with `name` selected and the inspector showing.
+fn inspecting(name: &str) -> Editor {
+    let mut e = editor(W, H);
+    tap_text(&mut e, name);
+    tap_text(&mut e, "Inspector");
+    e
+}
+
+/// The number at `path` of the entity called `name`, as the world holds it.
+fn number(e: &Editor, name: &str, path: &str) -> f64 {
+    let who = e.world().find(name).unwrap();
+    e.world()
+        .inspect(who)
+        .iter()
+        .flat_map(|r| &r.numbers)
+        .find(|n| n.path == path)
+        .unwrap_or_else(|| panic!("no number {path}"))
+        .value
+}
+
+fn keypad_up(e: &Editor) -> bool {
+    find_text(e, "Done").is_some()
+}
+
+fn press_keys(e: &mut Editor, keys: &[&str]) {
+    for k in keys {
+        tap_text(e, k);
+    }
+}
+
+#[test]
+fn a_number_typed_on_the_keypad_moves_the_entity() {
+    let mut e = inspecting("Cube.001");
+    let before = positions(&e);
+    assert!(!keypad_up(&e));
+    tap_text(&mut e, "2.50"); // translation.x
+    assert!(keypad_up(&e));
+    press_keys(&mut e, &["1", ".", "5"]);
+    assert!(find_text(&e, "1.5").is_some(), "the box shows what is typed");
+    assert_eq!(number(&e, "Cube.001", "translation.x"), 2.5, "not taken yet");
+    tap_text(&mut e, "Done");
+    assert!(!keypad_up(&e));
+    assert_eq!(number(&e, "Cube.001", "translation.x"), 1.5);
+    assert!(find_text(&e, "1.50").is_some());
+    assert_ne!(positions(&e), before, "the boxes in the viewport moved");
+    tap_text(&mut e, "Console");
+    let line = "Cube.001 LocalTransform.translation.x = 1.50";
+    assert!(texts(&e).iter().any(|s| s == line), "{:?}", texts(&e));
+}
+
+#[test]
+fn a_field_tapped_again_after_done_opens_again_with_the_new_value() {
+    let mut e = inspecting("Cube.001");
+    tap_text(&mut e, "2.50");
+    press_keys(&mut e, &["4", "Done"]);
+    tap_text(&mut e, "4.00");
+    assert!(keypad_up(&e));
+    press_keys(&mut e, &["6", "Done"]);
+    assert_eq!(number(&e, "Cube.001", "translation.x"), 6.0);
+}
+
+#[test]
+fn esc_and_a_line_that_is_no_number_leave_the_value_alone() {
+    let mut e = inspecting("Cube.001");
+    tap_text(&mut e, "2.50");
+    press_keys(&mut e, &["9", "Esc"]);
+    assert!(!keypad_up(&e));
+    assert_eq!(number(&e, "Cube.001", "translation.x"), 2.5);
+    tap_text(&mut e, "2.50");
+    press_keys(&mut e, &["Del", "Done"]);
+    assert_eq!(number(&e, "Cube.001", "translation.x"), 2.5);
+    tap_text(&mut e, "2.50");
+    press_keys(&mut e, &["+/-", "Done"]);
+    assert_eq!(number(&e, "Cube.001", "translation.x"), -2.5);
+}
+
+#[test]
+fn tapping_anywhere_else_takes_what_was_typed() {
+    // A tab, an empty corner of the viewport, and the title of the inspector.
+    for place in ["tab", "viewport", "title"] {
+        let mut e = inspecting("Cube.001");
+        tap_text(&mut e, "2.50");
+        press_keys(&mut e, &["7"]);
+        match place {
+            "tab" => tap_text(&mut e, "Console"),
+            "viewport" => {
+                let vp = e.areas().viewport;
+                tap(&mut e, vp.x + 5.0, vp.y + 5.0);
+                assert_eq!(e.selected(), None, "and the tap did its own job");
+            }
+            _ => {
+                let title = texts(&e)
+                    .into_iter()
+                    .find(|s| s.starts_with("Cube.001  #"))
+                    .unwrap();
+                tap_text(&mut e, &title);
+            }
+        }
+        assert!(!keypad_up(&e), "{place}");
+        assert_eq!(number(&e, "Cube.001", "translation.x"), 7.0, "{place}");
+    }
+}
+
+#[test]
+fn a_sideways_drag_on_a_number_changes_it_and_an_upright_one_scrolls() {
+    let mut e = inspecting("Cube.001");
+    let (x, y, size) = find_text(&e, "2.50").unwrap();
+    let (x, y) = (x + 4.0, y + size * 0.5);
+    let u = e.unit();
+    // 50 units of travel for a change of one.
+    drag(&mut e, (x, y), (x + 100.0 * u, y));
+    assert!((number(&e, "Cube.001", "translation.x") - 4.5).abs() < 1e-6);
+    assert!(!keypad_up(&e), "a drag does not open the field");
+    drag(&mut e, (x, y), (x - 50.0 * u, y));
+    assert!((number(&e, "Cube.001", "translation.x") - 3.5).abs() < 1e-6);
+
+    let value = number(&e, "Cube.001", "translation.x");
+    let (_, top, _) = find_text(&e, "LocalTransform").unwrap();
+    drag(&mut e, (x, y), (x, y - 100.0 * u));
+    settle(&mut e);
+    assert_eq!(number(&e, "Cube.001", "translation.x"), value);
+    assert!(find_text(&e, "LocalTransform").is_none_or(|(_, now, _)| now < top));
+    tap_text(&mut e, "Console");
+    let lines = texts(&e)
+        .into_iter()
+        .filter(|s| s.starts_with("Cube.001 LocalTransform.translation.x = "))
+        .count();
+    assert_eq!(lines, 2, "one line for each drag, not one for each move");
+}
+
+#[test]
+fn a_box_cannot_be_typed_below_nothing() {
+    let mut e = inspecting("Cube.001");
+    scroll_panel(&mut e, true, 1);
+    let (lx, ly, _) = find_text(&e, "half").expect("scrolled to BoxShape");
+    let first = e
+        .paint()
+        .items
+        .iter()
+        .filter(|i| i.kind == KIND_TEXT && (i.b - ly).abs() < 1.0 && i.a > lx)
+        .map(|i| (i.a, i.b, i.extra))
+        .next()
+        .unwrap();
+    tap(&mut e, first.0 + 4.0, first.1 + first.2 * 0.5);
+    press_keys(&mut e, &["+/-", "Done"]);
+    assert_eq!(number(&e, "Cube.001", "half.x"), 0.0);
+}
+
+#[test]
+fn read_only_values_open_nothing() {
+    let mut e = inspecting("Cube.001");
+    for value in ["0.00  0.00  0.00  1.00", "pos -1.25  0.50  -3.75", "Cube"] {
+        tap_text(&mut e, value);
+        assert!(!keypad_up(&e), "{value}");
+    }
+}
+
+#[test]
+fn leaving_play_puts_a_typed_value_back() {
+    let mut e = inspecting("Cube.001");
+    tap_text(&mut e, "Play");
+    tap_text(&mut e, "1.00"); // scale.x
+    press_keys(&mut e, &["3", "Done"]);
+    assert_eq!(number(&e, "Cube.001", "scale.x"), 3.0);
+    tap_text(&mut e, "Edit");
+    assert_eq!(number(&e, "Cube.001", "scale.x"), 1.0);
+}
+
+#[test]
+fn turning_the_screen_while_typing_takes_the_value() {
+    let mut e = inspecting("Cube.001");
+    tap_text(&mut e, "2.50");
+    press_keys(&mut e, &["8"]);
+    e.resize(H, W);
+    e.frame(0.016);
+    assert!(!keypad_up(&e));
+    assert_eq!(number(&e, "Cube.001", "translation.x"), 8.0);
+}
+
+#[test]
+fn the_keypad_stays_in_the_viewport_so_the_field_stays_in_sight() {
+    for (w, h) in [(W, H), (H, W), (411.0, 891.0), (320.0, 480.0)] {
+        let mut e = editor(w, h);
+        let target = e.world().find("Cube.001").unwrap();
+        tap_text(&mut e, "Cube.001");
+        assert_eq!(e.selected(), Some(target), "{w}x{h}");
+        tap_text(&mut e, "Inspector");
+        let Some(_) = find_text(&e, "2.50") else {
+            continue; // too short a panel to show the field without scrolling
+        };
+        tap_text(&mut e, "2.50");
+        let vp = e.areas().viewport;
+        for key in ["Done", "Esc", "Del", "0", "7", "9"] {
+            let (x, y, size) = find_text(&e, key).unwrap_or_else(|| panic!("{key} at {w}x{h}"));
+            assert!(vp.contains(x, y) && vp.contains(x, y + size), "{key} at {w}x{h}");
+        }
+    }
+}
+
+#[test]
+fn a_finger_on_the_ui_leaves_the_other_one_to_turn_the_view() {
+    let mut e = editor(W, H);
+    let (tabs, vp) = (e.areas().tabs, e.areas().viewport);
+    let yaw = e.viewport().orbit.yaw;
+    e.pointer(Phase::Down, 0, tabs.x + 20.0, tabs.y + tabs.h * 0.5);
+    let (x, y) = (vp.x + vp.w * 0.5, vp.y + vp.h * 0.5);
+    e.pointer(Phase::Down, 1, x, y);
+    e.pointer(Phase::Move, 1, x + 200.0, y);
+    e.frame(0.016);
+    assert_ne!(e.viewport().orbit.yaw, yaw, "one finger in the view orbits");
+}
+
+// ── touch scrolling ─────────────────────────────────────────────────────────
+
+fn rows_of_200() -> Editor {
+    let mut e = editor(W, H);
+    tap_text(&mut e, "Console");
+    tap_text(&mut e, "200");
+    tap_text(&mut e, "Hierarchy");
+    e
+}
+
+#[test]
+fn a_touch_on_a_coasting_list_stops_it_and_selects_nothing() {
+    let mut e = rows_of_200();
+    let panel = e.areas().panel;
+    let x = panel.x + 200.0;
+    drag(&mut e, (x, panel.y + panel.h - 60.0), (x, panel.y + 150.0));
+    let moving = visible_cube_numbers(&e);
+    e.frame(0.1);
+    assert_ne!(visible_cube_numbers(&e), moving, "it coasts");
+    let y = panel.y + panel.h * 0.5;
+    e.pointer(Phase::Down, 0, x, y);
+    e.frame(0.016);
+    let stopped = visible_cube_numbers(&e);
+    e.frame(0.1);
+    assert_eq!(visible_cube_numbers(&e), stopped);
+    e.pointer(Phase::Up, 0, x, y);
+    e.frame(0.016);
+    assert_eq!(e.selected(), None);
+}
+
+#[test]
+fn a_held_row_lights_up_after_a_moment_and_a_swipe_selects_nothing() {
+    let pressed = mid_editor::paint::rgba(0x48, 0x50, 0x59, 0xFF);
+    let lit = |e: &Editor| {
+        e.paint()
+            .items
+            .iter()
+            .any(|i| i.kind == KIND_RECT && i.color == pressed)
+    };
+    let mut e = editor(W, H);
+    let (x, y, size) = find_text(&e, "Cube.002").unwrap();
+    let (x, y) = (x + 4.0, y + size * 0.5);
+    e.pointer(Phase::Down, 0, x, y);
+    e.frame(0.016);
+    assert!(!lit(&e), "not at once");
+    for _ in 0..8 {
+        e.frame(0.016);
+    }
+    assert!(lit(&e));
+    e.pointer(Phase::Move, 0, x, y - 40.0 * e.unit());
+    e.frame(0.016);
+    assert!(!lit(&e), "a swipe is not a press");
+    e.pointer(Phase::Up, 0, x, y - 40.0 * e.unit());
+    e.frame(0.016);
+    assert_eq!(e.selected(), None);
+}
+
+#[test]
+fn a_list_scrolls_by_pixels_and_keeps_its_rows_inside_a_clip() {
+    let mut e = rows_of_200();
+    let (_, before, _) = find_text(&e, "Cube.001").unwrap();
+    let panel = e.areas().panel;
+    let (x, y) = (panel.x + 200.0, panel.y + panel.h * 0.5);
+    let slide = 15.0 * e.unit(); // past the slop, less than a row
+    e.pointer(Phase::Down, 0, x, y);
+    e.frame(0.016);
+    e.pointer(Phase::Move, 0, x, y - slide);
+    e.frame(0.016);
+    let (_, after, _) = find_text(&e, "Cube.001").unwrap();
+    assert!((before - after - slide).abs() < 0.5, "{before} to {after}");
+    let clips = e
+        .paint()
+        .items
+        .iter()
+        .filter(|i| i.kind == KIND_PUSH_CLIP)
+        .count();
+    assert_eq!(clips, 3, "the viewport, the panel and its rows");
+}
+
+#[test]
+fn random_touches_over_the_inspector_never_break_it() {
+    let mut e = inspecting("Cube.001");
+    let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut down = [(0.0f32, 0.0f32); 3];
+    let mut typed = 0u32;
+    for _ in 0..6000 {
+        // A stray tap can leave the inspector or clear the selection.
+        if e.tab() != Tab::Inspector || e.selected().is_none() {
+            e = inspecting("Cube.001");
+        }
+        let id = next(3) as usize;
+        let phase = [Phase::Down, Phase::Move, Phase::Up, Phase::Up, Phase::Cancel]
+            [next(5) as usize];
+        // Mostly on the panel and the keypad over the view, seldom the tabs or
+        // the top bar, so that the inspector stays on screen.
+        let (vp, panel) = (e.areas().viewport, e.areas().panel);
+        if phase == Phase::Down {
+            let area = if keypad_up(&e) && next(2) == 0 { vp } else { panel };
+            down[id] = (
+                area.x + next(area.w as u64) as f32,
+                area.y + next(area.h as u64) as f32,
+            );
+        }
+        // Lift near where it landed, so that many touches are taps; move far.
+        let reach = if phase == Phase::Move { 201 } else { 9 };
+        let x = down[id].0 + next(reach) as f32 - (reach / 2) as f32;
+        let y = down[id].1 + next(reach) as f32 - (reach / 2) as f32;
+        e.pointer(phase, id as i32, x, y);
+        if next(2) == 0 {
+            e.frame(0.016);
+        }
+        // Random touches seldom make a clean tap on a box: make one now and
+        // then, so that the rest of the run happens with a field open.
+        if next(40) == 0 {
+            let boxes: Vec<(f32, f32)> = e
+                .paint()
+                .items
+                .iter()
+                .filter(|i| i.kind == KIND_TEXT && panel.contains(i.a, i.b))
+                .filter(|i| e.paint().text_of(i).is_some_and(|s| s.parse::<f64>().is_ok()))
+                .map(|i| (i.a + 2.0, i.b + i.extra * 0.5))
+                .collect();
+            if !boxes.is_empty() {
+                let (bx, by) = boxes[next(boxes.len() as u64) as usize];
+                e.cancel_pointers();
+                tap(&mut e, bx, by);
+            }
+        }
+        typed += u32::from(keypad_up(&e));
+        let mut depth = 0i32;
+        for i in &e.paint().items {
+            assert!(i.a.is_finite() && i.b.is_finite() && i.c.is_finite() && i.d.is_finite());
+            depth += i32::from(i.kind == KIND_PUSH_CLIP) - i32::from(i.kind == KIND_POP_CLIP);
+            assert!(depth >= 0);
+        }
+        assert_eq!(depth, 0);
+    }
+    assert!(typed > 500, "the keypad was up for {typed} steps");
+}
+
+#[test]
+fn a_tap_between_two_keys_does_nothing_and_no_text_shows_through_the_keypad() {
+    let mut e = inspecting("Cube.001");
+    assert!(texts(&e).iter().any(|s| s.starts_with("12 cubes") || s.ends_with("12 cubes")));
+    tap_text(&mut e, "2.50");
+    press_keys(&mut e, &["7"]);
+    assert!(
+        texts(&e).iter().all(|s| !s.ends_with("12 cubes") && !s.contains(" fps ")),
+        "a host that draws text last would draw these over the keys"
+    );
+    let (a, y, size) = find_text(&e, "7").map(|_| find_text(&e, "8").unwrap()).unwrap();
+    // The key and the typed line both read "7": take the key on the row of "8".
+    let seven = e
+        .paint()
+        .items
+        .iter()
+        .find(|i| i.kind == KIND_TEXT && e.paint().text_of(i) == Some("7") && (i.b - y).abs() < 0.5)
+        .map(|i| i.a)
+        .unwrap();
+    let gap_x = (seven + a) * 0.5 + size * 0.25;
+    tap(&mut e, gap_x, y + size * 0.5);
+    assert!(keypad_up(&e));
+    assert_eq!(number(&e, "Cube.001", "translation.x"), 2.5, "nothing was taken");
+    press_keys(&mut e, &["Done"]);
+    assert_eq!(number(&e, "Cube.001", "translation.x"), 7.0);
 }

@@ -26,7 +26,7 @@ already does.
 | 4 | **Tap and drag are told apart by a slop distance the host gives in UI units** (the editor uses 10 units). A press activates only if the pointer never left the slop and lifted over the node it pressed. | [built] |
 | 5 | **A drag goes to the nearest ancestor-or-self of the touched node that takes the axis the pointer mostly moved on when it passed the slop** (`DRAG_X` or `DRAG_Y`; a tie is y). The choice is made once. A numeric field with `DRAG_X` inside a list with `DRAG_Y` scrubs on a sideways swipe and lets a vertical swipe scroll the list. When nobody takes the axis the touch is dead: the press is cancelled and nothing more comes of it. | [built] |
 | 6 | **The drag owner keeps the pointer until it lifts**, wherever it goes (implicit capture). The first `Drag` carries the whole distance from the start, so scrolled content does not lag by the slop. | [built] |
-| 7 | **Focus.** A tap that lifts over a `FOCUS` node focuses it. A tap on nothing that takes anything lets go of the focus. A tap on a `PRESS`-only node leaves it, which is what lets a keypad button type into the focused field. A drag never changes the focus. | [built] |
+| 7 | **Focus.** A tap that lifts over a `FOCUS` node focuses it. A tap on nothing that takes a press or the focus lets go of the focus; the blank space of a scroll area is such a place (changed 2026-12-24, found by the editor). A tap on a `PRESS`-only node leaves it, which is what lets a keypad button type into the focused field. A drag never changes the focus. | [built] |
 | 8 | **The speed of a release** is taken from the last 8 samples, over the last 100 ms of them; a finger that rested more than 80 ms before lifting leaves at zero; two samples less than 1 ms apart say nothing. These are chosen values, to be tuned on the phone. | [built], values [reasoned] |
 | 9 | **The UI-versus-world seam is `UiState::owns(pointer)`**: true when the pointer went down on an interactive node. A pointer that is not owned goes to the world (orbit, pinch). It extends `hit::claims_pointer`, which stays. | [built] |
 | 10 | **Hover is a separate call** (`UiState::hover`), made by hosts that have a mouse. Touch hosts never call it. | [built] |
@@ -121,9 +121,9 @@ first. A modal one needs two more rules: while it is open, hit testing is limite
   pointer), up and pointer-up become `Up`, and cancel becomes `cancel_all`. The time is the event's time in seconds. The
   positions are in pixels, and the slop is 10 times the editor's unit.
 - **Desktop with a mouse.** The button is pointer 0; motion with no button calls `hover`.
-- **The editor (A9).** Its tracker keeps the world gestures (orbit, pinch) for pointers `UiState` does not own. Its hot
-  areas (`Ui.hot`, the rectangles it taps by hand) become `PRESS` nodes in the tree it already builds for layout, and its
-  rows scroll by a `ScrollState`. Until then nothing in the editor calls `UiState`.
+- **The editor (A9)** [built 2026-12-24]. Its tracker keeps the world gestures (orbit, pinch) for pointers `UiState` does
+  not own. Its buttons, rows and fields are nodes of a tree of their own, declared each frame by key (`docs/mid-editor.md`,
+  `hot.rs`), its panel scrolls by a `ScrollState`, and its inspector edits numbers with `NumberField` and `Keypad`.
 
 ## 8. Verification
 

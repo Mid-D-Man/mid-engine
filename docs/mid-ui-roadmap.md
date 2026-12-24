@@ -233,8 +233,8 @@ Needs B4 and A1. Hit order, focus, capture, scroll physics with touch inertia, t
 
 *Status (2026-12-21):* hit order, capture and focus are built (B4's first slice), and so are `ScrollState` with the fling and the catch of a
 coasting area (`crates/mid-ui/src/scroll.rs`, `docs/mid-ui-input.md`, section 4). As of 2026-12-22 the text events, the line editor, the numeric field and the keypad are built too (`edit.rs`, `keypad.rs`,
-`docs/mid-ui-input.md`, section 5). Left: the editor using `UiState`, `ScrollState`, `NumberField` and `Keypad` in place of its hand-made
-hot areas, whole-row scrolling and read-only values, and the phone check.
+`docs/mid-ui-input.md`, section 5). As of 2026-12-24 the editor uses all four: its panel scrolls by pixels and the inspector's numbers can
+be typed or dragged (`docs/mid-editor.md`). Left: the phone check.
 
 ### A6. The widget kit v1 (roadmap U3)
 

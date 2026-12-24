@@ -509,6 +509,17 @@ impl EditorWorld {
             .map(|g| [g.0.translation.x, g.0.translation.y, g.0.translation.z])
     }
 
+    /// Writes the number at `path` of `entity`'s component registered as
+    /// `component`: what a field of the inspector does. A component that is
+    /// switched off takes the value and stays off. `false` if the entity or
+    /// the component is gone, or the value does not fit; nothing changes then.
+    pub fn set_number(&mut self, entity: Entity, component: &str, path: &str, value: f64) -> bool {
+        self.app
+            .world
+            .set_reflected_path(&self.registry, entity, component, path, Value::Float(value))
+            .is_ok()
+    }
+
     /// The inspector's rows for `entity`: each registered component and its
     /// fields, read through reflection.
     pub fn inspect(&self, entity: Entity) -> Vec<Row> {

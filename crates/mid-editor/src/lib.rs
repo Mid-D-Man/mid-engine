@@ -16,6 +16,7 @@
 pub mod camera;
 pub mod components;
 pub mod editor;
+mod hot;
 pub mod input;
 pub mod inspect;
 pub mod paint;

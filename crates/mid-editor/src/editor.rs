@@ -5,19 +5,28 @@
 //! The editor: panels on `mid-ui`, the viewport, touch routing and the paint
 //! list for one frame.
 
+mod interact;
+
 use std::any::TypeId;
 use std::time::Instant;
 
-use mid_ui::{draw, layout, Color32, DrawCmd, Flow, Insets, NodeId, Size, Sizing, Style, Tree};
+use mid_ui::{
+    draw, layout, Caps, Color32, DrawCmd, Flow, Insets, Key, LazyRows, NodeId, NumberField, Point,
+    PointerEvent, PointerPhase, ScrollState, Size, Sizing, Style, Tree, UiEvent, UiState,
+};
 
 use crate::camera::Area;
+use crate::hot::Hot;
 use crate::input::{Gesture, Phase, Tracker};
+use crate::inspect::{Row, Toggle};
 use crate::paint::{rgba, PaintList};
 use crate::stats::Stats;
 use crate::text::{fit, TextMeasure};
 use crate::viewport::{Viewport, SELECTED};
 use crate::world::{EditorWorld, HierarchyRow};
 use mid_ecs::Entity;
+
+use interact::{ActiveField, FieldId};
 
 // The look follows the flecs explorer: a near-black window, grey-blue cards with rounded corners and a gap between them, a dark blue
 // selected row, dark input fields with green numbers. The values are sampled from a screenshot of it (docs/mid-editor.md, "The look").
@@ -42,6 +51,10 @@ const TAG_TEXT: u32 = rgba(0xE9, 0xED, 0xF2, 0xFF);
 /// The dot before an entity in the hierarchy: on, selected.
 const DOT_ON: u32 = rgba(0x65, 0xB7, 0x87, 0xFF);
 const DOT_SELECTED: u32 = rgba(0xDC, 0xDE, 0xE3, 0xFF);
+/// A button or key while a finger is on it.
+const PRESSED: u32 = rgba(0x48, 0x50, 0x59, 0xFF);
+/// The bar that says how far down a list is.
+const SCROLLBAR: u32 = rgba(0x8E, 0x99, 0x9F, 0x80);
 
 /// The window's padding and the space between cards, in UI units.
 const CARD_GAP: f32 = 6.0;
@@ -53,6 +66,13 @@ const ROW_RADIUS: f32 = 6.0;
 const ROW_INSET: f32 = 6.0;
 /// The height of the status bar, in UI units.
 const STATUS_HEIGHT: f32 = 26.0;
+/// How long a finger rests on a row before the row shows it, in seconds, so
+/// that rows do not light up at the start of every scroll.
+const ROW_PRESS_DELAY: f32 = 0.1;
+/// The keypad's widest width, row height and spacing, in UI units.
+const KEYPAD_WIDTH: f32 = 360.0;
+const KEYPAD_ROW: f32 = 48.0;
+const KEYPAD_GAP: f32 = 6.0;
 
 /// Pixels per UI unit for a screen whose short side is 411 pixels. A Galaxy
 /// A13 is 1080 pixels across, so a unit is about 2.6 pixels there, close to
@@ -111,6 +131,19 @@ enum Action {
     SetCount(usize),
 }
 
+/// What a node of the hit tree is.
+#[derive(Clone, Debug, PartialEq)]
+enum Widget {
+    /// A button, tab, chip, row or checkbox.
+    Button(Action),
+    /// The panel of a tab with a list: a drag anywhere on it scrolls.
+    Panel,
+    /// Where the rows of the list are, and can be touched.
+    List,
+    /// A number of the inspector.
+    Field(FieldId),
+}
+
 /// Where the regions of the screen are, in pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Areas {
@@ -135,11 +168,14 @@ struct Ids {
     status: NodeId,
 }
 
-/// A small drawing context: where to paint, how to measure text, where taps land.
+/// A small drawing context: where to paint, how to measure text, what can be
+/// touched.
 struct Ui<'a> {
     out: &'a mut PaintList,
     measure: &'a dyn TextMeasure,
-    hot: &'a mut Vec<(Area, Action)>,
+    hot: &'a mut Hot<Widget>,
+    /// The node a finger is on, and for how long.
+    press: Option<(NodeId, f32)>,
     unit: f32,
 }
 
@@ -165,26 +201,60 @@ impl Ui<'_> {
         );
     }
 
-    fn button(&mut self, a: Area, label: &str, active: bool, action: Action) {
-        self.out.rect(
-            a.x,
-            a.y,
-            a.w,
-            a.h,
-            if active { ACTIVE } else { BUTTON },
-            BUTTON_RADIUS * self.unit,
-        );
+    fn pressed(&self, node: NodeId, after: f32) -> bool {
+        self.press
+            .is_some_and(|(n, held)| n == node && held >= after)
+    }
+
+    /// Declares something a tap acts on, inside `under`.
+    fn target(&mut self, under: Option<(NodeId, Area)>, a: Area, action: Action) -> NodeId {
+        self.hot
+            .put(Widget::Button(action), under, a, Caps::PRESS, false)
+    }
+
+    /// Declares a panel that scrolls its list.
+    fn panel(&mut self, a: Area) -> (NodeId, Area) {
+        (self.hot.put(Widget::Panel, None, a, Caps::DRAG_Y, true), a)
+    }
+
+    /// Declares where the list of `panel` is: rows outside it are not touched.
+    fn list(&mut self, panel: (NodeId, Area), a: Area) -> (NodeId, Area) {
+        let node = self
+            .hot
+            .put(Widget::List, Some(panel), a, Caps::NONE, true);
+        (node, a)
+    }
+
+    fn button(
+        &mut self,
+        under: Option<(NodeId, Area)>,
+        a: Area,
+        label: &str,
+        active: bool,
+        action: Action,
+    ) {
+        let node = self.target(under, a, action);
+        let fill = match (self.pressed(node, 0.0), active) {
+            (true, _) => PRESSED,
+            (false, true) => ACTIVE,
+            (false, false) => BUTTON,
+        };
+        self.out
+            .rect(a.x, a.y, a.w, a.h, fill, BUTTON_RADIUS * self.unit);
         self.centered(a, 15.0 * self.unit, TEXT, label);
-        self.hot.push((a, action));
     }
 
     /// A tab: a blue pill when it is the one showing, plain text when not.
     fn tab(&mut self, a: Area, label: &str, active: bool, action: Action) {
+        let node = self.target(None, a, action);
         if active {
-            self.out.rect(a.x, a.y, a.w, a.h, ROW_SELECTED, BUTTON_RADIUS * self.unit);
+            self.out
+                .rect(a.x, a.y, a.w, a.h, ROW_SELECTED, BUTTON_RADIUS * self.unit);
+        } else if self.pressed(node, 0.0) {
+            self.out
+                .rect(a.x, a.y, a.w, a.h, PRESSED, BUTTON_RADIUS * self.unit);
         }
         self.centered(a, 15.0 * self.unit, if active { TEXT } else { DIM }, label);
-        self.hot.push((a, action));
     }
 
     /// A read-only value in its dark box: green when it is a number or a list of numbers.
@@ -198,6 +268,72 @@ impl Ui<'_> {
         };
         let shown = fit(self.measure, s, size, (a.w - 2.0 * pad).max(0.0));
         self.out.text(a.x + pad, a.y + (a.h - size) * 0.5, size, color, &shown);
+    }
+
+    /// A number that can be changed: the value box with a bar under it, or,
+    /// while it is typed into, a ring around it with the caret or selection.
+    fn number(&mut self, a: Area, size: f32, dim: bool, value: f64, typing: Option<&NumberField>) {
+        let u = self.unit;
+        let pad = 6.0 * u;
+        let room = (a.w - 2.0 * pad).max(0.0);
+        let text_y = a.y + (a.h - size) * 0.5;
+        match typing {
+            Some(input) => {
+                self.out.rect(a.x, a.y, a.w, a.h, ACTIVE, 4.0 * u);
+                self.out.rect(
+                    a.x + 1.5 * u,
+                    a.y + 1.5 * u,
+                    a.w - 3.0 * u,
+                    a.h - 3.0 * u,
+                    FIELD,
+                    3.0 * u,
+                );
+                let text = input.display();
+                let at = |i: usize| {
+                    self.measure
+                        .width(&text[..i.min(text.len())], size)
+                        .min(room)
+                };
+                match input.selection().filter(|r| !r.is_empty()) {
+                    Some(r) => {
+                        let (from, to) = (at(r.start), at(r.end));
+                        self.out
+                            .rect(a.x + pad + from, text_y, to - from, size, ACTIVE, 0.0);
+                    }
+                    None => {
+                        let x = at(input.caret().unwrap_or(text.len()));
+                        self.out
+                            .rect(a.x + pad + x, text_y, 1.5 * u, size, TEXT, 0.0);
+                    }
+                }
+                self.text_fit(a.x + pad, text_y, size, TEXT, room, &text);
+            }
+            None => {
+                self.out.rect(a.x, a.y, a.w, a.h, FIELD, 4.0 * u);
+                self.out.rect(
+                    a.x + 4.0 * u,
+                    a.y + a.h - 2.0 * u,
+                    (a.w - 8.0 * u).max(0.0),
+                    1.5 * u,
+                    ACTIVE,
+                    0.0,
+                );
+                let color = if dim { DISABLED_TEXT } else { VALUE };
+                self.text_fit(a.x + pad, text_y, size, color, room, &format!("{value:.2}"));
+            }
+        }
+    }
+
+    /// The bar at the right edge of a list that does not all fit.
+    fn scrollbar(&mut self, list: Area, content: f32, offset: f32) {
+        let u = self.unit;
+        if content <= list.h + 0.5 {
+            return;
+        }
+        let h = (list.h * list.h / content).max(24.0 * u).min(list.h);
+        let y = list.y + (list.h - h) * (offset / (content - list.h)).clamp(0.0, 1.0);
+        self.out
+            .rect(list.x + list.w - 5.0 * u, y, 3.0 * u, h, SCROLLBAR, 1.5 * u);
     }
 }
 
@@ -246,16 +382,21 @@ pub struct Editor {
     tab: Tab,
     world: EditorWorld,
     selected: Option<Entity>,
-    /// How far the panel's list is scrolled, in pixels, and how far it can go.
-    scroll: f32,
-    scroll_max: f32,
+    /// Where the panel's list is, in pixels, and the fling it may be in.
+    scroll: ScrollState<f32>,
     rows: Vec<HierarchyRow>,
     viewport: Viewport,
     tracker: Tracker,
     stats: Stats,
     time: f32,
     paint: PaintList,
-    hot: Vec<(Area, Action)>,
+    /// What can be touched, and which finger is doing what to it.
+    hot: Hot<Widget>,
+    ui: UiState<f32>,
+    events: Vec<UiEvent<f32>>,
+    field: Option<ActiveField>,
+    /// The node a finger went down on, and when.
+    press: Option<(NodeId, f32)>,
     cmds: Vec<DrawCmd<f32>>,
     gestures: Vec<Gesture>,
     log: Vec<String>,
@@ -284,15 +425,18 @@ impl Editor {
             tab: Tab::Hierarchy,
             world: EditorWorld::demo(CUBE_COUNTS[0]),
             selected: None,
-            scroll: 0.0,
-            scroll_max: 0.0,
+            scroll: interact::scroll_state(unit),
             rows: Vec::new(),
             viewport: Viewport::default(),
             tracker: Tracker::new(10.0 * unit),
             stats: Stats::default(),
             time: 0.0,
             paint: PaintList::new(),
-            hot: Vec::new(),
+            hot: Hot::new(w, h),
+            ui: UiState::new(10.0 * unit),
+            events: Vec::new(),
+            field: None,
+            press: None,
             cmds: Vec::new(),
             gestures: Vec::new(),
             log: Vec::new(),
@@ -451,9 +595,20 @@ impl Editor {
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return;
         }
+        // The nodes are about to be replaced: end what holds on to them.
+        self.finish_edit();
+        self.cancel_pointers();
+        let before = self.unit;
         self.size = (width, height);
         self.unit = Self::unit_for(width, height);
         self.tracker.slop = 10.0 * self.unit;
+        self.ui.set_slop(10.0 * self.unit);
+        let mut scroll = interact::scroll_state(self.unit);
+        scroll.set_extent(f32::MAX, 0.0);
+        scroll.scroll_to(self.scroll.offset() * self.unit / before);
+        self.scroll = scroll;
+        self.hot = Hot::new(width, height);
+        self.press = None;
         let (tree, ids) = Self::build_tree(width, height, self.unit);
         self.tree = tree;
         self.ids = ids;
@@ -474,8 +629,36 @@ impl Editor {
 
     /// Feeds one pointer event: a touch going down, moving or lifting.
     pub fn pointer(&mut self, phase: Phase, id: i32, x: f32, y: f32) {
+        let pointer = id as u32;
+        let mut events = std::mem::take(&mut self.events);
+        events.clear();
+        self.ui.pointer(
+            self.hot.tree(),
+            PointerEvent {
+                id: pointer,
+                phase: match phase {
+                    Phase::Down => PointerPhase::Down,
+                    Phase::Move => PointerPhase::Move,
+                    Phase::Up => PointerPhase::Up,
+                    Phase::Cancel => PointerPhase::Cancel,
+                },
+                pos: Point::new(x, y),
+                time: self.time,
+            },
+            &mut events,
+        );
+        // A finger that went down on the UI is the UI's until it lifts. The
+        // others move the world.
+        let ui_owns = phase == Phase::Down && self.ui.owns(pointer);
+        // What the UI did comes first: a tap in the viewport ends the field
+        // being typed into before it selects something else.
+        self.on_ui(events, (x, y));
+
         let mut found = std::mem::take(&mut self.gestures);
         found.clear();
+        // For a finger of the UI's, drop what the tracker may still hold
+        // under the same number.
+        let phase = if ui_owns { Phase::Cancel } else { phase };
         self.tracker.event(phase, id, x, y, self.time, &mut found);
         for g in &found {
             self.apply(*g);
@@ -487,22 +670,19 @@ impl Editor {
     /// paused or resumed, or when it cannot tell which fingers are still down.
     pub fn cancel_pointers(&mut self) {
         self.tracker.clear();
+        let mut events = std::mem::take(&mut self.events);
+        events.clear();
+        self.ui.cancel_all(&mut events);
+        self.on_ui(events, (0.0, 0.0));
     }
 
+    /// A gesture of the fingers that are not on the UI.
     fn apply(&mut self, g: Gesture) {
         let vp = area_of(&self.tree, self.ids.viewport);
         match g {
             Gesture::Tap { x, y } => {
                 self.last_touch = format!("tap {x:.0},{y:.0}");
-                let action = self
-                    .hot
-                    .iter()
-                    .rev()
-                    .find(|(a, _)| a.contains(x, y))
-                    .map(|(_, act)| *act);
-                if let Some(action) = action {
-                    self.perform(action);
-                } else if vp.contains(x, y) {
+                if vp.contains(x, y) {
                     let hit =
                         self.viewport
                             .pick(self.world.drawables(), vp, x, y, 20.0 * self.unit);
@@ -526,9 +706,6 @@ impl Editor {
                 self.last_touch = "drag".to_string();
                 if vp.contains(start_x, start_y) {
                     self.viewport.drag(dx, dy, vp.h);
-                } else if area_of(&self.tree, self.ids.panel).contains(start_x, start_y) {
-                    // A finger moving up moves the list up.
-                    self.scroll = (self.scroll - dy).clamp(0.0, self.scroll_max);
                 }
             }
             Gesture::Pinch {
@@ -548,6 +725,8 @@ impl Editor {
     }
 
     fn perform(&mut self, action: Action) {
+        // Nothing typed is lost to whatever the action does.
+        self.finish_edit();
         match action {
             Action::SetMode(m) => {
                 self.mode = m;
@@ -580,7 +759,7 @@ impl Editor {
             }
             Action::SetTab(t) => {
                 self.tab = t;
-                self.scroll = 0.0;
+                self.scroll.scroll_to(0.0);
             }
             Action::Select(e) => {
                 if self.world.world().is_alive(e) {
@@ -628,7 +807,7 @@ impl Editor {
                     self.world.enter_play();
                 }
                 self.selected = None;
-                self.scroll = 0.0;
+                self.scroll.scroll_to(0.0);
                 self.log(format!("scene of {n} cubes"));
             }
         }
@@ -643,6 +822,7 @@ impl Editor {
             0.0
         };
         self.time += dt;
+        self.scroll.step(dt);
         let started = now();
         if self.mode == Mode::Play {
             self.world.step(dt);
@@ -725,7 +905,11 @@ impl Editor {
         let u = self.unit;
         self.world.refresh();
         self.paint.clear();
-        self.hot.clear();
+        self.hot.begin();
+        let typing = self.field.as_ref().is_some_and(|f| f.input.is_editing());
+        let press = self
+            .press
+            .map(|(node, since)| (node, self.time - since));
 
         self.cmds.clear();
         draw::build_draw_list(&self.tree, &mut self.cmds);
@@ -776,26 +960,31 @@ impl Editor {
         );
         let measure: &dyn TextMeasure = &*self.measure;
         let size = 12.0 * u;
-        self.paint.text(
-            vp.x + 8.0 * u,
-            vp.y + 6.0 * u,
-            size,
-            DIM,
-            &fit(measure, &hud, size, vp.w - 16.0 * u),
-        );
-        self.paint.text(
-            vp.x + 8.0 * u,
-            vp.y + vp.h - 6.0 * u - size,
-            size,
-            DIM,
-            &fit(measure, &view, size, vp.w - 16.0 * u),
-        );
+        // A host may draw all text after all shapes, so text under the keypad
+        // would show through it: none is written there while it is up.
+        if !typing {
+            self.paint.text(
+                vp.x + 8.0 * u,
+                vp.y + 6.0 * u,
+                size,
+                DIM,
+                &fit(measure, &hud, size, vp.w - 16.0 * u),
+            );
+            self.paint.text(
+                vp.x + 8.0 * u,
+                vp.y + vp.h - 6.0 * u - size,
+                size,
+                DIM,
+                &fit(measure, &view, size, vp.w - 16.0 * u),
+            );
+        }
         self.paint.pop_clip();
 
         let mut ui = Ui {
             out: &mut self.paint,
             measure,
             hot: &mut self.hot,
+            press,
             unit: u,
         };
 
@@ -826,7 +1015,7 @@ impl Editor {
             if label == "3D" {
                 x += after_group;
             }
-            ui.button(Area { x, y: by, w, h: bh }, label, active, action);
+            ui.button(None, Area { x, y: by, w, h: bh }, label, active, action);
             x += w + gap;
             if label == "Play" {
                 after_group = 16.0 * u;
@@ -856,47 +1045,49 @@ impl Editor {
             w: (p.w - 2.0 * pad).max(0.0),
             h: (p.h - 2.0 * pad).max(0.0),
         };
+        // A list runs from `top` to the foot of the panel.
+        let list_from = |top: f32| Area {
+            x: p.x,
+            y: top,
+            w: p.w,
+            h: (p.y + p.h - ROW_INSET * u - top).max(0.0),
+        };
+        let mut listed = false;
         ui.out.push_clip(p.x, p.y, p.w, p.h);
-        if !matches!(self.tab, Tab::Hierarchy | Tab::Inspector) {
-            self.scroll_max = 0.0;
-            self.scroll = 0.0;
-        }
         match self.tab {
             Tab::Hierarchy => {
                 let (ts, rh) = (16.0 * u, 48.0 * u);
                 ui.text(inner.x, inner.y, 13.0 * u, DIM, "SCENE");
-                let top = inner.y + 24.0 * u;
-                let cap = (((inner.y + inner.h) - top) / rh).floor().max(0.0) as usize;
-                let total = self.world.row_count();
-                // The list scrolls a whole row at a time.
-                let max_first = total.saturating_sub(cap);
-                self.scroll_max = max_first as f32 * rh;
-                self.scroll = self.scroll.clamp(0.0, self.scroll_max);
-                let first = ((self.scroll / rh).round() as usize).min(max_first);
-                let rest = total - first;
-                let shown = if rest > cap && cap > 0 {
-                    cap - 1
-                } else {
-                    rest.min(cap)
-                };
-                self.world.hierarchy_rows(first, shown, &mut self.rows);
+                let list = list_from(inner.y + 24.0 * u);
+                let rows = LazyRows::new(self.world.row_count(), rh, 0.0);
+                self.scroll.set_extent(rows.extent(), list.h);
+                let offset = self.scroll.offset();
+                let range = rows.visible(offset, list.h);
+                self.world
+                    .hierarchy_rows(range.start, range.len(), &mut self.rows);
+                let panel = ui.panel(p);
+                let under = ui.list(panel, list);
+                listed = true;
+                ui.out.push_clip(list.x, list.y, list.w, list.h);
                 for (i, r) in self.rows.iter().enumerate() {
                     let row = Area {
                         x: p.x + ROW_INSET * u,
-                        y: top + rh * i as f32,
+                        y: list.y + rows.row_top(range.start + i) - offset,
                         w: p.w - 2.0 * ROW_INSET * u,
                         h: rh,
                     };
+                    let node = ui.target(Some(under), row, Action::Select(r.entity));
                     let selected = self.selected == Some(r.entity);
-                    if selected {
-                        ui.out.rect(
-                            row.x,
-                            row.y,
-                            row.w,
-                            row.h,
-                            ROW_SELECTED,
-                            ROW_RADIUS * u,
-                        );
+                    let fill = if selected {
+                        Some(ROW_SELECTED)
+                    } else if ui.pressed(node, ROW_PRESS_DELAY) {
+                        Some(PRESSED)
+                    } else {
+                        None
+                    };
+                    if let Some(fill) = fill {
+                        ui.out
+                            .rect(row.x, row.y, row.w, row.h, fill, ROW_RADIUS * u);
                     }
                     let indent = 16.0 * u * r.depth.min(8) as f32;
                     // The dot says what the row is: green on, white selected, grey disabled.
@@ -921,20 +1112,11 @@ impl Editor {
                         inner.w - indent - 18.0 * u,
                         &self.world.name_of(r.entity),
                     );
-                    ui.hot.push((row, Action::Select(r.entity)));
                 }
-                if first + shown < total {
-                    ui.text(
-                        inner.x,
-                        top + rh * shown as f32 + (rh - 14.0 * u) * 0.5,
-                        14.0 * u,
-                        DIM,
-                        &format!("+ {} more", total - first - shown),
-                    );
-                }
+                ui.out.pop_clip();
+                ui.scrollbar(list, rows.extent(), offset);
             }
             Tab::Inspector => {
-                let (ts, rh) = (15.0 * u, 34.0 * u);
                 let selected = self.selected.filter(|e| self.world.world().is_alive(*e));
                 match selected {
                     Some(e) => {
@@ -944,6 +1126,7 @@ impl Editor {
                         // and on. It is lit while the entity is disabled
                         // itself; one disabled only by an ancestor still
                         // offers "Disable", and its rows say why.
+                        let panel = ui.panel(p);
                         let own = self.world.is_disabled(e);
                         let label = if own { "Enable" } else { "Disable" };
                         let bw = ui.measure.width(label, 15.0 * u) + 24.0 * u;
@@ -953,7 +1136,7 @@ impl Editor {
                             w: bw,
                             h: 36.0 * u,
                         };
-                        ui.button(button, label, own, Action::ToggleDisabled(e));
+                        ui.button(Some(panel), button, label, own, Action::ToggleDisabled(e));
                         let title_w = (inner.w - bw - 8.0 * u).max(0.0);
                         let title_color = if self.world.is_effectively_disabled(e) {
                             DISABLED_TEXT
@@ -961,103 +1144,30 @@ impl Editor {
                             TEXT
                         };
                         ui.text_fit(inner.x, inner.y, 17.0 * u, title_color, title_w, &title);
-                        let top = inner.y + 36.0 * u;
+                        let list = list_from(inner.y + 36.0 * u);
                         let rows = self.world.inspect(e);
-                        let visible = (((inner.y + inner.h) - top) / rh).floor().max(0.0) as usize;
-                        let max_first = rows.len().saturating_sub(visible);
-                        self.scroll_max = max_first as f32 * rh;
-                        self.scroll = self.scroll.clamp(0.0, self.scroll_max);
-                        let first = ((self.scroll / rh).round() as usize).min(max_first);
-                        let value_x = inner.x + inner.w * 0.42;
-                        for (i, row) in rows.iter().enumerate().skip(first).take(visible) {
-                            let y = top + rh * (i - first) as f32;
-                            if row.header {
-                                ui.out.rect(
-                                    p.x + ROW_INSET * u,
-                                    y,
-                                    p.w - 2.0 * ROW_INSET * u,
-                                    rh,
-                                    BUTTON,
-                                    ROW_RADIUS * u,
-                                );
-                            }
-                            // A component that can be switched off has a
-                            // checkbox at the right end of its line, and the
-                            // text stops short of it. One that is off is
-                            // dimmed: it is still there, but queries do not
-                            // see it.
-                            let check = row.toggle.map(|t| {
-                                (
-                                    Area {
-                                        x: p.x + p.w - ROW_INSET * u - rh,
-                                        y,
-                                        w: rh,
-                                        h: rh,
-                                    },
-                                    t,
-                                )
-                            });
-                            let right = check.map_or(inner.x + inner.w, |(a, _)| a.x - 4.0 * u);
-                            let x = inner.x + 14.0 * u * f32::from(row.indent);
-                            let ty = y + (rh - ts) * 0.5;
-                            let label_w = if row.text.is_empty() {
-                                right - x
-                            } else {
-                                (value_x - x - 6.0 * u).max(0.0)
+                        let lines = LazyRows::new(rows.len(), 34.0 * u, 0.0);
+                        self.scroll.set_extent(lines.extent(), list.h);
+                        let offset = self.scroll.offset();
+                        let under = ui.list(panel, list);
+                        listed = true;
+                        ui.out.push_clip(list.x, list.y, list.w, list.h);
+                        for (i, row) in rows.iter().enumerate() {
+                            let line = InspectorLine {
+                                entity: e,
+                                row,
+                                panel: p,
+                                inner,
+                                y: list.y + lines.row_top(i) - offset,
+                                height: lines.row_height,
+                                list: under,
                             };
-                            let off = row.toggle.is_some_and(|t| !t.on);
-                            let label_color = match (row.header, off) {
-                                (true, true) => DISABLED_TEXT,
-                                (true, false) => TEXT,
-                                (false, _) => DIM,
-                            };
-                            ui.text_fit(x, ty, ts, label_color, label_w, &row.label);
-                            if !row.text.is_empty() {
-                                let w = (right - value_x).max(0.0);
-                                let field = Area {
-                                    x: value_x - 6.0 * u,
-                                    y: y + 3.0 * u,
-                                    w: w + 6.0 * u,
-                                    h: rh - 6.0 * u,
-                                };
-                                ui.field(field, ts, off, &row.text);
-                            }
-                            if let Some((hit, t)) = check {
-                                let side = 18.0 * u;
-                                let (bx, by) =
-                                    (hit.x + (hit.w - side) * 0.5, hit.y + (hit.h - side) * 0.5);
-                                ui.out.rect(
-                                    bx,
-                                    by,
-                                    side,
-                                    side,
-                                    if t.on { ACTIVE } else { DISABLED_TEXT },
-                                    4.0 * u,
-                                );
-                                ui.out.rect(
-                                    bx + 2.0 * u,
-                                    by + 2.0 * u,
-                                    side - 4.0 * u,
-                                    side - 4.0 * u,
-                                    PANEL,
-                                    3.0 * u,
-                                );
-                                if t.on {
-                                    ui.out.rect(
-                                        bx + 5.0 * u,
-                                        by + 5.0 * u,
-                                        side - 10.0 * u,
-                                        side - 10.0 * u,
-                                        ACTIVE,
-                                        2.0 * u,
-                                    );
-                                }
-                                ui.hot.push((hit, Action::ToggleComponent(e, t.type_id)));
-                            }
+                            line.put(&mut ui, self.field.as_ref());
                         }
+                        ui.out.pop_clip();
+                        ui.scrollbar(list, lines.extent(), offset);
                     }
                     None => {
-                        self.scroll_max = 0.0;
                         ui.text_fit(
                             inner.x,
                             inner.y,
@@ -1133,6 +1243,7 @@ impl Editor {
                         h: 44.0 * u,
                     };
                     ui.button(
+                        None,
                         a,
                         &n.to_string(),
                         self.world.row_count() == *n,
@@ -1170,8 +1281,227 @@ impl Editor {
             ui.text(st.x + (st.w - vw) * 0.5, st.y + (st.h - tag_size) * 0.5, tag_size, DIM, &ver);
         }
 
+        // The keypad, over the foot of the viewport, so that the field it
+        // types into stays in sight in the panel. Last, so it is on top.
+        let keypad = typing.then(|| {
+            let w = (vp.w - 2.0 * KEYPAD_GAP * u).min(KEYPAD_WIDTH * u).max(0.0);
+            let h = ((4.0 * KEYPAD_ROW + 5.0 * KEYPAD_GAP) * u).min(vp.h);
+            Area {
+                x: vp.x + (vp.w - w) * 0.5,
+                y: (vp.y + vp.h - h - KEYPAD_GAP * u).max(vp.y),
+                w,
+                h,
+            }
+        });
+        ui.hot.keypad_over(keypad, KEYPAD_GAP * u);
+        ui.hot.end();
+        if let Some((pad, a)) = ui.hot.keypad() {
+            ui.out.rect(
+                a.x - u,
+                a.y - u,
+                a.w + 2.0 * u,
+                a.h + 2.0 * u,
+                ACTIVE,
+                (CARD_RADIUS + 1.0) * u,
+            );
+            ui.out
+                .rect(a.x, a.y, a.w, a.h, BG, CARD_RADIUS * u);
+            for &(node, key) in &pad.keys {
+                let Some(k) = ui.hot.rect(node) else {
+                    continue;
+                };
+                let fill = if ui.press.is_some_and(|(n, _)| n == node) {
+                    PRESSED
+                } else if key == Key::Done {
+                    ACTIVE
+                } else {
+                    BUTTON
+                };
+                ui.out
+                    .rect(k.x, k.y, k.w, k.h, fill, BUTTON_RADIUS * u);
+                let size = 17.0 * u;
+                let shown = fit(ui.measure, key.label(), size, k.w);
+                let w = ui.measure.width(&shown, size);
+                ui.out.text(
+                    k.x + (k.w - w) * 0.5,
+                    k.y + (k.h - size) * 0.5,
+                    size,
+                    TEXT,
+                    &shown,
+                );
+            }
+        }
+
         // The selection color is part of the legend of the viewport.
         let _ = SELECTED;
+
+        // Tell the input layer what of the old frame is gone, and which list
+        // is coasting so that a touch on it stops it instead of pressing.
+        if !listed {
+            self.scroll.set_extent(0.0, 0.0);
+            self.scroll.drag_end(0.0, true);
+        }
+        if self.field.as_ref().is_some_and(|f| {
+            self.hot
+                .node_of(&Widget::Field(f.id.clone()))
+                .is_none()
+        }) {
+            self.field = None;
+        }
+        if let Some(panel) = self.hot.node_of(&Widget::Panel) {
+            self.ui.set_moving(panel, self.scroll.is_flinging());
+        }
+        let mut events = std::mem::take(&mut self.events);
+        events.clear();
+        self.ui.prune(self.hot.tree(), &mut events);
+        self.on_ui(events, (0.0, 0.0));
+    }
+}
+
+/// One line of the inspector and where it goes.
+struct InspectorLine<'a> {
+    entity: Entity,
+    row: &'a Row,
+    panel: Area,
+    inner: Area,
+    y: f32,
+    height: f32,
+    list: (NodeId, Area),
+}
+
+impl InspectorLine<'_> {
+    /// Declares what can be touched on the line, and paints it if it is in
+    /// sight. Declared in or out of sight, so that a field being typed into
+    /// stays while it is scrolled away.
+    fn put(&self, ui: &mut Ui<'_>, field: Option<&ActiveField>) {
+        let InspectorLine {
+            entity,
+            row,
+            panel: p,
+            inner,
+            y,
+            height: rh,
+            list,
+        } = *self;
+        let u = ui.unit;
+        let ts = 15.0 * u;
+        let seen = y + rh > list.1.y && y < list.1.y + list.1.h;
+        if row.header && seen {
+            ui.out.rect(
+                p.x + ROW_INSET * u,
+                y,
+                p.w - 2.0 * ROW_INSET * u,
+                rh,
+                BUTTON,
+                ROW_RADIUS * u,
+            );
+        }
+        // A component that can be switched off has a checkbox at the right
+        // end of its line, and the text stops short of it. One that is off is
+        // dimmed: it is still there, but queries do not see it.
+        let check: Option<(Area, Toggle)> = row.toggle.map(|t| {
+            (
+                Area {
+                    x: p.x + p.w - ROW_INSET * u - rh,
+                    y,
+                    w: rh,
+                    h: rh,
+                },
+                t,
+            )
+        });
+        let off = row.toggle.is_some_and(|t| !t.on);
+        let right = check.map_or(inner.x + inner.w, |(a, _)| a.x - 4.0 * u);
+        let x = inner.x + 14.0 * u * f32::from(row.indent);
+        let value_x = inner.x + inner.w * 0.42;
+        let ty = y + (rh - ts) * 0.5;
+        if seen {
+            let label_w = if row.text.is_empty() {
+                right - x
+            } else {
+                (value_x - x - 6.0 * u).max(0.0)
+            };
+            let label_color = match (row.header, off) {
+                (true, true) => DISABLED_TEXT,
+                (true, false) => TEXT,
+                (false, _) => DIM,
+            };
+            ui.text_fit(x, ty, ts, label_color, label_w, &row.label);
+        }
+        let value = Area {
+            x: value_x - 6.0 * u,
+            y: y + 3.0 * u,
+            w: (right - value_x).max(0.0) + 6.0 * u,
+            h: rh - 6.0 * u,
+        };
+        if row.numbers.is_empty() {
+            if seen && !row.text.is_empty() {
+                ui.field(value, ts, off, &row.text);
+            }
+        } else {
+            let gap = 4.0 * u;
+            let count = row.numbers.len() as f32;
+            let w = ((value.w - gap * (count - 1.0)) / count).max(0.0);
+            for (i, n) in row.numbers.iter().enumerate() {
+                let a = Area {
+                    x: value.x + (w + gap) * i as f32,
+                    w,
+                    ..value
+                };
+                let id = FieldId {
+                    entity,
+                    component: row.component.clone(),
+                    path: n.path.clone(),
+                };
+                let typing = field
+                    .filter(|f| f.id == id && f.input.is_editing())
+                    .map(|f| &f.input);
+                ui.hot.put(
+                    Widget::Field(id),
+                    Some(list),
+                    a,
+                    Caps::PRESS | Caps::FOCUS | Caps::DRAG_X,
+                    false,
+                );
+                if seen {
+                    ui.number(a, ts, off, n.value, typing);
+                }
+            }
+        }
+        if let Some((hit, t)) = check {
+            ui.target(Some(list), hit, Action::ToggleComponent(entity, t.type_id));
+            if !seen {
+                return;
+            }
+            let side = 18.0 * u;
+            let (bx, by) = (hit.x + (hit.w - side) * 0.5, hit.y + (hit.h - side) * 0.5);
+            ui.out.rect(
+                bx,
+                by,
+                side,
+                side,
+                if t.on { ACTIVE } else { DISABLED_TEXT },
+                4.0 * u,
+            );
+            ui.out.rect(
+                bx + 2.0 * u,
+                by + 2.0 * u,
+                side - 4.0 * u,
+                side - 4.0 * u,
+                PANEL,
+                3.0 * u,
+            );
+            if t.on {
+                ui.out.rect(
+                    bx + 5.0 * u,
+                    by + 5.0 * u,
+                    side - 10.0 * u,
+                    side - 10.0 * u,
+                    ACTIVE,
+                    2.0 * u,
+                );
+            }
+        }
     }
 }
 
@@ -1184,15 +1514,26 @@ mod tests {
         Editor::new(1080.0, 2408.0, Box::new(FixedWidth(0.5)))
     }
 
-    /// The checkbox areas the inspector painted, with what a tap on each does.
+    /// The checkbox areas of the inspector that are in sight, with what a tap
+    /// on each does.
     fn checkboxes(e: &Editor) -> Vec<(Area, Entity, TypeId)> {
+        let panel = e.areas().panel;
         e.hot
-            .iter()
-            .filter_map(|(a, act)| match *act {
-                Action::ToggleComponent(entity, type_id) => Some((*a, entity, type_id)),
+            .areas()
+            .filter_map(|(widget, a)| match *widget {
+                Widget::Button(Action::ToggleComponent(entity, type_id))
+                    if panel.contains(a.x, a.y + a.h * 0.5) =>
+                {
+                    Some((a, entity, type_id))
+                }
                 _ => None,
             })
             .collect()
+    }
+
+    fn tap_at(e: &mut Editor, x: f32, y: f32) {
+        e.pointer(Phase::Down, 0, x, y);
+        e.pointer(Phase::Up, 0, x, y);
     }
 
     fn inspecting(name: &str) -> (Editor, Entity) {
@@ -1203,7 +1544,7 @@ mod tests {
         e.frame(0.016);
         // The component lines that can be switched come last, below the
         // fold of a phone-sized panel.
-        e.scroll = e.scroll_max;
+        e.scroll.scroll_to(e.scroll.max_offset());
         e.frame(0.016);
         (e, target)
     }
@@ -1234,7 +1575,7 @@ mod tests {
         let bob = TypeId::of::<crate::components::Bob>();
         let (area, _, _) = *checkboxes(&e).iter().find(|(_, _, t)| *t == bob).unwrap();
         let (x, y) = (area.x + area.w * 0.5, area.y + area.h * 0.5);
-        e.apply(Gesture::Tap { x, y });
+        tap_at(&mut e, x, y);
         assert_eq!(
             e.world.world().is_component_enabled_by_type(target, bob),
             Some(false)
@@ -1247,10 +1588,7 @@ mod tests {
         // The line stays, now off, and a second tap turns it back on.
         e.frame(0.016);
         let (area, _, _) = *checkboxes(&e).iter().find(|(_, _, t)| *t == bob).unwrap();
-        e.apply(Gesture::Tap {
-            x: area.x + area.w * 0.5,
-            y: area.y + area.h * 0.5,
-        });
+        tap_at(&mut e, area.x + area.w * 0.5, area.y + area.h * 0.5);
         assert_eq!(
             e.world.world().is_component_enabled_by_type(target, bob),
             Some(true)
@@ -1369,6 +1707,71 @@ mod tests {
         e.perform(Action::SetMode(Mode::Edit));
         let line = e.log.iter().find(|l| l.starts_with("restored")).unwrap();
         assert!(!line.contains('('), "{line}");
+    }
+
+    /// The centre of the first field of the inspector over `path`.
+    fn field_at(e: &Editor, path: &str) -> (f32, f32) {
+        e.hot
+            .areas()
+            .find_map(|(widget, a)| match widget {
+                Widget::Field(id) if id.path == path => {
+                    Some((a.x + a.w * 0.5, a.y + a.h * 0.5))
+                }
+                _ => None,
+            })
+            .expect("a field for the path")
+    }
+
+    #[test]
+    fn a_field_being_typed_into_is_forgotten_when_its_entity_dies() {
+        let mut e = editor();
+        let victim = e.world.find("Cube.001").unwrap();
+        e.perform(Action::SetMode(Mode::Play));
+        e.perform(Action::Select(victim));
+        e.perform(Action::SetTab(Tab::Inspector));
+        e.frame(0.016);
+        let (x, y) = field_at(&e, "translation.x");
+        tap_at(&mut e, x, y);
+        e.frame(0.016);
+        assert!(e.hot.keypad().is_some());
+        e.world.world_mut().despawn(victim);
+        e.frame(0.016);
+        e.frame(0.016);
+        assert!(e.field.is_none() && e.hot.keypad().is_none());
+        assert_eq!(e.ui.focused(), None);
+    }
+
+    #[test]
+    fn a_number_of_a_component_that_is_off_is_written_and_the_component_stays_off() {
+        let (mut e, target) = inspecting("Cube.001");
+        let bob = TypeId::of::<crate::components::Bob>();
+        e.perform(Action::ToggleComponent(target, bob));
+        assert!(e
+            .world
+            .set_number(target, "mid_editor::Bob", "phase", 2.0));
+        assert_eq!(
+            e.world.world().is_component_enabled_by_type(target, bob),
+            Some(false)
+        );
+        let phase = e
+            .world
+            .inspect(target)
+            .into_iter()
+            .flat_map(|r| r.numbers)
+            .find(|n| n.path == "phase")
+            .unwrap();
+        assert_eq!(phase.value, 2.0);
+    }
+
+    #[test]
+    fn a_number_that_cannot_be_written_changes_nothing() {
+        let mut e = editor();
+        let victim = e.world.find("Cube.001").unwrap();
+        let local = "mid_ecs::LocalTransform";
+        assert!(!e.world.set_number(victim, local, "translation.w", 1.0));
+        assert!(!e.world.set_number(victim, "nothing::Here", "x", 1.0));
+        e.world.world_mut().despawn(victim);
+        assert!(!e.world.set_number(victim, local, "translation.x", 1.0));
     }
 
     #[test]

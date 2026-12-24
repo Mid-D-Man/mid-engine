@@ -477,9 +477,9 @@ impl<R: Real> UiState<R> {
         let up_focus = lifted.and_then(|n| bubble(tree, n, Caps::FOCUS));
         if down_focus.is_some() && down_focus == up_focus {
             self.set_focus(down_focus, Some(ev.id), out);
-        } else if t.target.and_then(|n| bubble(tree, n, ANY)).is_none() {
-            // A tap on nothing that takes anything: whatever had the focus lets go of it. A tap on a button leaves it, so a keypad can type
-            // into a field.
+        } else if t.target.and_then(|n| bubble(tree, n, Caps::PRESS | Caps::FOCUS)).is_none() {
+            // A tap on nothing that takes a press or the focus: whatever had the focus lets go of it. The blank space of a scroll area is
+            // such a place, though the area takes drags. A tap on a button leaves the focus, so a keypad can type into a field.
             self.set_focus(None, Some(ev.id), out);
         }
     }

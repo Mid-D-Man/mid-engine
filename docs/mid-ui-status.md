@@ -141,8 +141,9 @@ the roadmap, section "Decisions needed from the maintainer".
    press and activate, drag ownership by axis, capture, release speed, focus, hover; 38 tests, 13 mutants caught, not run on the
    phone). A5's first slice is built too (2026-12-21): `ScrollState` with the fling and the catch of a coasting area
    (`crates/mid-ui/src/scroll.rs`; 34 new tests, 19 mutants run, 18 caught and 1 equivalent; not run on the phone). The keypad and numeric
-   field are built too (2026-12-22: `edit.rs`, `keypad.rs`; 41 new tests, 21 mutants caught; not run on the phone). Next in that line: the
-   editor using `UiState`, `ScrollState`, `NumberField` and `Keypad`.
+   field are built too (2026-12-22: `edit.rs`, `keypad.rs`; 41 new tests, 21 mutants caught; not run on the phone). The editor uses
+   `UiState`, `ScrollState`, `NumberField` and `Keypad` as of 2026-12-24 (`docs/mid-editor.md`); not run on the phone. Next in that
+   line: the phone check of the gesture and fling constants.
    B3 is the `.mxui` v1 vocabulary now that the size model exists.
 5. **mid-math: the nine test files that `tests/mod.rs` does not declare** (1,860 lines, found 2026-11-26, see
    `docs/mid-math.md`): declare them and fix what fails. Not UI work, and in no plan before this.
