@@ -1,71 +1,60 @@
-# mid-parry (Vendored `dimforge/parry` Refactor Plan)
+# mid-parry
 
 ## Overview
 
-`mid-parry` (staged first under `vendor/parry` via `.github/workflows/vendor-crate.yml`) is Mid Engine's vendored copy of `dimforge/parry` (`Apache-2.0`, Rust edition `2021`). The goal is to own the complex geometry and collision-detection algorithms directly inside `mid-engine` so we can optimize, extend, add C FFI bindings, and incrementally replace `glamx` with `mid-math` one module at a time without breaking builds along the way.
+`crates/mid-parry` is Mid Engine's vendored, Apache-2.0-licensed copy of `dimforge/parry` (`0.31.1`, upstream commit `b3c3584ce9be9bf6edb821fd7548b817087131ff`, Rust edition `2021`).
 
-**Apache-2.0 attribution rule**: Always preserve upstream `LICENSE`, `NOTICE`, and copyright headers inside `vendor/parry` (or `crates/mid-parry`) and record modifications in `VENDOR_INFO.md` / this doc.
+Why we vendored it: our M0/M1 benchmark run (`Physics Tests & Benchmarks vs Crates #2`) confirmed `mid-physics` already beats `rapier3d` and `avian3d` on rigid-body stacks and 64-body showers, while `parry3d`'s BVH broadphase is **2.6× faster at 256 bodies** (4.06 µs vs 10.45 µs) and **3.5× faster at 1,024 bodies** (25.51 µs vs 89.95 µs). Vendoring `parry` lets us adopt its mature BVH, GJK/EPA, SAT, convex-hull, trimesh, and TOI algorithms directly, trim external dependencies, expose C FFI bindings, and swap `glamx` → `mid-math` step by step.
 
-## Measured Upstream Footprint (`dimforge/parry` HEAD)
+**Apache-2.0 attribution**: `LICENSE` and `VENDOR_INFO.md` remain at `crates/mid-parry/`. Do not delete `LICENSE`.
 
-Measured directly against the cloned `dimforge/parry` source tree (`src/`):
+## Step 1 Cleanup (`patch-mid-parry-rename-cleanup.mdix`)
 
-| Module | Files | Total Lines | Key Contents |
-|---|---:|---:|---|
-| `query/` | 152 | 26,535 | GJK/EPA, SAT, contact manifolds, raycasts, shapecasts, TOI/CCD |
-| `shape/` | 38 | 21,340 | `TriMesh`, `HeightField`, `ConvexPolyhedron`, `Capsule`, `Cylinder`, `Cone`, `Compound` |
-| `transformation/` | 60 | 13,454 | Convex hulls, VHACD convex decomposition, voxelization, slicing, triangulation |
-| `partitioning/` | 13 | 6,847 | Wide SIMD BVH, refit, binned/PLOC build, `Qbvh` |
-| `utils/` | 32 | 4,849 | Sorted pairs, hashing, geometry helpers |
-| `mass_properties/` | 14 | 3,055 | Inertia tensor and mass calculations for shapes/meshes |
-| `bounding_volume/` | 31 | 2,774 | `Aabb`, `BoundingSphere`, bounding volume traits |
-| `math/` | 2 | 468 | Thin re-export seam over `glamx` (`Vec2`/`Vec3`/`Vec3A`/`Vec4`, `Mat2`/`Mat3`, `Pose2`/`Pose3`, `Rot2`/`Rot3`, `SymmetricEigen2`/`3`, `IVec2`/`3`) |
+Before applying `mid-parry-step1-seam-v1.tar.gz`, apply `.mdix/patches/patch-mid-parry-rename-cleanup.mdix`, which:
+1. Deletes upstream non-code clutter from `vendor/parry/`: `ARCHITECTURE.md`, `CHANGELOG.md`, `CODE_OF_CONDUCT.md`, `CONTRIBUTING.md`, `Claude.md`, `README.md`, `publish.sh`, `run_visual_examples.sh`, `rustfmt.toml`, `write_examples.sh`.
+2. Moves `vendor/parry` → `crates/mid-parry` (preserving `LICENSE`, `VENDOR_INFO.md`, `Cargo.toml`, `src/`, and `crates/`).
 
-Totals: `src/` = **344 files, 42,197 code LOC (79,527 total lines)**; `crates/parry3d` = **85 files, 8,912 code LOC**; `crates/parry2d` = **47 files, 2,962 code LOC**.
+## Step 1 Modules (Staged, Not Yet Wired Into `src/lib.rs`)
 
-### Non-engine dependencies to track during refactor
+### `crates/mid-parry/src/math/mid_math_seam.rs`
 
-Core/required dependencies in `parry3d`: `glamx`, `simba`, `either`, `bitflags`, `num-traits`, `num-derive`, `arrayvec`, `approx`, `log`, `ordered-float`, `thiserror`, `static_assertions`, `foldhash` (plus optional `spade`, `slab`, `smallvec`, `hashbrown`, `indexmap`, `downcast-rs`, `rayon`, `rstar`, `obj`, `ena`, `serde`, `serde_arrays`, `rkyv`, `bytemuck`, `encase`).
+Zero-`unsafe` compatibility types built strictly on `mid-math` (`Vec2`, `Vec3`, `DVec2`, `DVec3`, `Mat2`, `DMat2`, `Mat3`, `DMat3`, `Quat`, `DQuat`) covering the exact types `parry/src/math/mod.rs` takes from `glamx`:
+- `Rot2` / `DRot2` (unit complex `(cos, sin)` 2D rotation)
+- `Pose2` / `DPose2` (2D rigid isometry: `translation` + `rotation`)
+- `Pose3` / `DPose3` (3D rigid isometry: `translation` + `Quat`/`DQuat`)
+- `SymmetricEigen2` / `DSymmetricEigen2` (closed-form 2×2 eigendecomposition)
+- `SymmetricEigen3` / `DSymmetricEigen3` (iterative Jacobi 3×3 eigendecomposition)
+- Unit tests verifying orthogonality, inverse round-trips, and eigen reconstruction `Q * diag(λ) * Q^T ≈ A`.
 
-## `unsafe` Posture (Feature-Gated with Safe Fallback)
+### `crates/mid-parry/src/utils/either_compat.rs`
 
-Per Mid Engine's updated `docs/RUST_AND_CRATE_GUIDELINES.md` (section 3), **"avoid `unsafe`" means avoid it unless justified — never "zero `unsafe` at all costs."** Every `unsafe` fast path in vendored code must:
-1. Carry a `// SAFETY:` comment explaining the invariant it relies on.
-2. Sit behind a dedicated Cargo feature (e.g., `unsafe-fast-bvh` or `unsafe-simd`) with a **safe fallback implementation** compiled and tested in CI when the feature is off.
+Zero-dependency drop-in replacement for the `either` crate (used in 18 files in `src/`). Implements `Either<L, R>`, combinators (`is_left`, `is_right`, `left`, `right`, `as_ref`, `as_mut`, `map_left`, `map_right`, `either`), `Iterator`, `Display`, and `Error`.
 
-Measured `unsafe` surface in `parry/src` (**25 hits across 10 files**):
-- `partitioning/bvh/bvh_refit.rs` (13) — raw pointers for parallel refit
-- `partitioning/bvh/bvh_insert.rs` (2) — raw pointer node access
-- `partitioning/bvh/bvh_tree.rs` (2) — `transmute` helper
-- `shape/triangle.rs` (2)
-- `shape/polyline.rs` (1), `shape/segment.rs` (1), `shape/tetrahedron.rs` (1), `shape/trimesh.rs` (1)
-- `utils/as_bytes.rs` (1), `utils/sorted_pair.rs` (1)
+### `crates/mid-parry/src/utils/approx_compat.rs`
 
-## Incremental Refactor Plan (`glamx` -> `mid-math`)
+Zero-dependency drop-in replacement for `approx` (used in 9 files in `src/`). Implements `abs_diff_eq`, `relative_eq`, and `ulps_eq` for `f32` and `f64`.
 
-Do **not** rip out `glamx` in one shot. Keep both dependencies compiling side by side and remove `glamx` only after zero references remain:
+## Why These Files Are Not Yet Declared in `src/lib.rs` (Workspace Finding)
 
-1. **Vendor cleanly** — run `.github/workflows/vendor-crate.yml` (`https://github.com/dimforge/parry` -> `vendor/parry`, `commit_mode: commit_branch` or `dry_run_artifact`).
-2. **Keep it building untouched** — wire as a workspace member (or standalone path crate first) with `VENDOR_INFO.md` and Apache-2.0 `LICENSE` intact, and gate `unsafe` paths behind a Cargo feature with safe fallbacks.
-3. **Add conversion boundary (`math/mid_math_compat.rs`)** — lossless `From`/helper conversions between `glamx` types and `mid-math` (`Vec3`, `DVec3`, `Quat`, `Mat3`, `Mat4`), plus `#[cfg(test)]` parity checks.
-4. **Add missing `mid-math` primitives as needed** — e.g., `SymmetricEigen2`/`3`, `Pose2`/`Pose3` (or `mid-geom::Transform`), `IVec2`/`IVec3` helpers, and deterministic math hooks needed by `mid-parry`.
-5. **Migrate module by module** (keeping tests green after every step):
-   - `bounding_volume/` -> reuse or interoperate with `mid_geom::AABB` / `Sphere`
-   - `utils/` -> minimal cleanups & feature-gated `unsafe`
-   - `partitioning/` -> evaluate against `mid_geom::DynamicBvh`
-   - `shape/` -> align primitives with `mid_geom` (`AABB`, `OBB`, `Sphere`, `Capsule`)
-   - `mass_properties/`
-   - `query/` (highest value: GJK/EPA, SAT, manifolds, TOI/CCD, ray/shapecast)
-   - `transformation/` (convex hull, VHACD, slicing)
-6. **Drop `glamx` (and `simba` if unused)** only after every module compiles cleanly on `mid-math` alone.
-7. **Expose C FFI surface** behind `feature = "ffi"` following Mid Engine's existing `mid-geom::ffi` / `mid-math::ffi` pattern.
+`crates/mid-parry/Cargo.toml` is currently its own nested `[workspace]`, and `crates/mid-math/Cargo.toml` inherits `[lints] workspace = true` and `criterion = { workspace = true }` from Mid Engine's **root** `Cargo.toml`. Because Cargo rejects referencing a workspace-inheriting member crate from inside a different nested workspace, Step 1 leaves `crates/mid-parry/Cargo.toml` intact as a clean compiling baseline checked by `.github/workflows/check-vendor-parry.yml` (`--no-default-features --features "dim3,f32,std"`).
 
-## Coexisting With `mid-geom`
+## Dependency-Reduction Roadmap
 
-Two clean options remain open as migration proceeds (pick per module rather than forcing everything into one crate upfront):
-- `mid-geom` depends on `mid-parry` for heavy queries (`TriMesh` BVH, GJK/EPA, convex hulls, VHACD) while keeping lightweight shapes/transforms/FFI fast.
-- Or `mid-parry` depends on `mid-geom` for core primitives (`AABB`, `OBB`, `Sphere`, `Capsule`, `Transform`) so zero duplicate shape definitions survive after the refactor.
+Measured usage across `src/` (344 `.rs` files):
+- **Direct `glamx` imports**: only **8 / 344 files** (`lib.rs`, `math/mod.rs`, `bounding_volume/aabb.rs`, `bounding_volume/aabb_triangle.rs`, `partitioning/bvh/bvh_queries.rs`, `partitioning/bvh/bvh_tree.rs`, `utils/eigen2.rs`, `utils/eigen3.rs`).
+- **Quick zero-dep kills**: `either` (18), `approx` (9), `thiserror` (4), `ordered_float` (2), `static_assertions` (1), `num_derive` (1), `ena` (1).
+- **Replace with existing Mid Engine crates**: `foldhash` (2) & `slab` (2) → `mid-collections`; `log` (15) → `mid-log`.
+- **Disabled by default in baseline check**: `spade`, `serde`, `rkyv`, `encase`, `obj`, `rayon`, `rstar`, `bytemuck`, `downcast-rs`.
 
-## Running the Reusable Vendoring Workflow
+## `unsafe` Posture (Feature-Gated With Safe Fallback)
 
-Place `.github/workflows/vendor-crate.yml` in `.github/workflows/` (kept outside `mdix-scaffold` tarballs). It works for **any** `https://` repo, supports choosing a branch/tag/SHA, subpath, destination directory, license copying, extra stripping, and defaults safely to `dry_run_artifact` (or `commit_branch` to open a `vendor/<slug>-<sha>` branch without touching `main`).
+Of the 28 lines flagged by the vendor audit, 3 are in `crates/parry3d/benches/common/macros.rs` and 1 is a doc comment — leaving **24 actual `unsafe` lines across 10 files in `src/`**. Per `docs/RUST_AND_CRATE_GUIDELINES.md` section 3:
+- Keep `unsafe` only where justified (e.g., parallel BVH refit/insert in `partitioning/bvh/`).
+- Document every block with `// SAFETY:`.
+- Gate optional `unsafe` fast paths behind an explicit Cargo feature with a tested safe fallback.
+
+## Next Steps
+
+- **Step 2**: Convert `crates/mid-parry` from a nested `[workspace]` into a member crate referencing `mid-math = { path = "../mid-math" }` (and add `mid_math_seam.rs`, `either_compat.rs`, `approx_compat.rs` to `src/` with tests active in CI).
+- **Step 3**: Swap `src/math/mod.rs` and the 8 direct `glamx` files onto `mid-math`, verifying parity tests on every module, then remove `glamx` once zero references remain.
+- **Step 4**: Replace `foldhash`/`slab`/`log` with `mid-collections`/`mid-log`, replace `thiserror`/`ordered_float`/`static_assertions`/`num_derive`/`ena`, and add `feature = "ffi"` following `mid-geom::ffi`.
