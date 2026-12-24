@@ -1,0 +1,166 @@
+# .github/workflows/check-vendor-parry.yml
+#
+# Checks crates/mid-parry (or vendor/parry before rename) using a minimal
+# feature set (--no-default-features --features "dim3,f32,std") so optional
+# deps like spade, serde, rkyv, encase, obj, rayon, rstar, and bytemuck are
+# excluded from the baseline compile.
+#
+# DO NOT pack this .yml file inside any mdix-scaffold tarball.
+# Place directly at .github/workflows/check-vendor-parry.yml.
+
+name: Check mid-parry (minimal features)
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: 'Run unit tests on parry3d (lib tests) after check'
+        required: false
+        type: choice
+        default: 'true'
+        options:
+          - 'true'
+          - 'false'
+
+permissions:
+  contents: read
+
+jobs:
+  check-mid-parry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Locate mid-parry root and audit LICENSE / unsafe / deps
+        id: locate
+        run: |
+          set -euo pipefail
+          if [ -f "crates/mid-parry/Cargo.toml" ]; then
+            parry_root="crates/mid-parry"
+          elif [ -f "vendor/parry/Cargo.toml" ]; then
+            parry_root="vendor/parry"
+          else
+            echo "ERROR: Neither crates/mid-parry/Cargo.toml nor vendor/parry/Cargo.toml found."
+            exit 1
+          fi
+          echo "root=${parry_root}" >> "$GITHUB_OUTPUT"
+
+          python3 - "${parry_root}" <<'PY'
+          import os, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          lic = (root / "LICENSE").is_file()
+          rs = list((root / "src").rglob("*.rs")) if (root / "src").is_dir() else []
+          unsafe_hits = 0
+          for p in rs:
+              for line in p.read_text(errors="replace").splitlines():
+                  s = line.lstrip()
+                  if s.startswith("//"):
+                      continue
+                  if "unsafe " in line or "unsafe{" in line:
+                      unsafe_hits += 1
+          clutter = [
+              name for name in (
+                  "ARCHITECTURE.md", "CHANGELOG.md", "CODE_OF_CONDUCT.md",
+                  "CONTRIBUTING.md", "Claude.md", "publish.sh",
+                  "run_visual_examples.sh", "rustfmt.toml", "write_examples.sh",
+              ) if (root / name).exists()
+          ]
+          lines = [
+              f"## mid-parry Baseline Check (`{root}`)",
+              "",
+              "| Metric | Value |",
+              "|---|---|",
+              f"| `LICENSE` preserved | `{'yes' if lic else 'MISSING'}` |",
+              f"| `src/` `.rs` files | `{len(rs)}` |",
+              f"| Actual `unsafe` lines in `src/` | `{unsafe_hits}` |",
+              f"| Remaining root clutter files | `{', '.join(clutter) if clutter else 'none (clean)'}` |",
+              "",
+          ]
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
+              s.write("\n".join(lines) + "\n")
+          PY
+
+      - name: Cache cargo registry + build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ steps.locate.outputs.root }}/target
+          key: ${{ runner.os }}-mid-parry-min-${{ hashFiles('crates/mid-parry/Cargo.toml', 'crates/mid-parry/crates/parry3d/Cargo.toml', 'vendor/parry/Cargo.toml', 'vendor/parry/crates/parry3d/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-mid-parry-min-
+
+      - name: Cargo check parry3d (minimal features)
+        id: check
+        continue-on-error: true
+        env:
+          ROOT: ${{ steps.locate.outputs.root }}
+        run: |
+          set -o pipefail
+          cargo check --manifest-path "${ROOT}/Cargo.toml" \
+            -p parry3d --no-default-features --features "dim3,f32,std" \
+            --color=never 2>&1 | tee mid-parry-check.txt
+
+      - name: Cargo test parry3d --lib (minimal features)
+        id: test
+        if: inputs.run_tests == 'true' && steps.check.outcome == 'success'
+        continue-on-error: true
+        env:
+          ROOT: ${{ steps.locate.outputs.root }}
+        run: |
+          set -o pipefail
+          cargo test --manifest-path "${ROOT}/Cargo.toml" \
+            -p parry3d --lib --no-default-features --features "dim3,f32,std" \
+            --color=never 2>&1 | tee mid-parry-test.txt
+
+      - name: Publish summary & gate
+        if: always()
+        env:
+          OUT_CHECK: ${{ steps.check.outcome }}
+          OUT_TEST: ${{ steps.test.outcome }}
+          RUN_TESTS: ${{ inputs.run_tests }}
+        run: |
+          {
+            echo "### Build & Test Status (minimal features: \`dim3,f32,std\`)"
+            echo ""
+            echo "| Step | Outcome |"
+            echo "|---|---|"
+            echo "| \`cargo check -p parry3d\` | \`${OUT_CHECK}\` |"
+            if [ "${RUN_TESTS}" = "true" ]; then
+              echo "| \`cargo test -p parry3d --lib\` | \`${OUT_TEST}\` |"
+            fi
+            echo ""
+            if [ "${OUT_CHECK}" != "success" ] && [ -f mid-parry-check.txt ]; then
+              echo "<details open><summary>Check failure output (tail 120 lines)</summary>"
+              echo ""
+              echo '```'
+              tail -n 120 mid-parry-check.txt
+              echo '```'
+              echo "</details>"
+            fi
+            if [ "${RUN_TESTS}" = "true" ] && [ "${OUT_TEST}" != "success" ] && [ -f mid-parry-test.txt ]; then
+              echo "<details open><summary>Test failure output (tail 120 lines)</summary>"
+              echo ""
+              echo '```'
+              tail -n 120 mid-parry-test.txt
+              echo '```'
+              echo "</details>"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          status=0
+          if [ "${OUT_CHECK}" != "success" ]; then
+            status=1
+            [ -f mid-parry-check.txt ] && tail -n 80 mid-parry-check.txt
+          fi
+          if [ "${RUN_TESTS}" = "true" ] && [ "${OUT_TEST}" != "success" ]; then
+            status=1
+            [ -f mid-parry-test.txt ] && tail -n 80 mid-parry-test.txt
+          fi
+          exit "${status}"
