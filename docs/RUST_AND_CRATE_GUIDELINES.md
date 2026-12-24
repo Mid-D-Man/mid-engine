@@ -196,6 +196,22 @@ the rule below is applied, not aspirational:
   not a new invention — and still the exception across this crate's unsafe
   surface, not yet the norm.
 
+
+### Clarified `unsafe` Philosophy: Avoid Unless Necessary, Gate Behind a Feature, Keep a Safe Fallback
+
+"Avoid `unsafe`" in this repository does **not** mean a blanket ban on every `unsafe` block.
+It means:
+
+- Prefer safe Rust whenever it meets the performance and correctness budget.
+- When `unsafe` is genuinely warranted (SIMD intrinsics, parallel BVH/tree refit, raw-pointer
+  hot loops, C FFI boundaries, or vendored crates such as `mid-parry`), document every block with
+  `// SAFETY:` (and every `unsafe fn` with `# Safety`).
+- Gate optional `unsafe` fast paths behind an explicit Cargo feature flag (or target `cfg`) and
+  keep a **safe fallback implementation** compiling and tested whenever that feature is disabled.
+- Any crate that legitimately contains `unsafe` opts in visibly with `#![allow(unsafe_code)]` at
+  its root (or tightly scoped `#[allow(unsafe_code)]` on the feature-gated module) so exceptions
+  stay explicit and auditable.
+
 ## 4. Debug and Release Builds
 
 Cargo's own `dev`/`release` profile defaults (unoptimized + debug assertions
