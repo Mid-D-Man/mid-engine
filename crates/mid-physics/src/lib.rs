@@ -1,37 +1,33 @@
-// crates/mid-physics/src/lib.rs
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/mid-physics.md, section "lib.rs"
+// ============================================================================
 //! `mid-physics` — Deterministic M1 rigid-body physics core for Mid Engine.
 //!
-//! # Architecture
-//! - Zero external dependencies beyond `mid-math` and `mid-geom`.
-//! - `#![forbid(unsafe_code)]` across the pure Rust simulation core.
-//! - Pluggable [`ContactSolver`] seam keeping the **TGS Soft vs PGS** Decision
-//!   Gate open for real benchmark data on target Android hardware (Exynos 850).
-//! - Scalar [`Real`] trait seam reserving a future fixed-point rollback backend
-//!   built on `mid-math::fixed` (`Fixed12` / `Fixed16`).
-//! - Cosmetic jiggle / 3D muscle bulge remains isolated in a separate
-//!   client-side `jiggle_core` crate and never enters deterministic gameplay ticks.
+//! Organized into domain subfolders:
+//! - [`math`] — `Real` scalar seam, `SimScalar`, and LWC origin shift (`DVec3::to_view_relative`).
+//! - [`body`] — `RigidBody`, `PhysicsMaterial`, inertia helpers, sleep state, and integration.
+//! - [`collision`] — `Collider`, `ColliderShape`, `WorldObb`, and narrowphase manifolds.
+//! - [`solver`] — `ContactSolver` Decision Gate trait, `PgsSolver`, `TgsSoftSolver`, and relaxation.
+//! - [`world`] — Zero-alloc fixed-timestep `PhysicsWorld` and `PhysicsStats`.
 //!
-//! # Wiring into `crates/mid-geom` before compiling
-//! 1. Copy `drafts/mid-geom/bvh.rs` -> `crates/mid-geom/src/d3/bvh.rs`.
-//! 2. Copy `drafts/mid-geom/obb.rs` -> `crates/mid-geom/src/d3/shapes/obb.rs`.
-//! 3. In `crates/mid-geom/src/d3/shapes/mod.rs`, add `pub mod obb; pub use obb::{OBB, capsule_intersects_aabb};`.
-//! 4. In `crates/mid-geom/src/d3/mod.rs`, add `pub mod bvh; pub use bvh::{BvhNode, DynamicBvh, NULL_NODE};`.
-//! 5. Re-export `DynamicBvh` and `OBB` from `crates/mid-geom/src/lib.rs`.
-//! 6. Run `cargo test -p mid-geom -p mid-physics`.
+//! Cosmetic jiggle and 3D muscle bulge remain isolated in a separate
+//! client-side `jiggle_core` crate and never enter deterministic gameplay ticks.
 
 #![forbid(unsafe_code)]
 
 pub mod body;
-pub mod collider;
-pub mod narrowphase;
-pub mod real;
+pub mod collision;
+pub mod math;
 pub mod solver;
 pub mod world;
 
 pub use body::{integrate, PhysicsMaterial, RigidBody};
-pub use collider::{Collider, ColliderShape, WorldObb};
-pub use narrowphase::{generate_manifold, ContactManifold, ContactPoint, MAX_MANIFOLD_POINTS};
-pub use real::{world_to_sim_origin, Real, SimScalar};
+pub use collision::{
+    generate_manifold, Collider, ColliderShape, ContactManifold, ContactPoint, WorldObb,
+    MAX_MANIFOLD_POINTS,
+};
+pub use math::{world_to_sim_origin, Real, SimScalar};
 pub use solver::{ContactSolver, PgsSolver, SolverConfig, TgsSoftSolver};
 pub use world::{PhysicsStats, PhysicsWorld};
 
@@ -97,7 +93,8 @@ mod tests {
                 Collider::box_half(Vec3::new(12.0, 0.5, 12.0)),
             );
             for i in 0..4 {
-                let mut box_body = RigidBody::new_dynamic(Vec3::new(0.0, 0.5 + i as f32 * 1.05, 0.0), 1.0);
+                let mut box_body =
+                    RigidBody::new_dynamic(Vec3::new(0.0, 0.5 + i as f32 * 1.05, 0.0), 1.0);
                 box_body.set_box_inertia(Vec3::splat(0.5));
                 world.add_body(box_body, Collider::box_half(Vec3::splat(0.5)));
             }
@@ -139,6 +136,15 @@ mod tests {
         }
         assert!(world.bodies()[1].sleeping, "resting ball should enter sleep");
         assert_eq!(world.stats().sleeping_bodies, 1);
+    }
+
+    #[test]
+    fn sim_scalar_and_lwc_shift_work() {
+        let s: SimScalar = 1.0;
+        let p = mid_math::DVec3::new(100_000.5, 2.0, -50.25);
+        let origin = mid_math::DVec3::new(100_000.0, 0.0, -50.0);
+        let rel = world_to_sim_origin(p, origin);
+        assert!((rel.x - 0.5 * s).abs() < 1e-4);
     }
 
     #[test]

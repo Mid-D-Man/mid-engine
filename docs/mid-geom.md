@@ -832,3 +832,29 @@ this fix.
 Also noticed while in this crate, unrelated to the fix: 3 unused-import
 warnings in `ffi.rs` (`Mat4`, `Vec2`, `Vec3`, `Frustum`) and in
 `d2/shapes/rect.rs` (`EPSILON`). Pre-existing, not touched here.
+
+---
+
+### `d3/bvh.rs` (M0 addition for `mid-physics`)
+
+Dynamic axis-aligned bounding-box tree (`DynamicBvh`, `BvhNode`, `NULL_NODE`) backing broadphase collision detection for `mid-physics` while remaining reusable for editor picking, culling, and spatial queries.
+
+Decisions:
+- Uses a flat `Vec<BvhNode>` arena with integer indices (`u32`, sentinel `NULL_NODE`) instead of heap-allocated pointers or `Box<Node>`, keeping memory contiguous and `#[forbid(unsafe_code)]`-friendly.
+- Stores fattened AABBs (`DEFAULT_AABB_MARGIN`, `DEFAULT_VELOCITY_MULTIPLIER`) so small per-frame displacements avoid redundant remove/reinsert churn.
+- `compute_overlap_pairs(&proxies, &mut stack, &mut pairs)` reuses caller-owned scratch vectors for zero-allocation broadphase updates.
+- Exported flat from `crates/mid-geom/src/lib.rs` as `BvhNode`, `DynamicBvh`, and `NULL_NODE`.
+
+Benchmarked against `parry3d::partitioning::Bvh` and `rstar::RTree` in `benches/physics-vs-crates/benches/vs_physics_crates.rs` (`broadphase_dynamic_overlap/{mid_geom_bvh,parry3d_bvh,rstar_rtree}/{256,1024}`).
+
+### `d3/shapes/obb.rs` (M0 addition for `mid-physics`)
+
+Oriented bounding box (`OBB`) primitive (`new`, `from_aabb`, `axes`, `corners`, `bounding_aabb`, `closest_point`) plus `capsule_intersects_aabb`.
+
+Decisions:
+- Kept inside `d3/shapes/` alongside `aabb.rs`, `sphere.rs`, and `capsule.rs`, and re-exported flat from `crates/mid-geom/src/lib.rs` (`OBB`, `capsule_intersects_aabb`).
+- Provides the shared geometric foundation consumed by `mid-physics::collision` narrowphase without duplicating shape math across crates.
+
+### M0 v2 packaging note
+
+Added the repository-standard `NOTICE` header to both `d3/bvh.rs` and `d3/shapes/obb.rs` and documented them here alongside the existing `mid-geom` history. No existing `mid-geom` exports were removed or renamed.

@@ -1,3 +1,7 @@
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/mid-geom.md, section "OBB and capsule_intersects_aabb (obb.rs)"
+// ============================================================================
 // crates/mid-geom/src/d3/shapes/obb.rs
 //! Oriented bounding box (OBB) for rotated rigid-body collision checks.
 //!

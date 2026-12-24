@@ -1,3 +1,7 @@
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/mid-geom.md, section "DynamicBvh (bvh.rs)"
+// ============================================================================
 // crates/mid-geom/src/d3/bvh.rs
 //! Dynamic AABB Bounding Volume Hierarchy (BVH) for broadphase collision
 //! detection and accelerated spatial queries.
