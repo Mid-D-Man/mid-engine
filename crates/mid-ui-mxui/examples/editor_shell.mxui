@@ -1,0 +1,140 @@
+// Brought to u by MidManStudio
+// Engine Editor Shell: nested Row/Column/Stack, fill weights, viewport overlays,
+// inspector prop rows, clipped console, hidden save toast, and rich text spans.
+@CONFIG(
+  version  -> "1.0.0"
+  author   -> "MidManStudio"
+  features -> "quickfuncs,enums,data"
+)
+
+@ENUMS(
+  UiKind   { Label, Button }
+  UiAnchor { TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight }
+  UiFlow   { Stack, Row, Column }
+)
+
+@QUICKFUNCS(
+  ~fill<object>(_w<float>) { return { fill = _w } }
+  ~box<object>(_id<string>, _anchor<enum>, _flow<enum>, _w, _h, _margin, _pad, _gap, _bg, _radius, _clip<bool>, _children<array>) {
+    return { id = _id, anchor = _anchor, flow = _flow, width = _w, height = _h, margin = _margin, padding = _pad, gap = _gap, background = _bg, radius = _radius, clip = _clip, children = _children }
+  }
+  ~h_box<object>(_id<string>, _anchor<enum>, _flow<enum>, _w, _h, _margin, _pad, _gap, _bg, _radius, _children<array>) {
+    return { id = _id, anchor = _anchor, flow = _flow, width = _w, height = _h, margin = _margin, padding = _pad, gap = _gap, background = _bg, radius = _radius, visible = false, children = _children }
+  }
+  ~btn<object>(_id<string>, _kind<enum>, _w, _h, _bg, _radius, _text<string>, _bind<string>) {
+    return { id = _id, kind = _kind, width = _w, height = _h, background = _bg, radius = _radius, text = _text, bind = _bind, interactive = true }
+  }
+  ~lbl<object>(_id<string>, _kind<enum>, _anchor<enum>, _align<enum>, _w, _h, _margin, _text<string>, _bind<string>) {
+    return { id = _id, kind = _kind, anchor = _anchor, align = _align, width = _w, height = _h, margin = _margin, text = _text, bind = _bind, interactive = false }
+  }
+  ~rich<object>(_id<string>, _anchor<enum>, _align<enum>, _w, _h, _pad, _spans<string>) {
+    return { id = _id, anchor = _anchor, align = _align, width = _w, height = _h, padding = _pad, spans = _spans }
+  }
+  ~prop_row<object>(_rid<string>, _kid<string>, _vid<string>, _kind<enum>, _anchor<enum>, _flow<enum>, _ka<enum>, _va<enum>, _key<string>, _val<string>, _bind<string>, _vbg) {
+    return {
+      id = _rid, anchor = _anchor, flow = _flow, width = { fill = 1.0 }, height = 26, gap = 6, padding = [4, 2],
+      children = [
+        { id = _kid, kind = _kind, align = _ka, width = { fill = 1.0 }, height = { fill = 1.0 }, text = _key },
+        { id = _vid, kind = _kind, align = _va, width = { fill = 1.4 }, height = { fill = 1.0 }, padding = [6, 2], background = _vbg, radius = 4, text = _val, bind = _bind, interactive = true }
+      ]
+    }
+  }
+  ~tp<object>(t<string>) { return { text = t } }
+  ~td<object>(t<string>) { return { text = t, style = "dim" } }
+  ~to<object>(t<string>) { return { text = t, style = "ok" } }
+  ~tw<object>(t<string>) { return { text = t, style = "warn" } }
+  ~te<object>(t<string>) { return { text = t, style = "err" } }
+  ~tb<object>(t<string>) { return { text = t, style = "strong" } }
+  ~ti<object>(t<string>) { return { text = t, style = "emph" } }
+  ~tt<object>(t<string>) { return { text = t, style = "title" } }
+  ~tc<object>(t<string>) { return { text = t, style = "code" } }
+)
+
+@DATA(
+  screen<string> = "editor_shell"
+
+  fonts::
+    { id = "ui",        source_raw = "DejaVuSans", bold = "ui_bold", italic = "ui_italic" },
+    { id = "ui_bold",   source_raw = "DejaVuSans-Bold" },
+    { id = "ui_italic", source_raw = "DejaVuSans-Oblique" }
+
+  styles::
+    { id = "title",  color = #E6EDF3, size = 15, bold = true },
+    { id = "dim",    color = #8B949E, scale = 0.85 },
+    { id = "ok",     color = #3FB950, bold = true },
+    { id = "warn",   color = #E3B341, underline = true },
+    { id = "err",    color = #FF7B72, highlight = #5C1A1AB3 },
+    { id = "strong", color = #E6EDF3, bold = true },
+    { id = "emph",   color = #C9D1D9, italic = true },
+    { id = "code",   color = #79C0FF, highlight = #1F3A5F99, scale = 0.9 }
+
+  root::
+    box("shell", UiAnchor.TopLeft, UiFlow.Column, fill(1.0), fill(1.0), 0, 0, 0, #0D1117, 0, false, [
+      box("toolbar", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 42, 0, [10, 6], 8, #161B22, 0, false, [
+        rich("brand", UiAnchor.Left, UiAnchor.Left, "fit", fill(1.0), [0, 4], "brand_text"),
+        box("tb_spacer", UiAnchor.Center, UiFlow.Stack, fill(1.0), fill(1.0), 0, 0, 0, #0000, 0, false, []),
+        btn("btn_3d", UiKind.Button, 42, 28, #2F81F7, 5, "3D", "editor_mode_3d"),
+        btn("btn_2d", UiKind.Button, 42, 28, #21262D, 5, "2D", "editor_mode_2d"),
+        btn("btn_play", UiKind.Button, 62, 28, #238636, 5, "Play", "editor_play"),
+        btn("btn_step", UiKind.Button, 54, 28, #21262D, 5, "Step", "editor_step")
+      ]),
+      box("workspace", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), fill(1.0), 0, [6, 6, 6, 6], 6, #0D1117, 0, false, [
+        box("hierarchy", UiAnchor.TopLeft, UiFlow.Column, 150, fill(1.0), 0, 8, 4, #161B22, 6, true, [
+          rich("hier_hdr", UiAnchor.TopLeft, UiAnchor.Left, fill(1.0), "fit", 2, "hier_title"),
+          btn("ent_root", UiKind.Button, fill(1.0), 26, #1F6FEB44, 4, "SceneRoot", "sel_root"),
+          btn("ent_cam", UiKind.Button, fill(1.0), 24, #21262D, 4, "Camera3D", "sel_cam"),
+          btn("ent_floor", UiKind.Button, fill(1.0), 24, #21262D, 4, "GroundPlane", "sel_floor"),
+          btn("ent_crate", UiKind.Button, fill(1.0), 24, #21262D, 4, "Crate_01", "sel_crate"),
+          btn("ent_ball", UiKind.Button, fill(1.0), 24, #21262D, 4, "Sphere_02", "sel_ball")
+        ]),
+        box("center_col", UiAnchor.TopLeft, UiFlow.Column, fill(2.2), fill(1.0), 0, 0, 6, #0000, 0, false, [
+          box("viewport", UiAnchor.TopLeft, UiFlow.Stack, fill(1.0), fill(2.0), 0, 8, 0, #0B1018, 6, true, [
+            rich("vp_center", UiAnchor.Center, UiAnchor.Center, "fit", "fit", 6, "vp_msg"),
+            box("vp_tl_badge", UiAnchor.TopLeft, UiFlow.Stack, "fit", "fit", 0, [6, 3], 0, #161B22CC, 4, false, [
+              rich("vp_tl_text", UiAnchor.Center, UiAnchor.Left, "fit", "fit", 0, "vp_stats")
+            ]),
+            lbl("vp_tr_badge", UiKind.Label, UiAnchor.TopRight, UiAnchor.Right, 92, 20, [0, 2, 4, 0], "60 Hz fixed", "vp_rate"),
+            lbl("vp_bl_hint", UiKind.Label, UiAnchor.BottomLeft, UiAnchor.Left, 150, 20, 2, "Orbit · Pinch Zoom", "vp_hint"),
+            box("vp_br_gizmo", UiAnchor.BottomRight, UiFlow.Row, "fit", "fit", 0, 4, 4, #161B22CC, 5, false, [
+              btn("gz_w", UiKind.Button, 28, 26, #30363D, 4, "W", "gizmo_move"),
+              btn("gz_e", UiKind.Button, 28, 26, #21262D, 4, "E", "gizmo_rot"),
+              btn("gz_r", UiKind.Button, 28, 26, #21262D, 4, "R", "gizmo_scale")
+            ]),
+            h_box("save_toast", UiAnchor.Top, UiFlow.Stack, 160, 28, [0, 8, 0, 0], 4, 0, #238636E6, 6, [
+              lbl("toast_lbl", UiKind.Label, UiAnchor.Center, UiAnchor.Center, fill(1.0), fill(1.0), 0, "Scene saved", "toast_msg")
+            ])
+          ]),
+          box("console", UiAnchor.TopLeft, UiFlow.Column, fill(1.0), fill(1.0), 0, [8, 6], 3, #12171F, 6, true, [
+            rich("con_hdr", UiAnchor.TopLeft, UiAnchor.Left, fill(1.0), "fit", 0, "con_title"),
+            rich("con_l1", UiAnchor.TopLeft, UiAnchor.Left, fill(1.0), "fit", 0, "log_1"),
+            rich("con_l2", UiAnchor.TopLeft, UiAnchor.Left, fill(1.0), "fit", 0, "log_2"),
+            rich("con_l3", UiAnchor.TopLeft, UiAnchor.Left, fill(1.0), "fit", 0, "log_3")
+          ])
+        ]),
+        box("inspector", UiAnchor.TopLeft, UiFlow.Column, fill(1.0), fill(1.0), 0, 8, 5, #161B22, 6, true, [
+          rich("insp_hdr", UiAnchor.TopLeft, UiAnchor.Left, fill(1.0), "fit", 2, "insp_title"),
+          prop_row("r_px", "k_px", "v_px", UiKind.Label, UiAnchor.TopLeft, UiFlow.Row, UiAnchor.Left, UiAnchor.Right, "pos.x", "0.00", "insp_px", #0D1117),
+          prop_row("r_py", "k_py", "v_py", UiKind.Label, UiAnchor.TopLeft, UiFlow.Row, UiAnchor.Left, UiAnchor.Right, "pos.y", "4.50", "insp_py", #0D1117),
+          prop_row("r_pz", "k_pz", "v_pz", UiKind.Label, UiAnchor.TopLeft, UiFlow.Row, UiAnchor.Left, UiAnchor.Right, "pos.z", "-1.25", "insp_pz", #0D1117),
+          prop_row("r_m",  "k_m",  "v_m",  UiKind.Label, UiAnchor.TopLeft, UiFlow.Row, UiAnchor.Left, UiAnchor.Right, "mass", "12.0 kg", "insp_m", #0D1117),
+          prop_row("r_im", "k_im", "v_im", UiKind.Label, UiAnchor.TopLeft, UiFlow.Row, UiAnchor.Left, UiAnchor.Right, "inv_mass", "0.0833", "insp_im", #0D1117),
+          btn("btn_add", UiKind.Button, fill(1.0), 28, #21262D, 5, "+ Component", "insp_add")
+        ])
+      ]),
+      box("statusbar", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 24, 0, [10, 2], 12, #161B22, 0, false, [
+        rich("sb_left", UiAnchor.Left, UiAnchor.Left, fill(1.0), fill(1.0), 0, "status_left"),
+        lbl("sb_right", UiKind.Label, UiAnchor.Right, UiAnchor.Right, 160, fill(1.0), 0, "mid-physics · linear", "status_right")
+      ])
+    ])
+
+  brand_text::  tt("Mid "), to("Editor")
+  hier_title::  td("HIERARCHY")
+  insp_title::  td("INSPECTOR")
+  con_title::   td("CONSOLE")
+  vp_stats::    to("ECS "), tp("5 entities · "), tc("128 Hz net")
+  vp_msg::      ti("Viewport "), td("(wireframe + grid)")
+  log_1::       to("[INFO] "), tp("Loaded "), tc("editor_shell.mxui")
+  log_2::       tw("[WARN] "), tp("OBB broadphase deferred in "), tc("mid-physics")
+  log_3::       te("[ERR]"), tp(" Zero mass rejected by "), tc("new_dynamic")
+  status_left:: tb("Edit Mode "), td("· "), to("Ready")
+)
