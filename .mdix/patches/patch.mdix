@@ -12,8 +12,13 @@
 )
 
 @DATA(
+  // Removes obsolete v1 flat files under crates/mid-physics/src/ after
+  // migrating to the v2 subfolder layout (math/, body/, collision/, solver/, world/).
   delete_files::
-    delete_file("crates/mid-ecs/src/diag_inline.rs")
-    delete_file("crates/mid-ecs/src/diag_query2_unchecked.rs")
-    delete_file(".github/mid-ecs-ffi-test-template.html")
+    delete_file("crates/mid-physics/src/real.rs")
+    delete_file("crates/mid-physics/src/body.rs")
+    delete_file("crates/mid-physics/src/collider.rs")
+    delete_file("crates/mid-physics/src/narrowphase.rs")
+    delete_file("crates/mid-physics/src/solver.rs")
+    delete_file("crates/mid-physics/src/world.rs")
 )
