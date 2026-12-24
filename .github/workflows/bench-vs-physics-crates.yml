@@ -158,19 +158,46 @@ jobs:
               python3 scripts/bench_physics_vs_crates.py report avian bench-vs-avian-raw.txt
             fi
             echo ""
+            if [ "${OUT_DEBUG}" != "success" ] && [ -f test-physics-debug-raw.txt ]; then
+              echo "<details open><summary>Debug test failure output (tail 120 lines)</summary>"
+              echo ""
+              echo '```'
+              tail -n 120 test-physics-debug-raw.txt | head -c 200000
+              echo '```'
+              echo ""
+              echo "</details>"
+            fi
+            if [ "${OUT_REL}" != "success" ] && [ -f test-physics-release-raw.txt ]; then
+              echo "<details open><summary>Release test failure output (tail 120 lines)</summary>"
+              echo ""
+              echo '```'
+              tail -n 120 test-physics-release-raw.txt | head -c 200000
+              echo '```'
+              echo ""
+              echo "</details>"
+            fi
             echo "<details><summary>Raw bench output (build warnings stripped, capped at 900 KB)</summary>"
             echo ""
             echo '```'
             if [ -f bench-vs-physics-crates-raw.txt ] && grep -q 'Finished `bench' bench-vs-physics-crates-raw.txt; then
               awk '/Finished `bench/{f=1} f' bench-vs-physics-crates-raw.txt | head -c 900000
             elif [ -f bench-vs-physics-crates-raw.txt ]; then
-              head -c 900000 bench-vs-physics-crates-raw.txt
+              tail -n 160 bench-vs-physics-crates-raw.txt | head -c 900000
             else
               echo "(no bench log produced)"
             fi
             echo '```'
             echo ""
             echo "</details>"
+            if [ "${INC_AVIAN}" = "true" ] && [ "${OUT_AVIAN}" != "success" ] && [ -f bench-vs-avian-raw.txt ]; then
+              echo "<details open><summary>Avian3D bench failure output (tail 120 lines)</summary>"
+              echo ""
+              echo '```'
+              tail -n 120 bench-vs-avian-raw.txt | head -c 200000
+              echo '```'
+              echo ""
+              echo "</details>"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload artifacts
@@ -202,9 +229,19 @@ jobs:
               status=1
             fi
           done
+          if [ "$OUT_VS" != "success" ] && [ -f bench-vs-physics-crates-raw.txt ]; then
+            echo "--- tail of bench-vs-physics-crates-raw.txt ---"
+            tail -n 80 bench-vs-physics-crates-raw.txt
+          fi
           python3 scripts/bench_physics_vs_crates.py check vs bench-vs-physics-crates-raw.txt || status=1
           if [ "$INC_AVIAN" = "true" ]; then
-            if [ "$OUT_AVIAN" != "success" ]; then status=1; fi
+            if [ "$OUT_AVIAN" != "success" ]; then
+              status=1
+              if [ -f bench-vs-avian-raw.txt ]; then
+                echo "--- tail of bench-vs-avian-raw.txt ---"
+                tail -n 80 bench-vs-avian-raw.txt
+              fi
+            fi
             python3 scripts/bench_physics_vs_crates.py check avian bench-vs-avian-raw.txt || status=1
           fi
           exit "$status"
