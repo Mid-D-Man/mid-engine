@@ -1,37 +1,61 @@
 <p align="center">
-  <img src="https://parry.rs/img/logo_parry.svg" alt="crates.io" height="200px">
-</p>
-<p align="center">
-    <a href="https://discord.gg/vt9DJSW">
-        <img src="https://img.shields.io/discord/507548572338880513.svg?logo=discord&colorB=7289DA">
-    </a>
-    <a href="https://crates.io/crates/parry2d">
-         <img src="https://img.shields.io/crates/v/parry2d.svg?style=flat-square" alt="crates.io">
-    </a>
-    <a href="https://crates.io/crates/parry3d">
-         <img src="https://img.shields.io/crates/v/parry3d.svg?style=flat-square" alt="crates.io">
-    </a>
+  <img src="assets/logo.svg" alt="Mid Engine logo" width="256">
 </p>
 
------
+# Mid Engine
 
-<p align = "center">
-    <strong>
-        <a href="http://docs.rs/parry2d">2D Documentation</a> | <a href="http://docs.rs/parry3d">3D Documentation</a> | <a href="http://parry.rs">User Guide</a>
-    </strong>
-</p>
+> The Middle Man — Modular Engine Toolkit
 
------
+Traditional monolithic engines hide their internals behind layers of abstraction and bloated UI, while others demand unlimited hardware just to render a basic scene. Mid Engine is built for unhinged engineering—providing a modular, high-speed toolkit for developers who want complete control over their hardware stack.
 
-## What is Parry?
+It serves as a true "Middle Man," providing an ecosystem where every crate is FFI-compatible out of the box and built with as few external dependencies as possible. Whether you are assembling a sovereign engine or injecting core modules into an existing C++/C# environment via raw pointers, Mid Engine is designed to get out of your way and let the hardware eat.
 
-**Parry** is a set 2 and 3-dimensional geometric and collision detection libraries.
-These libraries are `parry2d`, `parry3d`, `parry2d-f64`, and `parry3d-f64`. They are written with the Rust
-programming language, by the [Dimforge](https://dimforge.com) organization. It is forever free
-and open-source! We regularly give updates about our progress on [our blog](https://www.dimforge.com/blog).
+---
 
-## Resources and discussions
-- [Dimforge](https://dimforge.com): See all the open-source projects we are working on! Follow our announcements
-  on our [blog](https://www.dimforge.com/blog).
-- [User guide](https://www.parry.rs/docs/): (WIP) Learn to use Parry in your project by reading the official User Guide.
-- [Discord](https://discord.gg/vt9DJSW): Come chat with us, get help, suggest features, on Discord!
+## 📦 Crates
+
+| Crate | Role | Status |
+|---|---|---|
+| `mid-common` | Shared types and traits | 🟡 In progress |
+| `mid-alloc` / `mid-arena` | Arena allocation and custom memory layout management | 🟡 In progress |
+| `mid-log` | Non-blocking tiered logger utilizing a lock-free ring buffer | 🟢 Done (Needs optimization) |
+| `mid-math` | SIMD-optimized numerics featuring strictly 16-byte aligned `#[repr(C)]` primitives | 🟢 Done (Needs second pass) |
+| `mid-net` | Reliable UDP + DixScript transport core | 🟡 In progress (Awaiting ECS integration) |
+| `mid-ecs` | Data-oriented Entity Component System utilizing Archetype and Sparse Set layouts | 🔵 Planned |
+| `mid-geom` | BVH, Delaunay, convex hull, mesh ops | 🔵 Planned |
+| `mid-trace` | Distributed tracing | 🔵 Planned |
+| `mdix-compiler`| DixScript (`.mdix`) schema compiler handling encryption and asset embedding | 🟡 In progress |
+
+## ⚡ Performance Targets
+
+| System | Frequency | Budget |
+|---|---|---|
+| Network tick | 128 Hz | 7.8 ms |
+| Physics | 60 Hz | 16.6 ms |
+| Max entities | 100 000+ per core | — |
+
+## 🚀 Getting Started
+
+```bash
+cargo build
+cargo test
+cargo test --release
+cargo run --example headless-server
+
+🛠️ Design Mandates
+ * Multiplayer-first — Network sync is baked into the ECS from day one, rather than being bolted on later.
+ * FFI-ready — Every crate exposes a strict #[repr(C)] FFI boundary to act as a cross-language "Middle Man".
+ * Zero hidden abstractions — If you need to understand the memory layout, you can read the code directly.
+ * Profile before optimize — Every performance claim cites a [RELEASE] build number, benchmarked to run natively even on legacy target hardware.
+🏗️ Crate Dependency Order
+mid-math        (no engine deps — pure math foundation)
+mid-common      (uses mid-math — shared traits and error types)
+mid-log         (uses mid-common)
+mid-trace       (uses mid-common)
+mid-geom        (uses mid-math — geometric algorithms)
+mid-ecs         (uses mid-math, mid-common)
+mid-net         (uses mid-math, mid-common)
+mid-physics     (uses mid-math, mid-geom)
+mid-anim        (uses mid-math, mid-ecs)
+
+See docs/ for architecture details and packets/ for DixScript packet definitions.
