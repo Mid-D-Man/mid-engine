@@ -1,0 +1,119 @@
+// Brought to u by MidManStudio
+// RPG Inventory & Crafting Matrix: 4x3 QuickFunc slot grid, shared span keys,
+// mixed fixed/fit/fill columns, clipped preview card, and aligned stat rows.
+@CONFIG(
+  version  -> "1.0.0"
+  author   -> "MidManStudio"
+  features -> "quickfuncs,enums,data"
+)
+
+@ENUMS(
+  UiKind   { Label, Button }
+  UiAnchor { TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight }
+  UiFlow   { Stack, Row, Column }
+)
+
+@QUICKFUNCS(
+  ~fill<object>(_w<float>) { return { fill = _w } }
+  ~box<object>(_id<string>, _anchor<enum>, _flow<enum>, _w, _h, _margin, _pad, _gap, _bg, _radius, _clip<bool>, _children<array>) {
+    return { id = _id, anchor = _anchor, flow = _flow, width = _w, height = _h, margin = _margin, padding = _pad, gap = _gap, background = _bg, radius = _radius, clip = _clip, children = _children }
+  }
+  ~btn<object>(_id<string>, _kind<enum>, _w, _h, _bg, _radius, _text<string>, _bind<string>) {
+    return { id = _id, kind = _kind, width = _w, height = _h, background = _bg, radius = _radius, text = _text, bind = _bind, interactive = true }
+  }
+  ~rich<object>(_id<string>, _anchor<enum>, _align<enum>, _w, _h, _pad, _spans<string>) {
+    return { id = _id, anchor = _anchor, align = _align, width = _w, height = _h, padding = _pad, spans = _spans }
+  }
+  ~slot<object>(_id<string>, _kind<enum>, _anchor<enum>, _bg, _label<string>, _bind<string>) {
+    return { id = _id, kind = _kind, anchor = _anchor, width = { fill = 1.0 }, height = 62, background = _bg, radius = 6, text = _label, bind = _bind, interactive = true }
+  }
+  ~stat_row<object>(_rid<string>, _kid<string>, _vid<string>, _kind<enum>, _flow<enum>, _ka<enum>, _va<enum>, _k<string>, _v<string>) {
+    return {
+      id = _rid, flow = _flow, width = { fill = 1.0 }, height = 22, gap = 6,
+      children = [
+        { id = _kid, kind = _kind, align = _ka, width = { fill = 1.0 }, height = { fill = 1.0 }, text = _k },
+        { id = _vid, kind = _kind, align = _va, width = 68, height = { fill = 1.0 }, text = _v }
+      ]
+    }
+  }
+  ~tp<object>(t<string>) { return { text = t } }
+  ~td<object>(t<string>) { return { text = t, style = "dim" } }
+  ~tg<object>(t<string>) { return { text = t, style = "gold" } }
+  ~tr<object>(t<string>) { return { text = t, style = "rare" } }
+  ~to<object>(t<string>) { return { text = t, style = "stat_up" } }
+  ~ts<object>(t<string>) { return { text = t, style = "struck" } }
+  ~th<object>(t<string>) { return { text = t, style = "hdr" } }
+)
+
+@DATA(
+  screen<string> = "inventory_matrix"
+
+  fonts::
+    { id = "ui",        source_raw = "DejaVuSans", bold = "ui_bold", italic = "ui_italic" },
+    { id = "ui_bold",   source_raw = "DejaVuSans-Bold" },
+    { id = "ui_italic", source_raw = "DejaVuSans-Oblique" }
+
+  styles::
+    { id = "hdr",     color = #E6EDF3, size = 15, bold = true },
+    { id = "dim",     color = #8B949E, scale = 0.85 },
+    { id = "gold",    color = #FFC040, bold = true },
+    { id = "rare",    color = #A371F7, bold = true, italic = true },
+    { id = "stat_up", color = #3FB950, bold = true },
+    { id = "struck",  color = #8B949E, strike = true }
+
+  root::
+    box("inv_root", UiAnchor.Center, UiFlow.Column, 640, 390, 0, 14, 10, #161B22, 10, true, [
+      box("inv_hdr", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 30, 0, 0, 8, #0000, 0, false, [
+        rich("inv_title", UiAnchor.Left, UiAnchor.Left, fill(1.0), "fit", 0, "hdr_text"),
+        rich("inv_gold", UiAnchor.Right, UiAnchor.Right, "fit", "fit", 2, "gold_text")
+      ]),
+      box("inv_body", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), fill(1.0), 0, 0, 12, #0000, 0, false, [
+        box("grid_col", UiAnchor.TopLeft, UiFlow.Column, fill(1.7), fill(1.0), 0, 8, 8, #0D1117, 8, false, [
+          box("row_0", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 62, 0, 0, 8, #0000, 0, false, [
+            slot("s_00", UiKind.Button, UiAnchor.Center, #2A1F3D, "Blade*", "slot_0"),
+            slot("s_01", UiKind.Button, UiAnchor.Center, #1F2937, "Shield", "slot_1"),
+            slot("s_02", UiKind.Button, UiAnchor.Center, #1F2937, "Potion x4", "slot_2"),
+            slot("s_03", UiKind.Button, UiAnchor.Center, #1F2937, "Torch", "slot_3")
+          ]),
+          box("row_1", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 62, 0, 0, 8, #0000, 0, false, [
+            slot("s_10", UiKind.Button, UiAnchor.Center, #1F2937, "Iron x12", "slot_4"),
+            slot("s_11", UiKind.Button, UiAnchor.Center, #1F2937, "Rope", "slot_5"),
+            slot("s_12", UiKind.Button, UiAnchor.Center, #161B22, "", "slot_6"),
+            slot("s_13", UiKind.Button, UiAnchor.Center, #161B22, "", "slot_7")
+          ]),
+          box("row_2", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 62, 0, 0, 8, #0000, 0, false, [
+            slot("s_20", UiKind.Button, UiAnchor.Center, #161B22, "", "slot_8"),
+            slot("s_21", UiKind.Button, UiAnchor.Center, #161B22, "", "slot_9"),
+            slot("s_22", UiKind.Button, UiAnchor.Center, #12151C, "LOCK", "slot_10"),
+            slot("s_23", UiKind.Button, UiAnchor.Center, #12151C, "LOCK", "slot_11")
+          ]),
+          box("shared_notes", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), "fit", [0, 4, 0, 0], 4, 12, #0000, 0, false, [
+            rich("note_empty", UiAnchor.Left, UiAnchor.Left, "fit", "fit", 0, "empty_tip"),
+            rich("note_lock", UiAnchor.Right, UiAnchor.Right, "fit", "fit", 0, "locked_tip")
+          ])
+        ]),
+        box("detail_card", UiAnchor.TopLeft, UiFlow.Column, fill(1.0), fill(1.0), 0, 12, 8, #0D1117, 8, true, [
+          rich("item_name", UiAnchor.TopLeft, UiAnchor.Left, fill(1.0), "fit", 0, "sel_name"),
+          rich("item_desc", UiAnchor.TopLeft, UiAnchor.Left, fill(1.0), "fit", 0, "sel_desc"),
+          box("divider", UiAnchor.TopLeft, UiFlow.Stack, fill(1.0), 1, [0, 2], 0, 0, #30363D, 0, false, []),
+          stat_row("sr_dmg", "sk_dmg", "sv_dmg", UiKind.Label, UiFlow.Row, UiAnchor.Left, UiAnchor.Right, "Attack", "+48"),
+          stat_row("sr_spd", "sk_spd", "sv_spd", UiKind.Label, UiFlow.Row, UiAnchor.Left, UiAnchor.Right, "Speed", "1.35x"),
+          stat_row("sr_wgt", "sk_wgt", "sv_wgt", UiKind.Label, UiFlow.Row, UiAnchor.Left, UiAnchor.Right, "Weight", "3.2 kg"),
+          rich("upgrade_tip", UiAnchor.TopLeft, UiAnchor.Left, fill(1.0), "fit", 0, "upgrade_text"),
+          box("card_spacer", UiAnchor.Center, UiFlow.Stack, fill(1.0), fill(1.0), 0, 0, 0, #0000, 0, false, []),
+          box("actions", UiAnchor.TopLeft, UiFlow.Row, fill(1.0), 32, 0, 0, 8, #0000, 0, false, [
+            btn("btn_equip", UiKind.Button, fill(1.0), 32, #238636, 6, "Equip", "inv_equip"),
+            btn("btn_drop", UiKind.Button, 76, 32, #30363D, 6, "Drop", "inv_drop")
+          ])
+        ])
+      ])
+    ])
+
+  hdr_text::     th("Inventory "), td("(10 / 12)")
+  gold_text::    tg("2,450 g")
+  empty_tip::    td("4 empty slots")
+  locked_tip::   td("2 slots locked")
+  sel_name::     tr("Astral Blade")
+  sel_desc::     tp("Light alloy edge forged for "), to("fast combos"), tp(". Wraps cleanly inside the detail card with clipping enabled.")
+  upgrade_text:: td("Damage "), ts("34"), tp(" -> "), to("48")
+)
