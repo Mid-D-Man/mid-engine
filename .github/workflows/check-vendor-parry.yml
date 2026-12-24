@@ -1,9 +1,11 @@
 # .github/workflows/check-vendor-parry.yml
 #
 # Checks crates/mid-parry (or vendor/parry before rename) using a minimal
-# feature set (--no-default-features --features "dim3,f32,std") so optional
-# deps like spade, serde, rkyv, encase, obj, rayon, rstar, and bytemuck are
-# excluded from the baseline compile.
+# feature set (--no-default-features --features "dim3,f32,std,alloc") so optional
+# deps like spade, serde, rkyv, encase, obj, rayon, and bytemuck are excluded
+# from the baseline compile. (`alloc` enables `glamx/approx`, which parry3d's
+# own mass_properties unit tests require; upstream only got it transitively via
+# default feature `spade`.)
 #
 # DO NOT pack this .yml file inside any mdix-scaffold tarball.
 # Place directly at .github/workflows/check-vendor-parry.yml.
@@ -104,7 +106,7 @@ jobs:
         run: |
           set -o pipefail
           cargo check --manifest-path "${ROOT}/Cargo.toml" \
-            -p parry3d --no-default-features --features "dim3,f32,std" \
+            -p parry3d --no-default-features --features "dim3,f32,std,alloc" \
             --color=never 2>&1 | tee mid-parry-check.txt
 
       - name: Cargo test parry3d --lib (minimal features)
@@ -116,7 +118,7 @@ jobs:
         run: |
           set -o pipefail
           cargo test --manifest-path "${ROOT}/Cargo.toml" \
-            -p parry3d --lib --no-default-features --features "dim3,f32,std" \
+            -p parry3d --lib --no-default-features --features "dim3,f32,std,alloc" \
             --color=never 2>&1 | tee mid-parry-test.txt
 
       - name: Publish summary & gate
@@ -127,7 +129,7 @@ jobs:
           RUN_TESTS: ${{ inputs.run_tests }}
         run: |
           {
-            echo "### Build & Test Status (minimal features: \`dim3,f32,std\`)"
+            echo "### Build & Test Status (minimal features: \`dim3,f32,std,alloc\`)"
             echo ""
             echo "| Step | Outcome |"
             echo "|---|---|"
