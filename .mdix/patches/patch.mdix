@@ -1,4 +1,11 @@
 // Brought to u by MidManStudio
+// Target path: .mdix/patches/patch-mid-parry-rename-cleanup.mdix
+//
+// Pass order in mdix-scaffold generate_structure.py:
+//   PASS 2a: delete_files:: runs FIRST (while still at vendor/parry/...)
+//   PASS 2c: move_files::   runs AFTER (moves vendor/parry -> crates/mid-parry)
+//
+// Keeps LICENSE (Apache-2.0 legal requirement) and VENDOR_INFO.md (upstream SHA audit).
 
 @CONFIG(
   version  -> "1.0.0"
@@ -9,16 +16,24 @@
   ~delete_file<object>(_path) {
     return { path = _path }
   }
+  ~move_file<object>(_from, _to) {
+    return { from_path = _from, to_path = _to }
+  }
 )
 
 @DATA(
-  // Removes obsolete v1 flat files under crates/mid-physics/src/ after
-  // migrating to the v2 subfolder layout (math/, body/, collision/, solver/, world/).
   delete_files::
-    delete_file("crates/mid-physics/src/real.rs")
-    delete_file("crates/mid-physics/src/body.rs")
-    delete_file("crates/mid-physics/src/collider.rs")
-    delete_file("crates/mid-physics/src/narrowphase.rs")
-    delete_file("crates/mid-physics/src/solver.rs")
-    delete_file("crates/mid-physics/src/world.rs")
+    delete_file("vendor/parry/ARCHITECTURE.md")
+    delete_file("vendor/parry/CHANGELOG.md")
+    delete_file("vendor/parry/CODE_OF_CONDUCT.md")
+    delete_file("vendor/parry/CONTRIBUTING.md")
+    delete_file("vendor/parry/Claude.md")
+    delete_file("vendor/parry/README.md")
+    delete_file("vendor/parry/publish.sh")
+    delete_file("vendor/parry/run_visual_examples.sh")
+    delete_file("vendor/parry/rustfmt.toml")
+    delete_file("vendor/parry/write_examples.sh")
+
+  move_files::
+    move_file("vendor/parry", "crates/mid-parry")
 )
