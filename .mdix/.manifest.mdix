@@ -1,21 +1,21 @@
 @CONFIG(
   version    -> "1.0.0"
-  generated  -> "2026-12-24T14:58:09Z"
+  generated  -> "2026-12-24T16:37:59Z"
   debug_mode -> "off"
 )
 
 @DATA(
   template      = ".mdix/patches/patch.mdix"
-  template_hash = "e2893aa94805"
-  last_run      = "2026-12-24T14:58:09Z"
+  template_hash = "11fe84be91f2"
+  last_run      = "2026-12-24T16:37:59Z"
   new_this_run  = 0
   overridden    = 0
   skipped       = 0
-  deleted       = 6
+  deleted       = 9
   renamed       = 0
-  moved         = 0
+  moved         = 1
   updated       = 0
 
   created_files::
-    
+    "crates/mid-parry"
 )
