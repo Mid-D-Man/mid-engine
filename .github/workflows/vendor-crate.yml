@@ -1,0 +1,330 @@
+# .github/workflows/vendor-crate.yml
+#
+# Reusable workflow to vendor an open-source crate/repository into Mid Engine
+# for incremental refactoring, optimization, and FFI wrapping.
+#
+# Pre-filled defaults point at dimforge/parry -> vendor/parry, but you can
+# reuse this workflow for any https:// git repository and subpath.
+#
+# DO NOT pack this .yml file inside any mdix-scaffold tarball.
+# Place directly at .github/workflows/vendor-crate.yml.
+#
+# Run: Actions -> "Vendor External Crate Source" -> Run workflow
+
+name: Vendor External Crate Source
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_url:
+        description: 'Upstream https:// git repository URL to clone'
+        required: true
+        default: 'https://github.com/dimforge/parry'
+      git_ref:
+        description: 'Upstream branch, tag, or commit SHA (pin a tag/SHA for reproducibility)'
+        required: true
+        default: 'main'
+      source_subpath:
+        description: 'Subpath inside upstream repo to copy ("." for whole repo, e.g. "src" or "crates/parry3d")'
+        required: true
+        default: '.'
+      dest_dir:
+        description: 'Destination directory inside this repository (relative, e.g. "vendor/parry" or "crates/mid-parry")'
+        required: true
+        default: 'vendor/parry'
+      copy_license_files:
+        description: 'Auto-copy upstream root LICENSE*/NOTICE*/COPYRIGHT* files into dest_dir'
+        required: false
+        type: choice
+        default: 'true'
+        options:
+          - 'true'
+          - 'false'
+      strip_extras:
+        description: 'Strip upstream CI workflows (.github), *.yml/*.yaml, examples, assets, target, editor files'
+        required: false
+        type: choice
+        default: 'true'
+        options:
+          - 'true'
+          - 'false'
+      commit_mode:
+        description: 'How to deliver the vendored files (default is safe preview + downloadable tarball artifact)'
+        required: false
+        type: choice
+        default: 'dry_run_artifact'
+        options:
+          - 'dry_run_artifact'
+          - 'commit_branch'
+          - 'commit_current_branch'
+
+permissions:
+  contents: write
+
+jobs:
+  vendor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout Mid Engine
+        uses: actions/checkout@v4
+
+      - name: Validate inputs
+        id: validate
+        env:
+          REPO_URL: ${{ inputs.repo_url }}
+          GIT_REF: ${{ inputs.git_ref }}
+          SRC_SUB: ${{ inputs.source_subpath }}
+          DEST_DIR: ${{ inputs.dest_dir }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+
+          repo = os.environ["REPO_URL"].strip()
+          ref = os.environ["GIT_REF"].strip()
+          src_sub = os.environ["SRC_SUB"].strip().rstrip("/") or "."
+          dest = os.environ["DEST_DIR"].strip().rstrip("/")
+
+          if not re.match(r"^https://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=-]+$", repo):
+              sys.exit(f"Invalid repo_url (must be https://): {repo}")
+          if not ref or ref.startswith("-") or re.search(r"[\s;&|`$]", ref):
+              sys.exit(f"Invalid git_ref: {ref}")
+
+          for label, p in (("source_subpath", src_sub), ("dest_dir", dest)):
+              if p.startswith("/") or "\\" in p or ".." in pathlib.PurePosixPath(p).parts:
+                  sys.exit(f"Unsafe {label}: {p}")
+
+          if not dest or dest == ".":
+              sys.exit("dest_dir cannot be empty or '.'")
+          top = pathlib.PurePosixPath(dest).parts[0]
+          if top in (".git", ".github"):
+              sys.exit(f"dest_dir cannot target {top}")
+
+          slug = re.sub(r"[^a-z0-9]+", "-", pathlib.PurePosixPath(dest).name.lower()).strip("-") or "crate"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"src_sub={src_sub}\n")
+              f.write(f"dest_dir={dest}\n")
+              f.write(f"slug={slug}\n")
+          print(f"Validated: {repo}@{ref}:{src_sub} -> {dest}")
+          PY
+
+      - name: Clone upstream repository
+        id: clone
+        env:
+          REPO_URL: ${{ inputs.repo_url }}
+          GIT_REF: ${{ inputs.git_ref }}
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/upstream-vendor
+          git clone --depth 1 --branch "${GIT_REF}" "${REPO_URL}" /tmp/upstream-vendor \
+            || (git clone "${REPO_URL}" /tmp/upstream-vendor && git -C /tmp/upstream-vendor checkout --detach "${GIT_REF}")
+          sha="$(git -C /tmp/upstream-vendor rev-parse HEAD)"
+          short_sha="${sha:0:8}"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
+          echo "Cloned commit: ${sha}"
+
+      - name: Copy source, preserve license, strip extras, and write VENDOR_INFO.md
+        id: copy
+        env:
+          REPO_URL: ${{ inputs.repo_url }}
+          GIT_REF: ${{ inputs.git_ref }}
+          RESOLVED_SHA: ${{ steps.clone.outputs.sha }}
+          SRC_SUB: ${{ steps.validate.outputs.src_sub }}
+          DEST_DIR: ${{ steps.validate.outputs.dest_dir }}
+          COPY_LIC: ${{ inputs.copy_license_files }}
+          STRIP_EXTRAS: ${{ inputs.strip_extras }}
+        run: |
+          python3 - <<'PY'
+          import datetime, os, pathlib, re, shutil, sys
+
+          up = pathlib.Path("/tmp/upstream-vendor")
+          src_sub = os.environ["SRC_SUB"]
+          src = up if src_sub == "." else up / src_sub
+          if not src.exists():
+              sys.exit(f"source_subpath does not exist in upstream repo: {src_sub}")
+
+          dest = pathlib.Path(os.environ["DEST_DIR"])
+          copy_lic = os.environ["COPY_LIC"] == "true"
+          strip_extras = os.environ["STRIP_EXTRAS"] == "true"
+
+          if dest.exists():
+              shutil.rmtree(dest)
+          dest.mkdir(parents=True, exist_ok=True)
+
+          # Always skip .git and .github so upstream workflows never run here.
+          skip_dirs = {".git", ".github"}
+          if strip_extras:
+              skip_dirs |= {"target", "examples", "assets", ".vscode", ".idea", "node_modules"}
+
+          copied_files = 0
+          skipped_yaml = 0
+          for root, dirs, files in os.walk(src):
+              dirs[:] = sorted(d for d in dirs if d not in skip_dirs)
+              rel_root = pathlib.Path(root).relative_to(src)
+              for fname in sorted(files):
+                  fpath = pathlib.Path(root) / fname
+                  if fpath.is_symlink():
+                      continue
+                  if strip_extras and fname.endswith((".yml", ".yaml")):
+                      skipped_yaml += 1
+                      continue
+                  if strip_extras and fname in (".gitignore", ".gitattributes", ".gitmodules", ".DS_Store"):
+                      continue
+                  target = dest / rel_root / fname
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(fpath, target)
+                  copied_files += 1
+
+          copied_licenses = []
+          if copy_lic:
+              for p in sorted(up.iterdir()):
+                  if p.is_file() and re.match(r"^(LICENSE|NOTICE|COPYRIGHT|COPYING)", p.name, re.I):
+                      out = dest / p.name
+                      if not out.exists():
+                          shutil.copy2(p, out)
+                      copied_licenses.append(p.name)
+
+          # Audit vendored tree
+          rs_files = sorted(dest.rglob("*.rs"))
+          total_lines = 0
+          unsafe_hits = []
+          for p in rs_files:
+              lines = p.read_text(errors="replace").splitlines()
+              total_lines += len(lines)
+              for idx, line in enumerate(lines, 1):
+                  if "unsafe " in line or "unsafe{" in line:
+                      unsafe_hits.append(f"{p.relative_to(dest)}:{idx}: {line.strip()[:120]}")
+
+          # Extract basic package metadata if Cargo.toml is present
+          cargo_meta = []
+          for candidate in [dest / "Cargo.toml", up / "Cargo.toml"]:
+              if candidate.is_file():
+                  txt = candidate.read_text(errors="replace")
+                  for key in ("name", "version", "edition", "license", "rust-version"):
+                      m = re.search(rf'^\s*{re.escape(key)}\s*=\s*"([^"]+)"', txt, re.M)
+                      if m:
+                          cargo_meta.append(f"- `{key}` = `{m.group(1)}` (from `{candidate.name}`)")
+                  if cargo_meta:
+                      break
+
+          now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          info_lines = [
+              f"# Vendored Source: `{dest}`",
+              "",
+              "| Field | Value |",
+              "|---|---|",
+              f"| Upstream URL | {os.environ['REPO_URL']} |",
+              f"| Requested Ref | `{os.environ['GIT_REF']}` |",
+              f"| Resolved Commit | `{os.environ['RESOLVED_SHA']}` |",
+              f"| Source Subpath | `{src_sub}` |",
+              f"| Vendored At (UTC) | `{now}` |",
+              f"| Files Copied | {copied_files} |",
+              f"| `.rs` Files / Total Lines | {len(rs_files)} / {total_lines:,} |",
+              f"| `unsafe` Occurrences | {len(unsafe_hits)} |",
+              f"| Stripped `.yml`/`.yaml` | {skipped_yaml} |",
+              f"| License Files Preserved | {', '.join(copied_licenses) if copied_licenses else '(none found at root)'} |",
+              "",
+              "## Detected Upstream `Cargo.toml` Metadata",
+              *(cargo_meta if cargo_meta else ["- (no simple string metadata detected — check Cargo.toml directly)"]),
+              "",
+              "## `unsafe` Audit (first 40 occurrences)",
+              "",
+          ]
+          if unsafe_hits:
+              info_lines.append("```text")
+              info_lines.extend(unsafe_hits[:40])
+              if len(unsafe_hits) > 40:
+                  info_lines.append(f"... ({len(unsafe_hits) - 40} more)")
+              info_lines.append("```")
+          else:
+              info_lines.append("No `unsafe` occurrences found.")
+          info_lines.append("")
+          info_lines.append(
+              "Note: Per Mid Engine guidelines, keep `unsafe` only where justified, "
+              "document each block with `// SAFETY:`, and gate optional unsafe optimizations "
+              "behind a Cargo feature with a safe fallback."
+          )
+
+          (dest / "VENDOR_INFO.md").write_text("\n".join(info_lines) + "\n")
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
+              s.write("\n".join(info_lines) + "\n\n")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"files={copied_files}\n")
+              f.write(f"unsafe_count={len(unsafe_hits)}\n")
+
+          print(f"Copied {copied_files} files ({len(rs_files)} .rs, {total_lines:,} lines, {len(unsafe_hits)} unsafe hits)")
+          PY
+
+      - name: Pack artifact tarball (always safe, zero .yml inside)
+        if: inputs.commit_mode == 'dry_run_artifact'
+        env:
+          DEST_DIR: ${{ steps.validate.outputs.dest_dir }}
+          SLUG: ${{ steps.validate.outputs.slug }}
+          SHORT_SHA: ${{ steps.clone.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          out="vendor-${SLUG}-${SHORT_SHA}.tar.gz"
+          tar --sort=name --mtime='UTC 1970-01-01' --owner=0 --group=0 --numeric-owner \
+            -czf "/tmp/${out}" "${DEST_DIR}"
+          mv "/tmp/${out}" "${out}"
+          ls -lh "${out}"
+          echo "archive=${out}" >> "$GITHUB_OUTPUT"
+        id: pack
+
+      - name: Upload vendored tarball artifact
+        if: inputs.commit_mode == 'dry_run_artifact'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vendor-${{ steps.validate.outputs.slug }}-${{ steps.clone.outputs.short_sha }}
+          path: |
+            ${{ steps.pack.outputs.archive }}
+            ${{ steps.validate.outputs.dest_dir }}/VENDOR_INFO.md
+          retention-days: 30
+
+      - name: Commit vendored source to a new branch
+        if: inputs.commit_mode == 'commit_branch'
+        env:
+          DEST_DIR: ${{ steps.validate.outputs.dest_dir }}
+          SLUG: ${{ steps.validate.outputs.slug }}
+          REPO_URL: ${{ inputs.repo_url }}
+          GIT_REF: ${{ inputs.git_ref }}
+          SHORT_SHA: ${{ steps.clone.outputs.short_sha }}
+        run: |
+          set -euo pipefail
+          branch="vendor/${SLUG}-${SHORT_SHA}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "${branch}"
+          git add -A "${DEST_DIR}"
+          git commit -m "chore(vendor): import ${SLUG} from ${REPO_URL}@${GIT_REF} (${SHORT_SHA})"
+          git push -u origin "${branch}"
+          {
+            echo "### Committed to New Branch"
+            echo ""
+            echo "Branch: \`${branch}\` (open a PR when ready; \`main\` was not modified)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Commit vendored source directly to current branch
+        if: inputs.commit_mode == 'commit_current_branch'
+        env:
+          DEST_DIR: ${{ steps.validate.outputs.dest_dir }}
+          SLUG: ${{ steps.validate.outputs.slug }}
+          REPO_URL: ${{ inputs.repo_url }}
+          GIT_REF: ${{ inputs.git_ref }}
+          SHORT_SHA: ${{ steps.clone.outputs.short_sha }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A "${DEST_DIR}"
+          git commit -m "chore(vendor): import ${SLUG} from ${REPO_URL}@${GIT_REF} (${SHORT_SHA})"
+          git push
+          {
+            echo "### Committed Directly to Current Branch"
+            echo ""
+            echo "Branch: \`${REF_NAME}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
