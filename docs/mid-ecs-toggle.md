@@ -82,14 +82,13 @@ These were mine. Each is cheap to reverse; say if one should go the other way.
    clone report says so (`SkipReason::NotToggleableInDestination`).
 10. **In the editor, `Bob` and `BoxShape` are toggleable in the demo scene**, so the inspector has
     something to switch. The inspector draws a checkbox only on the lines of toggleable components.
-11. **`mid_name::Name` is not refused.** On 2026-12-11 the answer was that types with structural hooks,
-    `ChildOf` and `Name`, cannot be toggleable. `ChildOf` and the other relationship types are refused.
-    `Name` has no hooks (it is a plain Sparse Shell component with a cached hash), `mid-ecs` cannot
-    name a type of `mid-name`, and there is no step at which `mid-name` could mark it, so nothing in
-    the code refuses it. No program in the repository opts it in (the editor's demo opts in `Bob` and
-    `BoxShape` only). If a program did, `With<Name>` in the root scan of `mid-name` would skip an
-    entity whose name is off, so a path starting at it would not resolve, while `name_of` and the
-    child lookup (a walk over `Children`) would still see it. Whether to refuse it, and how, is open.
+11. **`mid_name::Name` is refused once a name exists.** On 2026-12-11 the answer was that types with
+    structural hooks, `ChildOf` and `Name`, cannot be toggleable. `ChildOf` and the other relationship
+    types are refused. `Name` has no hooks, so nothing refused it until 2026-12-24, when
+    `World::mark_structural::<T>()` was added and `spawn_named` and `set_name` started calling it
+    (`docs/mid-ecs-required-components.md`). What stays open: opting `Name` in before anything is
+    named still succeeds, and the first naming then panics. `world.mark_structural::<Name>()` at
+    setup refuses it up front.
 12. **The iterators were restructured while measuring this** (segments instead of archetype ids, free
     functions that load the next segment). The behaviour on a world that toggles nothing is the old
     behaviour and the query results are the same; see "Fixes and Problems", "A 3.7x regression that only
@@ -320,8 +319,8 @@ The harness is not the one of 6a's table, so the absolute numbers do not compare
 - **An opt-in on the plain Shell `query` and `query2`.** They skip off rows and cannot be told not to
   (choice 4).
 - **A toggle for a structural type** (`Disabled`, `InheritedDisabled`, relationships): refused on
-  purpose. Their hooks keep structure in step with the component. `mid_name::Name` is not refused
-  (choice 11); that is open.
+  purpose. Their hooks keep structure in step with the component. `mid_name::Name` is refused once
+  a name exists (choice 11).
 - **A toggle that is not opt-in** (any component, with no registration): not asked for and not built;
   opting in keeps every other type free of the per-row and per-table bookkeeping.
 - **A `get_components` watch that reports a toggle** (choice 7). A query watch does.

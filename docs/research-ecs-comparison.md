@@ -50,7 +50,7 @@ for them, so that README line looks stale; how complete the addons are was not c
 | Deferred work | A command queue; a deferred spawn returns a slot, not an `Entity` [src] | `Commands`; an `Entity` is allocated at once [src] | Operations are staged while the world is read only inside `progress` [doc] |
 | Names and paths | None [gap] | A `Name` component with a cached hash; no name index in `name.rs` [src] | Names, hierarchical paths and `lookup` [doc] |
 | Disabling | None at the time of reading; `Disabled` and `InheritedDisabled` since 2026-12-11 (`docs/mid-ecs-disabling.md`); the per-component toggle, `register_toggleable` and `set_component_enabled`, since 2026-12-14 (`docs/mid-ecs-toggle.md`) | `Disabled` and `DefaultQueryFilters` [src] | `Disabled`, and `CanToggle` for one component [doc] |
-| Templates | None [gap] | Required components (`#[require]`) [src] | Prefabs, `IsA` inheritance, overrides, variants [doc] |
+| Templates | Required components, registered at run time; no prefabs yet | Required components (`#[require]`) [src] | Prefabs, `IsA` inheritance, overrides, variants [doc] |
 | Reflection | `mid-reflect` plus the bridge in `mid-ecs` [src] | `bevy_reflect`, `ReflectComponent` [src] | The meta addon with a JSON serializer [doc] |
 | Remote access | None at the time of reading; `mid-remote` since 2026-12-05 (`docs/mid-remote.md`) | `bevy_remote`: JSON-RPC 2.0 over HTTP, 20 methods [src] | A REST API, the explorer, statistics, alerts, shell sessions [doc] |
 | Platforms | Pure Rust; `cargo check` for `wasm32` passes (run 2026-11-22) | Pure Rust, including `wasm32` and Android | C core built by `cc`; `wasm32-unknown-unknown` "in progress" in the binding README [doc] |
@@ -241,7 +241,9 @@ None of these exist in mid-ecs [gap]; each is planned elsewhere or not planned.
   in the Core's tables, which turns the matched archetypes into runs of rows once something is off.
 - **Templates.** Bevy has required components (`#[require(B)]` inserts `B` with `A`, recursively)
   and a `template.rs`; flecs has prefabs with `IsA` inheritance, overrides and variants
-  [src, doc]. The editor's Add Component and any scene format want one of these.
+  [src, doc]. The editor's Add Component and any scene format want one of these. Required components
+  were built on 2026-12-24 as gap 9a (`docs/mid-ecs-required-components.md`); prefabs and data assets
+  are gaps 9b and 9c.
 
 ### Reflection, serialization and remote access
 
@@ -345,7 +347,7 @@ Sizes are rough: S is days of work, M a pass of its own, L several.
 | 6 | Disabling an entity (**6a built 2026-12-11**: `Disabled`, `InheritedDisabled`; **6b built 2026-12-14**: the per-component toggle, `register_toggleable` and `set_component_enabled`) | Bevy; flecs | The explorer's Disable button, Unity-style active toggles | S to M |
 | 7 | Entity remapping and cloning (**built 2026-12-08**) | Bevy `map_entities`, `clone_entities` | Scene files, restoring a despawned entity after play, undo | M |
 | 8 | A `Relationship` trait over the hooks (**built 2026-12-01**) | Bevy | Custom relations next to `ChildOf`, `linked_spawn` cleanup | M |
-| 9 | Required components or templates | Bevy `#[require]`; flecs prefabs | Add Component, spawning a configured object, a scene format | M to L |
+| 9 | Required components or templates (**9a, required components, built 2026-12-24**; prefabs and data assets not yet) | Bevy `#[require]`; flecs prefabs | Add Component, spawning a configured object, a scene format | M to L |
 | 10 | Queries across both storages (**typed `With`/`Without` built 2026-12-01**) | Bevy and flecs | "Every entity with X" regardless of storage | L |
 | 11 | Run-time components | Bevy descriptors; flecs | Components defined in data or by a script | L |
 | 12 | Observer propagation, `yield_existing` (**built 2026-12-22**: `docs/mid-ecs-observer-propagation.md`; propagation up `ChildOf` already existed) | Flecs | Rarely needed first | M |

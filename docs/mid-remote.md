@@ -157,7 +157,7 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `world.insert_components` | `entity`, `components: {name: value}` | `null` |
 | `world.remove_components` | `entity`, `components: [name]` | `{removed: [name]}` |
 | `world.mutate_components` | `entity`, `component`, `path`, `value` | `null` |
-| `world.spawn_entity` | `components?: {name: value}` | `{entity}` |
+| `world.spawn_entity` | `components?: {name: value}` | `{entity}`. Required components are added too, and the given values win |
 | `world.despawn_entity` | `entity` | `null` |
 | `world.reparent_entities` | `entities: [entity]`, `parent?` | `null`. Without `parent` the entities are detached |
 | `world.clone_entity` | `entity`, `subtree?`, `parent?` | `{entity, copies: [{from, to}], skipped: [..]}` |
@@ -571,6 +571,12 @@ leaving (and not with `include_toggled`), and `rpc.discover` listing the method 
 moving no structure, a spawn being added, changed and structure and a despawn structure only, only the
 touched table listed, a disable showing as structure, the checks of `since` (type, negative, above
 4294967295, an unknown key) and names without a registry.
+
+#### `tests/components.rs`
+
+The schema, stats, queries and every entity read and write. It includes that a spawn or an insert adds
+what its components require, and that the values in the request win
+(`docs/mid-ecs-required-components.md`).
 
 ## Known limits
 

@@ -476,6 +476,19 @@ pub(crate) trait Bundle: Sized + 'static {
     /// appends, never creates a table.
     fn push_into(self, table: &mut Table, ids: &[ComponentId], tick: Tick);
 
+    /// Writes every element to `entity` one at a time: over the value it
+    /// holds, stamped changed, or else as a new component. For the rare
+    /// insert over values a requirement put there (`required.rs`), where
+    /// one migration per new element is a fair price for no second path
+    /// through the tables.
+    fn insert_each(
+        self,
+        archetypes: &mut Archetypes,
+        entity: Entity,
+        ids: &[ComponentId],
+        tick: Tick,
+    );
+
     /// `remove_bundle`'s allocation-free extraction for `B`'s own
     /// elements: pulls `Self` straight out of `columns` via typed
     /// `swap_remove`, no `Box<dyn Any>` round trip. Unconditionally
@@ -530,6 +543,24 @@ macro_rules! impl_bundle_for_tuple {
                         .push(self.$idx);
                     table.ticks.ensure(ids[$idx]);
                     table.ticks.push(ids[$idx], ComponentTicks::new(tick), tick);
+                )+
+            }
+
+            fn insert_each(
+                self,
+                archetypes: &mut Archetypes,
+                entity: Entity,
+                ids: &[ComponentId],
+                tick: Tick,
+            ) {
+                $(
+                    if archetypes.components_of(entity).contains(&ids[$idx]) {
+                        if let Some(slot) = archetypes.get_mut::<$t>(entity, ids[$idx], tick) {
+                            *slot = self.$idx;
+                        }
+                    } else {
+                        archetypes.insert(entity, ids[$idx], self.$idx, tick);
+                    }
                 )+
             }
 
@@ -696,6 +727,13 @@ impl Archetypes {
             any_off: false,
             now: Tick::new(1),
         }
+    }
+
+    /// Whether any entity holds the component `id`, switched off or not.
+    pub(crate) fn holds_any(&self, id: ComponentId) -> bool {
+        self.archetypes
+            .values()
+            .any(|a| a.table.len() > 0 && a.component_ids.contains(&id))
     }
 
     /// Returns `T`'s `ComponentId` in this `Archetypes`' own numbering

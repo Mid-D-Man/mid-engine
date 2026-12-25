@@ -120,8 +120,9 @@ impl ToggleRegistry {
     pub(crate) fn mark_structural(&mut self, type_id: TypeId, name: &str) {
         assert!(
             !self.toggleable.contains_key(&type_id),
-            "`{name}` was registered toggleable and cannot also be a relationship or relationship target: \
-             their hooks keep structure in step with the component, which a toggle would leave behind"
+            "`{name}` was registered toggleable and cannot also be a type whose structure the engine keeps \
+             (a relationship, its target, or one marked with `mark_structural`): a toggle would leave that \
+             structure behind"
         );
         self.structural.insert(type_id, ());
     }
@@ -155,6 +156,19 @@ impl World {
         // itself when it issues one, or now if the type has one.
         self.archetypes.mark_toggleable_type(type_id);
         Ok(())
+    }
+
+    /// Declares that something keeps structure in step with `T`, so it
+    /// cannot be switched off: [`Self::register_toggleable`] refuses it from
+    /// now on. For a crate above this one, whose types this one cannot name
+    /// (`mid-name` marks `Name`, which its path lookup finds entities by).
+    /// Idempotent.
+    ///
+    /// # Panics
+    /// If `T` was already registered toggleable.
+    pub fn mark_structural<T: 'static>(&mut self) {
+        self.toggles
+            .mark_structural(TypeId::of::<T>(), std::any::type_name::<T>());
     }
 
     /// Whether `T` was opted in with [`Self::register_toggleable`].
@@ -1388,5 +1402,26 @@ mod tests {
             })
             .unwrap();
         assert!(r.rows.iter().any(|row| row.entity == es[2]));
+    }
+
+    #[test]
+    fn a_type_marked_structural_cannot_be_made_toggleable() {
+        let mut world = World::new();
+        world.mark_structural::<Hp>();
+        world.mark_structural::<Hp>();
+        assert_eq!(
+            world.register_toggleable::<Hp>(),
+            Err(ToggleError::StructuralType)
+        );
+        assert!(!world.is_toggleable::<Hp>());
+        world.register_toggleable::<Shield>().unwrap();
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot also be")]
+    fn marking_a_toggleable_type_structural_panics() {
+        let mut world = World::new();
+        world.register_toggleable::<Hp>().unwrap();
+        world.mark_structural::<Hp>();
     }
 }

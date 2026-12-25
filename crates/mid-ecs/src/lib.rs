@@ -41,6 +41,7 @@ pub mod reflect_query;
 pub mod reflect_resource;
 pub mod relationship;
 mod removal;
+pub mod required;
 pub mod resource;
 pub mod schedule;
 mod scratch;
@@ -96,6 +97,7 @@ pub use reflect_query::{QueryError, QueryResponse, QueryRow, ReflectQuery};
 #[cfg(feature = "reflect")]
 pub use reflect_resource::{ReflectResource, ResourceReflectError};
 pub use relationship::{Internal, Relationship, RelationshipError, RelationshipTarget};
+pub use required::RequireError;
 pub use resource::{ResourceFfiError, ResourceId};
 pub use state::{NextState, State, States};
 pub use stats::{ArchetypeStats, ShellComponentStats, WorldStats};

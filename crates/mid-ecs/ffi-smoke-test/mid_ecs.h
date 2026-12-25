@@ -833,6 +833,14 @@ int32_t mid_ecs_world_static_component_write(MidEcsWorld *world, uint64_t entity
 // MID_ECS_ALREADY_PRESENT (the entity already has it: nothing is written and
 // the first value stays; use mid_ecs_world_static_component_write to
 // overwrite). Nothing is written or stamped on an error.
+//
+// Required components: if the Rust side registered that some type requires
+// another (World::require), an insert here also adds what the component
+// requires. For a type something requires, an insert onto an entity that
+// already has it overwrites the value and returns MID_ECS_OK, in this call,
+// the queued one and the bundle insert (which still returns
+// MID_ECS_ALREADY_PRESENT if the entity has any listed component that
+// nothing requires). There is no C call that registers a requirement.
 int32_t mid_ecs_world_static_component_insert(MidEcsWorld *world, uint64_t entity, uint32_t component_id, const uint8_t *bytes, size_t len);
 
 // The queued form: records an insert onto an existing entity, applied by
@@ -842,8 +850,9 @@ int32_t mid_ecs_world_static_component_insert(MidEcsWorld *world, uint64_t entit
 // caused them); it is not retained and nothing in it changes. bytes is
 // copied now. Whether the entity is alive is checked when the command
 // runs, not now: a dead or stale entity, an entity that already has the
-// component (the first value stays), or a world that does not know the
-// component, makes the command a no-op then. Returns MID_ECS_OK (queued),
+// component (the first value stays, unless something requires the type),
+// or a world that does not know the component, makes the command a no-op
+// then. Returns MID_ECS_OK (queued),
 // MID_ECS_NULL_POINTER, MID_ECS_NOT_FOUND (component never registered for
 // FFI), MID_ECS_NOT_WRITABLE or MID_ECS_SIZE_MISMATCH. Nothing is queued on
 // an error.
@@ -899,7 +908,8 @@ int32_t mid_ecs_commands_static_component_remove(MidEcsCommands *commands, const
 // (MID_ECS_NOT_FOUND for an id never registered for FFI, MID_ECS_NOT_WRITABLE
 // for a read-only one, and for an insert MID_ECS_SIZE_MISMATCH); then
 // MID_ECS_DUPLICATE if a component is listed twice; then
-// MID_ECS_ALREADY_PRESENT (insert: the entity has ANY of them) or
+// MID_ECS_ALREADY_PRESENT (insert: the entity has ANY of them, except as
+// "Required components" above says) or
 // MID_ECS_NOT_FOUND (remove: the entity lacks ANY of them). A count of 0 is
 // MID_ECS_OK and changes nothing (the list pointer may then be NULL). Same
 // writable rule as the single forms, same invalidation of spans.

@@ -245,6 +245,8 @@ pub struct World {
     pub(crate) relationships: crate::hash::TypeIdMap<()>,
     /// Which component types can be switched off per entity (`toggle.rs`).
     pub(crate) toggles: crate::toggle::ToggleRegistry,
+    /// What adding a component adds with it (`required.rs`).
+    pub(crate) required: crate::required::RequiredRegistry,
     storage_claims: StorageClaims,
     change_tick: Tick,
     /// The change tick at which every stored tick was last clamped
@@ -270,6 +272,7 @@ impl World {
             disabling_enabled: false,
             relationships: Default::default(),
             toggles: Default::default(),
+            required: Default::default(),
             storage_claims: StorageClaims::default(),
             change_tick: Tick::new(1),
             last_check_tick: Tick::ZERO,
@@ -294,10 +297,21 @@ impl World {
             disabling_enabled: false,
             relationships: Default::default(),
             toggles: Default::default(),
+            required: Default::default(),
             storage_claims: StorageClaims::default(),
             change_tick: Tick::new(1),
             last_check_tick: Tick::ZERO,
         }
+    }
+
+    /// [`StorageClaims`] for a type a requirement puts in the Sparse Shell.
+    pub(crate) fn claim_shell<T: 'static>(&mut self) {
+        self.storage_claims.claim::<T>(StorageKind::Sparse);
+    }
+
+    /// [`StorageClaims`] for a type a requirement puts in the Archetype Core.
+    pub(crate) fn claim_core<T: 'static>(&mut self) {
+        self.storage_claims.claim::<T>(StorageKind::Archetype);
     }
 
     /// Spawns a new, live entity — into the empty archetype, with no
@@ -467,7 +481,13 @@ impl World {
             self.run_hook(HookKind::Discard, type_id, entity);
         }
         let old = self.components.insert(entity, component);
-        if hooked {
+        if !self.required.is_empty() {
+            if old.is_none() {
+                self.finish_insert(entity, &[type_id], &[]);
+            } else {
+                self.finish_insert(entity, &[], &[type_id]);
+            }
+        } else if hooked {
             if old.is_none() {
                 self.run_hook(HookKind::Add, type_id, entity);
             }
@@ -591,6 +611,9 @@ impl World {
         }
         self.storage_claims.claim::<T>(StorageKind::Archetype);
         let id = self.archetypes.component_id::<T>();
+        if !self.required.is_empty() {
+            return self.insert_static_required(entity, id, component);
+        }
         let inserted = self
             .archetypes
             .insert(entity, id, component, self.change_tick);
@@ -599,6 +622,80 @@ impl World {
             self.flush_hook_commands();
         }
         inserted
+    }
+
+    /// [`Self::insert_static`] in a world that registered a requirement:
+    /// overwrites a held value of a required type, and fills in what a new
+    /// component requires. Kept out of line so that a world without
+    /// requirements pays one check.
+    #[inline(never)]
+    fn insert_static_required<T: 'static>(
+        &mut self,
+        entity: Entity,
+        id: ComponentId,
+        component: T,
+    ) -> bool {
+        if self.required.is_required(TypeId::of::<T>())
+            && self.archetypes.components_of(entity).contains(&id)
+        {
+            self.replace_static(entity, id, component);
+            return true;
+        }
+        let inserted = self
+            .archetypes
+            .insert(entity, id, component, self.change_tick);
+        if inserted {
+            self.finish_insert(entity, &[TypeId::of::<T>()], &[]);
+        }
+        inserted
+    }
+
+    /// Overwrites the `T` `entity` holds, for a type something requires: the
+    /// value there may be the requirement's default, and the given one wins.
+    /// Runs what the Shell's `insert` runs for an overwrite; a switched-off
+    /// value is replaced in place, stays off, and nothing fires.
+    fn replace_static<T: 'static>(&mut self, entity: Entity, id: ComponentId, component: T) {
+        let type_id = TypeId::of::<T>();
+        let off = self.archetypes.is_off(entity, id);
+        if !off && self.hooks.is_active() {
+            self.run_hook(HookKind::Discard, type_id, entity);
+        }
+        if let Some(slot) = self.archetypes.get_mut::<T>(entity, id, self.change_tick) {
+            *slot = component;
+        }
+        if !off {
+            self.finish_insert(entity, &[], &[type_id]);
+        }
+    }
+
+    /// Whether a bundle or byte insert has anything left to do once the
+    /// values are stored: a hook to run or a requirement to fill.
+    #[inline]
+    fn wants_finish(&self) -> bool {
+        self.hooks.is_active() || !self.required.is_empty()
+    }
+
+    /// The end of an insert: adds what the `added` types require and the
+    /// entity lacks, runs `on_add` for every new component, then `on_insert`
+    /// for those and for the `replaced` ones, then applies what the hooks
+    /// queued.
+    #[inline(never)]
+    fn finish_insert(&mut self, entity: Entity, added: &[TypeId], replaced: &[TypeId]) {
+        let required = if self.required.is_empty() || added.is_empty() {
+            Vec::new()
+        } else {
+            self.add_required(entity, added)
+        };
+        if !self.hooks.is_active() {
+            return;
+        }
+        for &type_id in required.iter().chain(added) {
+            self.run_hook(HookKind::Add, type_id, entity);
+        }
+        for &type_id in required.iter().chain(added).chain(replaced) {
+            self.run_hook(HookKind::Insert, type_id, entity);
+        }
+        self.flush_hook_commands();
     }
 
     /// Inserts every element of `bundle` as one atomic structural
@@ -656,10 +753,9 @@ impl World {
     fn place_spawned_bundle<B: Bundle>(&mut self, entity: Entity, bundle: B) {
         self.archetypes
             .spawn_bundle(entity, bundle, self.change_tick);
-        if self.hooks.is_active() {
+        if self.wants_finish() {
             let types = self.bundle_type_ids::<B>();
-            self.fire_added(entity, &types);
-            self.flush_hook_commands();
+            self.finish_insert(entity, &types, &[]);
         }
     }
 
@@ -668,15 +764,56 @@ impl World {
         if !self.is_alive(entity) {
             return false;
         }
+        if !self.required.is_empty() {
+            let ids = B::component_ids(&mut self.archetypes);
+            if self.replaces_in(entity, &ids) {
+                self.insert_over(entity, bundle, &ids);
+                return true;
+            }
+        }
         let inserted = self
             .archetypes
             .insert_bundle(entity, bundle, self.change_tick);
-        if inserted && self.hooks.is_active() {
+        if inserted && self.wants_finish() {
             let types = self.bundle_type_ids::<B>();
-            self.fire_added(entity, &types);
-            self.flush_hook_commands();
+            self.finish_insert(entity, &types, &[]);
         }
         inserted
+    }
+
+    /// Whether an insert of `ids` overwrites: `entity` holds some of them, and
+    /// every one it holds is a type something requires.
+    fn replaces_in(&self, entity: Entity, ids: &[ComponentId]) -> bool {
+        let held = self.archetypes.components_of(entity);
+        let mut any = false;
+        for id in ids.iter().filter(|&id| held.contains(id)) {
+            let required = self
+                .archetypes
+                .type_id_of(*id)
+                .is_some_and(|type_id| self.required.is_required(type_id));
+            if !required {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+
+    /// [`Self::insert_bundle`] when [`Self::replaces_in`]: the held members are
+    /// overwritten, the others added.
+    fn insert_over<B: Bundle>(&mut self, entity: Entity, bundle: B, ids: &[ComponentId]) {
+        let held = self.archetypes.components_of(entity);
+        let (present, absent): (Vec<ComponentId>, Vec<ComponentId>) =
+            ids.iter().partition(|&id| held.contains(id));
+        let replaced = self.on_types_of_ids(entity, &present);
+        let added = self.types_of_ids(&absent);
+        if self.hooks.is_active() {
+            for &type_id in &replaced {
+                self.run_hook(HookKind::Discard, type_id, entity);
+            }
+        }
+        bundle.insert_each(&mut self.archetypes, entity, ids, self.change_tick);
+        self.finish_insert(entity, &added, &replaced);
     }
 
     /// Removes and returns `entity`'s archetype-tracked `T` component,
@@ -1271,16 +1408,43 @@ impl World {
         if !self.is_alive(entity) {
             return Err(ComponentFfiError::NotAlive);
         }
+        if !self.required.is_empty() && self.replaces_in(entity, &[component_id]) {
+            return self.replace_static_bytes(entity, component_id, bytes);
+        }
         let result =
             self.archetypes
                 .insert_row_bytes(entity, component_id, bytes, self.change_tick);
-        if result.is_ok() && self.hooks.is_active() {
-            if let Some(type_id) = self.archetypes.type_id_of(component_id) {
-                self.fire_added(entity, &[type_id]);
-            }
-            self.flush_hook_commands();
+        if result.is_ok() && self.wants_finish() {
+            let types = self.types_of_ids(&[component_id]);
+            self.finish_insert(entity, &types, &[]);
         }
         result
+    }
+
+    /// [`Self::replace_static`] from bytes: the component is held and is a
+    /// type something requires.
+    fn replace_static_bytes(
+        &mut self,
+        entity: Entity,
+        component_id: ComponentId,
+        bytes: &[u8],
+    ) -> Result<(), ComponentFfiError> {
+        // The write's own checks, before any hook runs.
+        if self.archetypes.write_size(component_id)? != bytes.len() {
+            return Err(ComponentFfiError::SizeMismatch);
+        }
+        let types = self.on_types_of_ids(entity, &[component_id]);
+        if self.hooks.is_active() {
+            for &type_id in &types {
+                self.run_hook(HookKind::Discard, type_id, entity);
+            }
+        }
+        self.archetypes
+            .write_row_bytes(entity, component_id, bytes, self.change_tick)?;
+        if !types.is_empty() {
+            self.finish_insert(entity, &[], &types);
+        }
+        Ok(())
     }
 
     /// Detaches `component_id` from `entity` and drops its value: the
@@ -1366,16 +1530,54 @@ impl World {
         if !self.is_alive(entity) {
             return Err(ComponentFfiError::NotAlive);
         }
+        if !self.required.is_empty() {
+            let ids: Vec<ComponentId> = entries.iter().map(|(id, _)| *id).collect();
+            if self.replaces_in(entity, &ids) {
+                return self.insert_bytes_over(entity, entries);
+            }
+        }
         let result = self
             .archetypes
             .insert_many_bytes(entity, entries, self.change_tick);
-        if result.is_ok() && !entries.is_empty() && self.hooks.is_active() {
+        if result.is_ok() && !entries.is_empty() && self.wants_finish() {
             let ids: Vec<ComponentId> = entries.iter().map(|(id, _)| *id).collect();
             let types = self.types_of_ids(&ids);
-            self.fire_added(entity, &types);
-            self.flush_hook_commands();
+            self.finish_insert(entity, &types, &[]);
         }
         result
+    }
+
+    /// [`Self::insert_static_bytes_many`] when [`Self::replaces_in`]: the
+    /// held members are overwritten, the others added. All or nothing.
+    fn insert_bytes_over(
+        &mut self,
+        entity: Entity,
+        entries: &[(ComponentId, &[u8])],
+    ) -> Result<(), ComponentFfiError> {
+        self.archetypes
+            .check_list(entries.iter().map(|(id, bytes)| (*id, Some(bytes.len()))))?;
+        let held = self.archetypes.components_of(entity);
+        let (present, absent): (Vec<_>, Vec<_>) = entries
+            .iter()
+            .copied()
+            .partition(|(id, _)| held.contains(id));
+        let present_ids: Vec<ComponentId> = present.iter().map(|(id, _)| *id).collect();
+        let absent_ids: Vec<ComponentId> = absent.iter().map(|(id, _)| *id).collect();
+        let replaced = self.on_types_of_ids(entity, &present_ids);
+        let added = self.types_of_ids(&absent_ids);
+        if self.hooks.is_active() {
+            for &type_id in &replaced {
+                self.run_hook(HookKind::Discard, type_id, entity);
+            }
+        }
+        for (id, bytes) in present {
+            self.archetypes
+                .write_row_bytes(entity, id, bytes, self.change_tick)?;
+        }
+        self.archetypes
+            .insert_many_bytes(entity, &absent, self.change_tick)?;
+        self.finish_insert(entity, &added, &replaced);
+        Ok(())
     }
 
     /// Detaches several components from `entity` in *one* structural change

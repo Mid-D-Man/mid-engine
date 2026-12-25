@@ -695,6 +695,22 @@ impl EditorWorld {
             world.remove_parent(now(saved.entity));
         }
 
+        // Takes off what `entity` carries that the snapshot does not.
+        let remove_unsaved =
+            |world: &mut World, saved: &Saved, entity: Entity, report: &mut RestoreReport| {
+                for (name, data) in &capturable {
+                    if name == CHILD_OF || name == CHILDREN {
+                        continue;
+                    }
+                    if !saved.components.iter().any(|(n, _)| n == name)
+                        && data.contains(world, entity)
+                        && data.remove(world, entity).is_err()
+                    {
+                        report.failed += 1;
+                    }
+                }
+            };
+
         // Everything else goes back to its value, and what play added goes.
         for saved in &entities {
             let entity = now(saved.entity);
@@ -707,18 +723,7 @@ impl EditorWorld {
                     world.insert_static(entity, GlobalTransformLWC::IDENTITY);
                 }
             }
-            for (name, data) in &capturable {
-                if name == CHILD_OF || name == CHILDREN {
-                    continue;
-                }
-                if !saved.components.iter().any(|(n, _)| n == name) && data.contains(world, entity)
-                {
-                    match data.remove(world, entity) {
-                        Ok(_) => {}
-                        Err(_) => report.failed += 1,
-                    }
-                }
-            }
+            remove_unsaved(world, saved, entity, &mut report);
             for (name, value) in &saved.components {
                 if name == CHILD_OF || name == CHILDREN || saved.left_alone.contains(name) {
                     continue;
@@ -730,6 +735,9 @@ impl EditorWorld {
                     report.failed += 1;
                 }
             }
+            // Putting a component back can fill in what it requires
+            // (`mid_ecs::required`); the entity gets only what it held.
+            remove_unsaved(world, saved, entity, &mut report);
             // The values are back; now the switches. A component that was off
             // goes off again, and one that play switched off comes back on.
             // (Writing a value does not change which it is.)
@@ -1290,6 +1298,47 @@ mod tests {
         let report = w.exit_play().unwrap();
         let new = report.new_id_of(three).unwrap();
         assert_eq!(w.world().get_static::<Link>(new), Some(&Link(one)));
+    }
+
+    /// What [`Link`] is made to require below.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Tag(u32);
+    impl_reflect_newtype!("test::Tag" => Tag(u32));
+
+    #[test]
+    fn exit_play_does_not_add_back_a_required_component_removed_before_play() {
+        let mut w = world_with_links(4);
+        register_component::<Tag>(&mut w.registry).unwrap();
+        w.world_mut()
+            .require_static_with::<Link, Tag>(|| Tag(9))
+            .unwrap();
+        let one = w.find("Cube.001").unwrap();
+        let two = w.find("Cube.002").unwrap();
+        let three = w.find("Cube.003").unwrap();
+        // `one` and `two` had `Tag` removed; `three` changed its own.
+        for e in [one, two, three] {
+            w.world_mut().insert_static(e, Link(e));
+        }
+        w.world_mut().remove_static::<Tag>(one);
+        w.world_mut().remove_static::<Tag>(two);
+        w.world_mut().insert_static(three, Tag(4));
+
+        w.enter_play();
+        // `one` comes back revived; the others are put back where they are.
+        w.world_mut().despawn(one);
+        w.world_mut().remove_static::<Link>(two);
+        w.world_mut().remove_static::<Link>(three);
+        w.world_mut().remove_static::<Tag>(three);
+        let report = w.exit_play().unwrap();
+        assert_eq!(report.failed, 0);
+
+        let one = report.new_id_of(one).unwrap();
+        for e in [one, two] {
+            assert!(w.world().has_static::<Link>(e));
+            assert!(!w.world().has_static::<Tag>(e));
+        }
+        assert!(w.world().has_static::<Link>(three));
+        assert_eq!(w.world().get_static::<Tag>(three), Some(&Tag(4)));
     }
 
     #[test]

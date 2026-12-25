@@ -174,3 +174,32 @@ A despawn is heard from above too, also when a whole subtree goes. An observer o
 despawned hears nothing.
 
 **Status:** done. Design write-up: `docs/mid-ecs-observer-propagation.md`.
+
+## Required components
+
+A type can require others. Adding it also adds what it requires and the entity does not have yet.
+Removing stays free in both directions, and a value you give always wins over the default.
+
+```rust,no_run
+use mid_ecs::World;
+
+#[derive(Default)]
+struct Transform;
+struct Health(u32);
+struct Enemy;
+
+fn setup(world: &mut World) {
+    world.require_static::<Enemy, Transform>().unwrap();
+    world
+        .require_static_with::<Enemy, Health>(|| Health(100))
+        .unwrap();
+
+    let e = world.spawn();
+    world.insert_static(e, Enemy);
+    assert!(world.has_static::<Transform>(e));
+}
+```
+
+Register requirements at setup: once entities hold the requiring type, the registration is refused.
+
+**Status:** done. Design write-up: `docs/mid-ecs-required-components.md`.

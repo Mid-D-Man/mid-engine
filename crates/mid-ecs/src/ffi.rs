@@ -121,7 +121,8 @@ pub enum MidEcsStatus {
     /// was written: `World::insert_static` is a no-op there too, and this
     /// says so, because a caller who handed over bytes would otherwise
     /// assume they were stored. Use `mid_ecs_world_static_component_write`
-    /// to overwrite.
+    /// to overwrite. For a type something requires (`World::require`, from
+    /// Rust) the insert overwrites instead and succeeds.
     AlreadyPresent = -8,
     /// A list of components (a bundle insert or removal) names the same
     /// component twice. The whole list is rejected before any entity is
@@ -887,9 +888,9 @@ fn check_queued_insert(
 /// nothing in it changes. Whether `entity` is alive is not checked now,
 /// only when the command runs (as for [`mid_ecs_commands_despawn`]): a
 /// dead or stale entity, an entity that already has the component (the
-/// first value stays), or a world that does not know the component, makes
-/// the command a no-op then, and it never reaches a different entity that
-/// reused the slot.
+/// first value stays, unless something requires the type), or a world that
+/// does not know the component, makes the command a no-op then, and it
+/// never reaches a different entity that reused the slot.
 ///
 /// Returns `MidEcsStatus::Ok` (queued), `NullPointer`, `NotFound`
 /// (component id never registered for FFI), `NotWritable` or
@@ -1119,9 +1120,10 @@ fn check_queued_values(
 /// a non-zero `len`); `NotAlive`; then, for each entry in list order,
 /// `NotFound` (never registered for FFI), `NotWritable` (registered
 /// read-only) or `SizeMismatch`; then `Duplicate` (a component listed
-/// twice); then `AlreadyPresent` (the entity already has *any* of them),
-/// checked in that order. Nothing is inserted on an error. `count == 0` is
-/// `Ok` and changes nothing.
+/// twice); then `AlreadyPresent` (the entity already has *any* of them; if
+/// every one it has is a type something requires, those are overwritten
+/// instead), checked in that order. Nothing is inserted on an error.
+/// `count == 0` is `Ok` and changes nothing.
 ///
 /// A structural change: every span previously handed out for the entity's
 /// old and new archetype is invalidated.
@@ -3420,7 +3422,8 @@ pub unsafe extern "C" fn mid_ecs_world_static_component_write(
 /// entity), `NotFound` (the component id was never registered for FFI),
 /// `NotWritable` (registered read-only), `SizeMismatch`, or
 /// `AlreadyPresent` (the entity already has the component, which is left
-/// untouched: use [`mid_ecs_world_static_component_write`] to overwrite),
+/// untouched: use [`mid_ecs_world_static_component_write`] to overwrite; a
+/// type something requires is overwritten instead),
 /// checked in that order. Nothing is written or stamped on an error.
 ///
 /// # Safety

@@ -46,6 +46,11 @@ pub trait WorldNames {
     ///
     /// # Errors
     /// [`NameError::Empty`].
+    ///
+    /// # Panics
+    /// If the world registered [`Name`] toggleable: a path finds entities by
+    /// it, so it cannot be switched off. `world.mark_structural::<Name>()` at
+    /// setup makes that registration fail instead.
     fn spawn_named(&mut self, name: &str) -> Result<Entity, NameError>;
 
     /// Gives `entity` the name `name`, replacing any it had.
@@ -53,6 +58,9 @@ pub trait WorldNames {
     /// # Errors
     /// [`NameError::Empty`], checked first, then [`NameError::NotAlive`].
     /// Nothing changes on error.
+    ///
+    /// # Panics
+    /// As [`Self::spawn_named`].
     fn set_name(&mut self, entity: Entity, name: &str) -> Result<(), NameError>;
 
     /// The name of `entity`, or `None` if it has none or is not alive.
@@ -122,6 +130,8 @@ fn descend(world: &World, start: Entity, segments: &[String]) -> Option<Entity> 
 impl WorldNames for World {
     fn spawn_named(&mut self, name: &str) -> Result<Entity, NameError> {
         let name = Name::new(name)?;
+        // A path finds entities by `Name`, so it is never switched off.
+        self.mark_structural::<Name>();
         let entity = self.spawn();
         self.insert(entity, name);
         Ok(entity)
@@ -132,6 +142,7 @@ impl WorldNames for World {
         if !self.is_alive(entity) {
             return Err(NameError::NotAlive);
         }
+        self.mark_structural::<Name>();
         self.insert(entity, name);
         Ok(())
     }
@@ -164,5 +175,35 @@ impl WorldNames for World {
         }
         segments.reverse();
         EntityPath::from_segments(segments).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mid_ecs::ToggleError;
+
+    use super::*;
+
+    #[test]
+    fn a_name_cannot_be_switched_off() {
+        let mut world = World::new();
+        world.spawn_named("a").unwrap();
+        assert_eq!(
+            world.register_toggleable::<Name>(),
+            Err(ToggleError::StructuralType)
+        );
+        // `set_name` marks it too.
+        let mut world = World::new();
+        let e = world.spawn();
+        world.set_name(e, "b").unwrap();
+        assert!(world.register_toggleable::<Name>().is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "cannot also be")]
+    fn naming_in_a_world_that_made_names_toggleable_panics() {
+        let mut world = World::new();
+        world.register_toggleable::<Name>().unwrap();
+        let _ = world.spawn_named("a");
     }
 }

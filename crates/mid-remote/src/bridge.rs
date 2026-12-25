@@ -119,7 +119,9 @@ fn storage_matches(world: &World, component: &Component) -> Result<(), RpcError>
 /// Resolves and checks every `{name: value}` before anything is changed:
 /// each name is a component, no storage conflict, each value builds its type.
 /// `ChildOf` comes first, because it is the one insert the world itself can
-/// still refuse (a cycle, a dead parent).
+/// still refuse (a cycle, a dead parent). Then what is required comes before
+/// what requires it, so a given value is there before the requirement would
+/// fill in a default.
 pub(crate) fn prepare_insert(
     world: &World,
     entries: &[(String, Value)],
@@ -133,8 +135,15 @@ pub(crate) fn prepare_insert(
             .map_err(|e| in_type(name, value_error(e)))?;
         plan.push((component, value.clone()));
     }
-    // Stable: the rest keep the order they were given in.
-    plan.sort_by_key(|(component, _)| component.type_id != TypeId::of::<ChildOf>());
+    // Stable: among equals the order given is kept. A type that requires
+    // another requires everything it does and itself, so it has the higher
+    // count.
+    plan.sort_by_cached_key(|(component, _)| {
+        (
+            component.type_id != TypeId::of::<ChildOf>(),
+            world.required_type_ids(component.type_id).count(),
+        )
+    });
     Ok(plan)
 }
 

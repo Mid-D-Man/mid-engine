@@ -523,6 +523,9 @@ struct Member<'p> {
     /// (`toggle.rs`): the copy switches them off too.
     off: Vec<&'p str>,
     unregistered: usize,
+    /// Which types the destination requires the original holds, each with
+    /// whether it is switched off: what the copy may fill in (`required.rs`).
+    required: Vec<(TypeId, bool)>,
 }
 
 /// Everything read from the source world, so that the destination can be
@@ -543,6 +546,7 @@ fn gather<'p>(
     plan: &'p ClonePlan,
     sources: &[Entity],
     options: &CloneOptions,
+    required: &[TypeId],
 ) -> Result<Gathered<'p>, CloneError> {
     if let Some(dead) = sources.iter().find(|e| !world.is_alive(**e)) {
         return Err(CloneError::SourceNotAlive(*dead));
@@ -585,11 +589,16 @@ fn gather<'p>(
             .iter()
             .filter(|t| !plan.known.contains(t))
             .count();
+        let required = required
+            .iter()
+            .filter_map(|&t| Some((t, !world.is_component_enabled_by_type(entity, t)?)))
+            .collect();
         members.push(Member {
             source: entity,
             values,
             off,
             unregistered,
+            required,
         });
     }
 
@@ -632,10 +641,14 @@ fn place(
         map.insert(member.source, copy);
     }
 
+    // What each copy was given, and what its original holds that something
+    // requires, for the fill below.
+    let mut fills = Vec::new();
     for member in gathered.members {
         let copy = map
             .get(member.source)
             .expect("every member was given a copy above");
+        let mut given = Vec::new();
         if member.unregistered > 0 {
             skipped.push(Skipped {
                 source: member.source,
@@ -654,11 +667,22 @@ fn place(
                 });
                 continue;
             };
+            let type_id = plan.components[index].type_id;
             let result = plan
                 .schema
                 .map_named(name, &mut value, &mut map)
                 .map_err(ComponentReflectError::from)
-                .and_then(|()| plan.components[index].data.insert(dest, copy, &value));
+                .and_then(|()| {
+                    // A copy holds what its original holds: writing one
+                    // component pulls nothing else in (`required.rs`).
+                    dest.required.set_copying(Some((copy, type_id)));
+                    let written = plan.components[index].data.insert(dest, copy, &value);
+                    dest.required.set_copying(None);
+                    written
+                });
+            if result.is_ok() {
+                given.push(type_id);
+            }
             match result {
                 Err(error) => skipped.push(Skipped {
                     source: member.source,
@@ -669,7 +693,6 @@ fn place(
                 }),
                 // Carry the off state (`toggle.rs`): the copy was inserted on.
                 Ok(()) if member.off.contains(&name) => {
-                    let type_id = plan.components[index].type_id;
                     if dest
                         .set_component_enabled_by_type(copy, type_id, false)
                         .is_err()
@@ -684,6 +707,9 @@ fn place(
                 }
                 Ok(()) => {}
             }
+        }
+        if !member.required.is_empty() {
+            fills.push((copy, given, member.required));
         }
     }
 
@@ -700,7 +726,11 @@ fn place(
     };
     for (child, parent) in gathered.links {
         if let (Some(c), Some(p)) = (map.get(child), map.get(parent)) {
+            // The original has this link, so like a value it pulls nothing in.
+            dest.required
+                .set_copying(Some((c, TypeId::of::<ChildOf>())));
             link(dest, child, p, c);
+            dest.required.set_copying(None);
         }
     }
     if let Some(parent) = options.parent {
@@ -709,6 +739,15 @@ fn place(
                 link(dest, root, parent, c);
             }
         }
+    }
+
+    // What an original holds that something requires, and the copy could not
+    // be given (not registered, say): a default of its own.
+    for (copy, mut given, required) in fills {
+        if dest.has_static::<ChildOf>(copy) {
+            given.push(TypeId::of::<ChildOf>());
+        }
+        dest.fill_required(copy, &given, &required);
     }
 
     CloneReport { map, skipped }
@@ -756,7 +795,8 @@ impl World {
         options: &CloneOptions,
     ) -> Result<CloneReport, CloneError> {
         self.check_clone_parent(options)?;
-        let gathered = gather(self, plan, sources, options)?;
+        let required = self.required.targets();
+        let gathered = gather(self, plan, sources, options, &required)?;
         Ok(place(self, plan, gathered, options, Outside::Keep))
     }
 
@@ -792,7 +832,8 @@ impl World {
         options: &CloneOptions,
     ) -> Result<CloneReport, CloneError> {
         self.check_clone_parent(options)?;
-        let gathered = gather(from, from_plan, sources, options)?;
+        let required = self.required.targets();
+        let gathered = gather(from, from_plan, sources, options, &required)?;
         Ok(place(self, plan, gathered, options, Outside::Dead))
     }
 
@@ -1937,5 +1978,146 @@ mod tests {
             .unwrap();
         assert!(again.is_complete());
         assert_eq!(dst.entity_count(), 4);
+    }
+
+    // ── required components ────────────────────────────────────────────
+
+    /// `Target` requires `Health`, `HiddenCore` (not registered, so never
+    /// copied) and `Shelf`.
+    fn requiring_world() -> World {
+        let mut w = world();
+        w.register_toggleable::<HiddenCore>().unwrap();
+        w.require_static_with::<Target, Health>(|| health(77))
+            .unwrap();
+        w.require_static_with::<Target, HiddenCore>(|| HiddenCore(77))
+            .unwrap();
+        w.require_with::<Target, Shelf>(|| Shelf(Entity::dead()))
+            .unwrap();
+        w
+    }
+
+    fn copy(w: &mut World, source: Entity) -> Entity {
+        let report = w.clone_entity(source, &CloneOptions::default()).unwrap();
+        report.copy_of(source).unwrap()
+    }
+
+    #[test]
+    fn a_copy_holds_what_its_original_holds_and_nothing_a_requirement_would_add() {
+        let mut w = requiring_world();
+        let a = w.spawn();
+        w.insert_static(a, Target(a));
+        w.remove_static::<Health>(a);
+        w.remove_static::<HiddenCore>(a);
+
+        let c = copy(&mut w, a);
+        assert_eq!(w.get_static::<Target>(c), Some(&Target(c)));
+        assert!(!w.has_static::<Health>(c), "removed from the original");
+        assert!(!w.has_static::<HiddenCore>(c));
+        assert_eq!(w.get::<Shelf>(c), Some(&Shelf(Entity::dead())));
+        // The next add is an ordinary one again.
+        let fresh = w.spawn();
+        w.insert_static(fresh, Target(fresh));
+        assert_eq!(w.get_static::<Health>(fresh), Some(&health(77)));
+    }
+
+    #[test]
+    fn a_required_component_that_cannot_be_copied_gets_its_default() {
+        let mut w = requiring_world();
+        let a = w.spawn();
+        w.insert_static(a, Target(a));
+        w.insert_static(a, HiddenCore(5));
+        w.insert_static(a, health(3));
+
+        let report = w.clone_entity(a, &CloneOptions::default()).unwrap();
+        let c = report.copy_of(a).unwrap();
+        assert_eq!(w.get_static::<Health>(c), Some(&health(3)));
+        assert_eq!(w.get_static::<HiddenCore>(c).map(|h| h.0), Some(77));
+        // Still reported: the original's value did not come across.
+        assert_eq!(report.skipped.len(), 1);
+
+        w.set_component_enabled::<HiddenCore>(a, false).unwrap();
+        let c = copy(&mut w, a);
+        assert_eq!(w.is_component_enabled::<HiddenCore>(c), Some(false));
+    }
+
+    #[test]
+    fn an_add_made_by_a_hook_while_copying_is_an_ordinary_add() {
+        #[derive(Default)]
+        struct Armed(bool);
+        let mut w = requiring_world();
+        w.insert_resource(Armed::default());
+        // Once armed, takes `Target` off again and puts it back.
+        w.register_component_hooks::<Target>().on_add(|world, ctx| {
+            let armed = &mut world.get_resource_mut::<Armed>().unwrap().0;
+            if std::mem::replace(armed, false) {
+                world
+                    .commands()
+                    .entity(ctx.entity)
+                    .remove_static::<Target>()
+                    .insert_static(Target(ctx.entity));
+            }
+        });
+        let a = w.spawn();
+        w.insert_static(a, Target(a));
+        w.remove_static::<Health>(a);
+
+        w.get_resource_mut::<Armed>().unwrap().0 = true;
+        let c = copy(&mut w, a);
+        // The copy of the value pulled nothing in; the re-add did.
+        assert_eq!(w.get_static::<Health>(c), Some(&health(77)));
+    }
+
+    #[test]
+    fn a_default_given_to_a_copy_runs_its_hooks() {
+        #[derive(Default)]
+        struct Added(Vec<Entity>);
+        let mut w = requiring_world();
+        w.insert_resource(Added::default());
+        w.register_component_hooks::<HiddenCore>()
+            .on_add(|world, ctx| {
+                let added = world.get_resource_mut::<Added>().unwrap();
+                added.0.push(ctx.entity);
+            });
+        let a = w.spawn();
+        w.insert_static(a, Target(a));
+        let c = copy(&mut w, a);
+        assert_eq!(w.get_resource::<Added>().unwrap().0, [a, c]);
+    }
+
+    #[test]
+    fn a_copy_of_a_tree_adds_nothing_through_the_links() {
+        let mut w = world();
+        w.require_static_with::<ChildOf, Health>(|| health(1))
+            .unwrap();
+        let (root, child) = (w.spawn(), w.spawn());
+        w.set_parent(child, root).unwrap();
+        w.remove_static::<Health>(child);
+        let options = CloneOptions {
+            subtree: true,
+            ..CloneOptions::default()
+        };
+        let report = w.clone_entity(root, &options).unwrap();
+        let c = report.copy_of(child).unwrap();
+        assert!(w.has_static::<ChildOf>(c));
+        assert!(!w.has_static::<Health>(c));
+    }
+
+    #[test]
+    fn a_copy_between_worlds_follows_the_original_not_the_destination() {
+        let mut src = world();
+        let a = src.spawn();
+        src.insert_static(a, Target(a));
+        src.insert_static(a, HiddenCore(5));
+
+        // Only the destination has the requirements.
+        let mut dst = requiring_world();
+        let report = dst
+            .copy_entities_from(&src, &[a], &CloneOptions::default())
+            .unwrap();
+        let c = report.copy_of(a).unwrap();
+        assert!(!dst.has_static::<Health>(c), "the original never had one");
+        assert!(!dst.has::<Shelf>(c));
+        // The original holds it, so the copy does, with its own default.
+        assert_eq!(dst.get_static::<HiddenCore>(c).map(|h| h.0), Some(77));
     }
 }

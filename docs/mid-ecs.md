@@ -514,6 +514,15 @@ observers, added and changed ticks). Built 2026-12-14 as gap 6b of `docs/researc
 tests: 1,476 (1,632 with `reflect`, 1,637 with all features); 43 doctests (46 with `reflect`); sandbox,
 rustc 1.97. Full documentation: `docs/mid-ecs-toggle.md`.
 
+### `required.rs`
+
+**What it does:** `World::require::<A, B>()` and `require_static::<A, B>()` (and the `_with` forms) make
+adding `A` also add `B` when the entity does not hold it, in the Sparse Shell or the Archetype Core.
+`RequireError` refuses a cycle, a repeat, and a registration made after entities hold the type. Built
+2026-12-24 as gap 9a of `docs/research-ecs-comparison.md`. Lib tests: 1,588 (1,750 with `reflect`, 1,755
+with all features); 47 doctests (50 with `reflect`); sandbox, rustc 1.97. Full documentation:
+`docs/mid-ecs-required-components.md`.
+
 ### `table_stamps.rs` and `table_changes.rs`
 
 **What it does:** a table-level change counter (gap 13). Per (table, component) an `added` and a

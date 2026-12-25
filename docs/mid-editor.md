@@ -116,7 +116,9 @@ All proposals, for the maintainer to confirm or change.
   of every entity except the two transform results (recomputed afterwards). Leaving play puts back
   each value, removes components play added, despawns entities play spawned, then re-attaches
   parents child by child in each parent's original order, after detaching every parent first so a
-  half-restored tree cannot look like a cycle.
+  half-restored tree cannot look like a cycle. A component that a restored value pulls in as a
+  requirement, and that the entity did not have when play began, is taken off again
+  (`docs/mid-ecs-required-components.md`).
 - **An entity that play despawned comes back under a new handle** (gap 7,
   `docs/mid-ecs-reflect.md`, "Entity remapping and cloning"). Despawning takes the whole subtree,
   so a snapshot entity can be lost without play having despawned it itself (play hung it under an

@@ -1,3 +1,7 @@
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/mid-remote.md, section "tests/components.rs"
+// ============================================================================
 //! Entities and their components: schema, stats, queries and every read and
 //! write.
 
@@ -685,6 +689,34 @@ fn spawn_returns_a_live_entity_with_its_components() {
     let empty = f.ok("world.spawn_entity", r#"{"components":null}"#);
     assert_ne!(empty, result);
     assert_eq!(f.world.entity_count(), 3);
+}
+
+#[test]
+fn given_values_are_in_place_before_a_requirement_could_fill_them() {
+    let mut f = Fixture::new();
+    // `Health` comes first in the request, and requires `Mood`: inserting it
+    // first would make a default `Mood` only to overwrite it.
+    f.world
+        .require_with::<Health, Mood>(|| panic!("the request gives the value"))
+        .unwrap();
+    let result = f.ok(
+        "world.spawn_entity",
+        r#"{"components":{"test::Health":{"current":5,"max":6},"test::Mood":2}}"#,
+    );
+    let entity = mid_ecs::Entity::from_ffi(result.get("entity").unwrap().as_u64().unwrap());
+    assert_eq!(f.world.get::<Mood>(entity), Some(&Mood(2)));
+}
+
+#[test]
+fn a_spawn_adds_what_its_components_require() {
+    let mut f = Fixture::new();
+    f.world.require_with::<Health, Mood>(|| Mood(9)).unwrap();
+    let result = f.ok(
+        "world.spawn_entity",
+        r#"{"components":{"test::Health":{"current":5,"max":6}}}"#,
+    );
+    let entity = mid_ecs::Entity::from_ffi(result.get("entity").unwrap().as_u64().unwrap());
+    assert_eq!(f.world.get::<Mood>(entity), Some(&Mood(9)));
 }
 
 #[test]
