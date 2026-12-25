@@ -122,3 +122,18 @@ pub(crate) fn apply_positional_correction(
         }
     }
 }
+
+/// Deterministic lookup in a sorted `CachedImpulse` slice (no `HashMap`).
+#[inline]
+pub(crate) fn lookup_cached_impulse(
+    cache: &[crate::solver::traits::CachedImpulse],
+    key: (u32, u32, u32),
+) -> (f32, f32, f32) {
+    match cache.binary_search_by_key(&key, |entry| entry.key) {
+        Ok(idx) => {
+            let e = cache[idx];
+            (e.jn, e.jt1, e.jt2)
+        }
+        Err(_) => (0.0, 0.0, 0.0),
+    }
+}

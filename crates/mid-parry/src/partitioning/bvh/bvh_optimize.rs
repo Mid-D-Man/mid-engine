@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced is_multiple_of (Rust 1.87) with `% == 0` for Rust 1.75 MSRV.
 use super::{Bvh, BvhWorkspace};
 use crate::math::Real;
 use core::cmp::Ordering;
@@ -13,9 +14,9 @@ impl Bvh {
         let num_optimized_leaves = (num_leaves * TARGET_REBUILD_NODE_PERCENTAGE).div_ceil(100);
 
         let num_leaves_sqrt = (num_leaves as Real).sqrt();
-        let root_mode = if frame_index.is_multiple_of(2) {
+        let root_mode = if frame_index % 2 == 0 {
             RootOptimizationMode::Skip
-        } else if (frame_index / 2).is_multiple_of(16) {
+        } else if (frame_index / 2) % 16 == 0 {
             RootOptimizationMode::BreadthFirst
         } else {
             RootOptimizationMode::PriorityQueue

@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced Option::is_none_or (Rust 1.82) with map_or for Rust 1.75 MSRV.
 use crate::bounding_volume::BoundingVolume;
 use crate::math::{Pose, Real};
 use crate::query::{Contact, QueryDispatcher};
@@ -24,7 +25,7 @@ where
         // The elements are already in the heightfield's local frame, so the sub-shape
         // contact needs no transform.
         if let Ok(Some(c)) = dispatcher.contact(pos12, elt1, shape2, prediction) {
-            if result.is_none_or(|best| c.dist < best.dist) {
+            if result.map_or(true, |best| c.dist < best.dist) {
                 result = Some(c);
             }
         }

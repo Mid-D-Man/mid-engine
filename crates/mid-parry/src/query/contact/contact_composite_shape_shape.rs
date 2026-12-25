@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced Option::is_none_or (Rust 1.82) with map_or for Rust 1.75 MSRV.
 use crate::bounding_volume::BoundingVolume;
 use crate::math::{Pose, Real};
 use crate::query::{Contact, QueryDispatcher};
@@ -27,7 +28,7 @@ impl<S: ?Sized + CompositeShape> CompositeShapeRef<'_, S> {
                 if let Ok(Some(mut c)) =
                     dispatcher.contact(&part_pos1.inv_mul(pose12), part1, shape2, prediction)
                 {
-                    let replace = result.is_none_or(|(_, cbest)| c.dist < cbest.dist);
+                    let replace = result.map_or(true, |(_, cbest)| c.dist < cbest.dist);
 
                     if replace {
                         if let Some(part_pos1) = part_pos1 {

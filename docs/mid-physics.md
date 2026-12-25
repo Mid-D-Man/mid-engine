@@ -156,3 +156,20 @@ cargo bench -p physics-vs-crates --bench vs_physics_crates --profile bench
 4. Updated `.github/workflows/bench-vs-physics-crates.yml` so compiler errors and failing step tails appear directly in the GitHub Actions step summary instead of being hidden when no Criterion output is produced.
 
 **Cleanup note for repos that applied v1**: Remove the obsolete flat files (`crates/mid-physics/src/{real,body,collider,narrowphase,solver,world}.rs`) using `.mdix/patches/patch.mdix` or `rm`.
+
+---
+
+### v3 — Fixed `tests/behaviour.rs` defects, real TGS substeps, warm starting, and `mid-parry` Rust 1.75 patch
+
+Per the maintainer's decisions against `docs/research-physics.md`:
+- **Contacts (`collision/narrowphase.rs`)**: upgraded `obb_obb_sat` from 6 face axes with a single midpoint to **full 15-axis SAT** (6 face + 9 edge×edge axes) with stack-allocated **Sutherland-Hodgman face clipping** (up to 4 contact points directly under the box with deterministic feature IDs). Fixes `a_box_rests_on_a_larger_floor`.
+- **Restitution (`solver/pgs.rs`, `solver/tgs_soft.rs`)**: capture pre-solve normal velocity once per tick (`restitution_bias`) before iteration 0, and disable soft-constraint impulse damping on active bounces so later iterations (or the zero-bias relaxation pass) never cancel the rebound. Fixes `a_ball_bounces` (and adds `a_ball_bounces_with_pgs`).
+- **Warm starting (`solver/traits.rs`, `solver/position.rs`, `solver/pgs.rs`, `solver/tgs_soft.rs`)**: deterministic sorted `Vec<CachedImpulse>` keyed by `(body_a, body_b, feature_id)` (zero `HashMap`).
+- **Real TGS Soft substeps (`solver/tgs_soft.rs`, `world/physics_world.rs`)**: `PhysicsWorld::step` runs `solver.requested_substeps(&self.config)` real substeps of `h = dt / N`, integrating positions and refreshing contact penetrations/contact arms between substeps, followed by a zero-bias relaxation pass.
+- **Sleep islands (`world/physics_world.rs`)**: connected dynamic bodies (excluding static floors) share union-find islands so all members sleep together only when every member is calm for `SLEEP_TIME_THRESHOLD`. Fixes `a_stack_of_three_falls_asleep`.
+- **Tests (`tests/behaviour.rs`)**: removed all three `#[ignore]` attributes and added `a_ball_bounces_with_pgs` + `obb_large_floor_produces_four_clipped_contacts`.
+- **Multiplayer determinism decision**: default runtime targets **server-authoritative with client prediction** (fast `f32` SIMD + `DVec3::to_view_relative`), keeping the `Real` / `SimScalar` seam intact for an optional separate fixed-point rollback mode.
+- **`mid-parry` Rust 1.75 MSRV patch** (Apache-2.0 change notice added at line 1 of each modified file):
+  - Replaced `Option::is_none_or` (Rust 1.82) with `map_or(true, ...)` in `contact_composite_shape_shape.rs`, `contact_heightfield_shape.rs`, and `compound.rs`.
+  - Replaced `is_multiple_of` (Rust 1.87) with `% == 0` in `bvh_optimize.rs` (2), `gjk.rs` (1), and `median.rs` (1).
+- **Important**: Re-run `bench-vs-physics-crates.yml` after applying v3 so stack and shower timings are measured against working 4-point clipped contacts.

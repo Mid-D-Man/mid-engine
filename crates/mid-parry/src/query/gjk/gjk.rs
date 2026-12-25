@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced is_multiple_of (Rust 1.87) with `% == 0` for Rust 1.75 MSRV.
 //! The Gilbert-Johnson-Keerthi distance algorithm.
 //!
 //! # What is GJK?
@@ -859,7 +860,7 @@ where
 fn perturbed_dir(dir: Vector, seed: usize) -> Vector {
     const OFFSET: Real = 1.0e-2;
     let axis = (seed - 1) % DIM;
-    let sign = if ((seed - 1) / DIM).is_multiple_of(2) {
+    let sign = if ((seed - 1) / DIM) % 2 == 0 {
         1.0
     } else {
         -1.0

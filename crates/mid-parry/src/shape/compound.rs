@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced Option::is_none_or (Rust 1.82) with map_or for Rust 1.75 MSRV.
 //!
 //! Shape composed from the union of primitives.
 //!
@@ -544,7 +545,7 @@ impl Compound {
                         .map(|face| {
                             parts_sharing_face
                                 .get(&face_key(face))
-                                .is_none_or(|parts| *parts <= 1)
+                                .map_or(true, |parts| *parts <= 1)
                         })
                         .collect(),
                 )

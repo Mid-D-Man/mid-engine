@@ -7,6 +7,15 @@
 use crate::body::RigidBody;
 use crate::collision::ContactManifold;
 
+/// Cached impulse entry keyed deterministically by `(body_a, body_b, feature_id)`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CachedImpulse {
+    pub key: (u32, u32, u32),
+    pub jn: f32,
+    pub jt1: f32,
+    pub jt2: f32,
+}
+
 /// Shared solver tuning knobs across PGS and TGS Soft backends.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SolverConfig {
@@ -48,6 +57,15 @@ pub trait ContactSolver {
     /// Short identifier displayed in editor/CI benchmarks.
     fn name(&self) -> &'static str;
 
+    /// Number of world-driven substeps requested per fixed tick.
+    /// `PgsSolver` returns `1`; `TgsSoftSolver` returns `config.substeps.max(1)`.
+    fn requested_substeps(&self, _config: &SolverConfig) -> u32 {
+        1
+    }
+
+    /// Clears warm-starting impulse history (useful on teleports/scene resets).
+    fn reset_cache(&mut self) {}
+
     /// Solves velocity constraints (normal impulse + Coulomb tangent friction)
     /// for all canonically ordered manifolds.
     fn solve_velocities(
@@ -57,6 +75,22 @@ pub trait ContactSolver {
         dt: f32,
         config: &SolverConfig,
     );
+
+    /// Substep-aware velocity solve used by [`crate::PhysicsWorld`].
+    /// `capture_restitution` should be `true` only on the first substep of a tick
+    /// (or when solving a single-step tick). `apply_bias` is `false` for the
+    /// final relaxation pass.
+    fn solve_velocities_step(
+        &mut self,
+        bodies: &mut [RigidBody],
+        manifolds: &[ContactManifold],
+        dt: f32,
+        config: &SolverConfig,
+        _capture_restitution: bool,
+        _apply_bias: bool,
+    ) {
+        self.solve_velocities(bodies, manifolds, dt, config);
+    }
 
     /// Resolves residual overlap so stacked shapes do not sink over time.
     fn solve_positions(

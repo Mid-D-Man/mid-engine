@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced is_multiple_of (Rust 1.87) with `% == 0` for Rust 1.75 MSRV.
 use crate::math::Real;
 
 /// Computes the median of a set of values.
@@ -91,7 +92,7 @@ pub fn median(vals: &mut [Real]) -> Real {
 
     let n = vals.len();
 
-    if n.is_multiple_of(2) {
+    if n % 2 == 0 {
         (vals[n / 2 - 1] + vals[n / 2]) / 2.0
     } else {
         vals[n / 2]
