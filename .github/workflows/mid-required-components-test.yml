@@ -1,0 +1,296 @@
+# .github/workflows/mid-required-components-test.yml
+# Tests for required components (gap 9a): crates/mid-ecs (required.rs: a type
+# that requires others, on every add path, clone and copy, and the toggle mark),
+# mid-name (a name cannot be switched off), mid-remote (given values arrive
+# before defaults) and mid-editor (Stop does not bring a removed required
+# component back), with the crates that depend on mid-editor. See
+# docs/mid-ecs-required-components.md and "CI and Workflows" there.
+#
+# Every check runs even when an earlier one fails, so one run reports all of
+# them; the last step then fails the run if any of them failed. rustfmt and
+# clippy are reported and do not fail the run (rustfmt: ffi.rs and world.rs of
+# mid-ecs already differ on main; clippy: main itself does not compile mid-ecs
+# under clippy because of two mut_from_ref errors in resource.rs).
+#
+# The C surface of mid-ecs changed only in its comments, so there is no C smoke
+# test here (mid-ecs-ffi-test.yml runs it).
+#
+# Run: Actions -> "mid-required-components Tests" -> Run workflow
+# DO NOT add push/pull_request triggers.
+
+name: mid-required-components Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, i686-unknown-linux-gnu
+
+      - name: Get Rust version
+        id: rustver
+        run: echo "ver=$(rustc --version)" >> "$GITHUB_OUTPUT"
+
+      # The registry only, never target/ and never ~/.cargo/bin/, with a key
+      # scoped to this change and OS (docs/RUST_AND_CRATE_GUIDELINES.md, section 7).
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-required-components-${{ runner.os }}-${{ hashFiles('crates/mid-ecs/Cargo.toml', 'crates/mid-remote/Cargo.toml', 'crates/mid-editor/Cargo.toml', 'crates/mid-name/Cargo.toml', 'crates/mid-reflect/Cargo.toml', 'crates/mid-app/Cargo.toml', 'crates/mid-collections/Cargo.toml', 'crates/mid-math/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-required-components-${{ runner.os }}-
+
+      - name: Install the 32-bit C toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-multilib
+          cargo --version
+
+      - name: Check formatting
+        id: fmt
+        continue-on-error: true
+        run: cargo fmt -p mid-ecs -p mid-remote -p mid-name -p mid-editor --check
+
+      # Findings in the four crates only, read from the short output.
+      - name: Clippy
+        id: clippy
+        continue-on-error: true
+        run: |
+          set +e
+          cargo clippy -p mid-ecs -p mid-remote -p mid-name -p mid-editor --features mid-ecs/reflect,mid-remote/app \
+            --all-targets --no-deps --message-format short 2>&1 | tee clippy-raw.txt
+          if grep -E '^crates/(mid-ecs|mid-remote|mid-name|mid-editor)/' clippy-raw.txt; then
+            echo "Clippy found something in mid-ecs, mid-remote, mid-name or mid-editor."
+            exit 1
+          fi
+          exit 0
+
+      - name: Tests (mid-ecs, no features)
+        id: test_ecs
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-ecs --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-ecs-raw.txt
+
+      - name: Tests (mid-ecs, reflect feature)
+        id: test_ecs_reflect
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-ecs --features reflect --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-ecs-reflect-raw.txt
+
+      - name: Tests (mid-ecs, all features)
+        id: test_ecs_all
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-ecs --all-features --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-ecs-all-raw.txt
+
+      - name: Tests (mid-remote, no features)
+        id: test_remote
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-remote --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-remote-raw.txt
+
+      - name: Tests (mid-remote, app feature)
+        id: test_remote_app
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-remote --features app --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-remote-app-raw.txt
+
+      - name: Tests (mid-name)
+        id: test_name
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-name --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-name-raw.txt
+
+      - name: Tests (mid-name, all features)
+        id: test_name_all
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-name --all-features --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-name-all-raw.txt
+
+      - name: Tests (mid-editor and what depends on it)
+        id: test_editor
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-editor -p mid-editor-ffi -p mid-paint-cpu --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-editor-raw.txt
+
+      # The line transport of mid-remote is not built for wasm32; the rest has
+      # to compile.
+      - name: Check wasm32
+        id: wasm
+        continue-on-error: true
+        run: |
+          cargo check -p mid-ecs --target wasm32-unknown-unknown
+          cargo check -p mid-ecs --features reflect --target wasm32-unknown-unknown
+          cargo check -p mid-remote --target wasm32-unknown-unknown
+          cargo check -p mid-remote --features app --target wasm32-unknown-unknown
+          cargo check -p mid-name --target wasm32-unknown-unknown
+
+      # The editor's phone is 32-bit ARM, so 32-bit x86 is the nearest thing
+      # that can be run here.
+      - name: Tests on 32-bit x86
+        id: i686
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            cargo test -p mid-ecs -p mid-name -p mid-editor --features mid-ecs/reflect --target i686-unknown-linux-gnu \
+              --color=never --no-fail-fast -- --show-output
+            cargo test -p mid-remote --features app --target i686-unknown-linux-gnu \
+              --color=never --no-fail-fast -- --show-output
+          } 2>&1 | tee test-i686-raw.txt
+
+      - name: Parse results to JSON
+        if: always()
+        env:
+          BUILD_NUM:    ${{ github.run_number }}
+          BRANCH:       ${{ github.ref_name }}
+          COMMIT:       ${{ github.sha }}
+          RUST_VERSION: ${{ steps.rustver.outputs.ver }}
+        run: |
+          python3 scripts/parse_test_results.py --crate mid-required-components \
+            --build "$BUILD_NUM" --branch "$BRANCH" --commit "$COMMIT" \
+            --rust-version "$RUST_VERSION" --out mid-required-components-test-results.json \
+            "test-ecs-raw.txt:mid-ecs, no features" \
+            "test-ecs-reflect-raw.txt:mid-ecs, reflect" \
+            "test-ecs-all-raw.txt:mid-ecs, all features" \
+            "test-remote-raw.txt:mid-remote, no features" \
+            "test-remote-app-raw.txt:mid-remote, app" \
+            "test-name-raw.txt:mid-name" \
+            "test-name-all-raw.txt:mid-name, all features" \
+            "test-editor-raw.txt:mid-editor and dependents" \
+            "test-i686-raw.txt:i686"
+
+      - name: Write results to job summary
+        if: always()
+        env:
+          OUTCOMES: >-
+            rustfmt=${{ steps.fmt.outcome }}
+            clippy=${{ steps.clippy.outcome }}
+            tests-mid-ecs=${{ steps.test_ecs.outcome }}
+            tests-mid-ecs-reflect=${{ steps.test_ecs_reflect.outcome }}
+            tests-mid-ecs-all-features=${{ steps.test_ecs_all.outcome }}
+            tests-mid-remote=${{ steps.test_remote.outcome }}
+            tests-mid-remote-app=${{ steps.test_remote_app.outcome }}
+            tests-mid-name=${{ steps.test_name.outcome }}
+            tests-mid-name-all-features=${{ steps.test_name_all.outcome }}
+            tests-mid-editor=${{ steps.test_editor.outcome }}
+            wasm32-check=${{ steps.wasm.outcome }}
+            i686-tests=${{ steps.i686.outcome }}
+        run: |
+          python3 - << 'PYEOF'
+          import json, os
+
+          path = 'mid-required-components-test-results.json'
+          result = json.load(open(path))
+          summary = result['summary']
+          summary['total'] = summary['passed'] + summary['failed'] + summary['ignored']
+          json.dump(result, open(path, 'w'), indent=2)
+
+          out = [f"## mid-required-components Test Results, build #{result['build']}", '',
+                 f"Branch: `{result['branch']}` | Commit: `{result['commit']}` "
+                 f"| Rust: `{result['rust_version']}`", '',
+                 f"{summary['passed']} passed, {summary['failed']} failed, "
+                 f"{summary['ignored']} ignored", '',
+                 '| Step | Result |', '|---|---|']
+          for item in os.environ['OUTCOMES'].split():
+              name, _, outcome = item.partition('=')
+              mark = '✅' if outcome == 'success' else '❌'
+              out.append(f'| {name} | {mark} {outcome} |')
+          out += ['', '| Suite | Passed | Failed |', '|---|---|---|']
+          for s in result['suites']:
+              out.append(f"| {s['name']} | {s['passed']} | {s['failed']} |")
+          failures = [(s['name'], t) for s in result['suites'] for t in s['tests']
+                      if t['status'] == 'failed']
+          if failures:
+              out += ['', '### Failures', '']
+              for suite_name, t in failures:
+                  out.append(f"- **{suite_name} :: {t['name']}**")
+                  detail = (t.get('output') or '').strip().splitlines()
+                  if detail:
+                      out.append(f'  - `{detail[0]}`')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('\n'.join(out) + '\n')
+          PYEOF
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mid-required-components-test-results-${{ github.run_number }}
+          path: |
+            mid-required-components-test-results.json
+            clippy-raw.txt
+            test-ecs-raw.txt
+            test-ecs-reflect-raw.txt
+            test-ecs-all-raw.txt
+            test-remote-raw.txt
+            test-remote-app-raw.txt
+            test-name-raw.txt
+            test-name-all-raw.txt
+            test-editor-raw.txt
+            test-i686-raw.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # Last, so that everything above has already reported.
+      - name: Fail the run if any check failed
+        if: always()
+        env:
+          GATED: >-
+            ${{ steps.test_ecs.outcome }}
+            ${{ steps.test_ecs_reflect.outcome }}
+            ${{ steps.test_ecs_all.outcome }}
+            ${{ steps.test_remote.outcome }}
+            ${{ steps.test_remote_app.outcome }}
+            ${{ steps.test_name.outcome }}
+            ${{ steps.test_name_all.outcome }}
+            ${{ steps.test_editor.outcome }}
+            ${{ steps.wasm.outcome }}
+            ${{ steps.i686.outcome }}
+        run: |
+          for outcome in $GATED; do
+            if [ "$outcome" != "success" ]; then
+              echo "At least one check did not succeed. See the job summary."
+              exit 1
+            fi
+          done
+          python3 -c "
+          import json, sys
+          s = json.load(open('mid-required-components-test-results.json'))['summary']
+          print(s)
+          sys.exit(1 if s['failed'] or not s['total'] else 0)
+          "
