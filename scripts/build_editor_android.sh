@@ -187,7 +187,8 @@ stage_compile() {
     local cflags=(-std=gnu99 "$OPT" -fPIC -ffunction-sections -fdata-sections -funwind-tables -fstack-protector-strong
                   -Wall -Wextra -Wno-unused-parameter -Werror=implicit-function-declaration
                   -DPLATFORM_ANDROID -DGRAPHICS_API_OPENGL_ES2 "-DEDITOR_VERSION=\"$VERSION_NAME\""
-                  -I"$OUT/raylib/src" -I"$FFI/include" -I"$CPU_FFI/include")
+                  -I"$OUT/raylib/src" -I"$FFI/include" -I"$CPU_FFI/include"
+                  -I"$NDK/sources/android/native_app_glue")
     if [ "$DEFAULT_BACKEND" = "cpu" ]; then
         cflags+=(-DEDITOR_DEFAULT_BACKEND_CPU)
         echo "default paint backend: cpu (-DEDITOR_DEFAULT_BACKEND_CPU)"

@@ -1437,3 +1437,118 @@ fn a_tap_between_two_keys_does_nothing_and_no_text_shows_through_the_keypad() {
     press_keys(&mut e, &["Done"]);
     assert_eq!(number(&e, "Cube.001", "translation.x"), 7.0);
 }
+
+// ── opening, closing, adding, deleting, and the system bars ──────────────────
+
+/// Taps the mark that opens and closes the row of `name`.
+fn tap_mark(e: &mut Editor, name: &str) {
+    let (x, y, size) = find_text(e, name).unwrap();
+    let u = e.unit();
+    // The mark is left of the dot, which is left of the name.
+    tap(e, x - 29.0 * u, y + size * 0.5);
+}
+
+#[test]
+fn tapping_the_mark_closes_and_opens_a_row_without_selecting_it() {
+    let mut e = editor(W, H);
+    assert!(find_text(&e, "Cube.001").is_some());
+    tap_mark(&mut e, "Cube");
+    assert!(find_text(&e, "Cube.001").is_none());
+    assert_eq!(e.selected(), None);
+    assert!(texts(&e).iter().any(|s| s == "12 entities"), "only not shown");
+    tap_mark(&mut e, "Cube");
+    assert!(find_text(&e, "Cube.001").is_some());
+}
+
+#[test]
+fn the_add_menu_adds_at_the_top_level_and_selects_what_it_added() {
+    let mut e = editor(W, H);
+    assert!(find_text(&e, "New cube").is_none());
+    tap_text(&mut e, "+");
+    assert!(find_text(&e, "New cube").is_some());
+    assert!(find_text(&e, "Child cube").is_none(), "nothing is selected");
+    tap_text(&mut e, "New cube");
+    e.frame(0.016);
+    assert!(find_text(&e, "New empty").is_none(), "the menu closed");
+    let added = e.world().find("Cube.012").unwrap();
+    assert_eq!(e.selected(), Some(added));
+    assert_eq!(e.world().world().parent(added), None);
+    assert!(find_text(&e, "Cube.012").is_some(), "scrolled into sight");
+    assert!(texts(&e).iter().any(|s| s == "13 entities"));
+}
+
+#[test]
+fn a_child_is_added_under_the_selection_and_delete_takes_the_subtree() {
+    let mut e = editor(W, H);
+    tap_text(&mut e, "Cube");
+    let parent = e.selected().unwrap();
+    tap_text(&mut e, "+");
+    tap_text(&mut e, "Child empty");
+    e.frame(0.016);
+    let child = e.world().find("Empty").unwrap();
+    assert_eq!(e.world().world().parent(child), Some(parent));
+    // Delete the parent: its subtree goes with it.
+    let before = e.world().entity_count();
+    scroll_panel(&mut e, false, 2);
+    tap_text(&mut e, "Cube");
+    tap_text(&mut e, "+");
+    tap_text(&mut e, "Delete Cube");
+    assert_eq!(e.selected(), None);
+    assert!(e.world().find("Cube").is_none() && e.world().find("Empty").is_none());
+    assert!(e.world().entity_count() < before - 1);
+}
+
+#[test]
+fn a_tap_outside_the_menu_closes_it_and_does_nothing_else() {
+    let mut e = editor(W, H);
+    tap_text(&mut e, "+");
+    let tabs = e.areas().tabs;
+    tap(&mut e, tabs.x + tabs.w - 20.0, tabs.y + tabs.h * 0.5); // the Console tab
+    assert!(find_text(&e, "New cube").is_none());
+    assert_eq!(e.tab(), Tab::Hierarchy, "the tap was the menu's");
+    tap_text(&mut e, "+");
+    tap_text(&mut e, "+");
+    assert!(find_text(&e, "New cube").is_none(), "closed by the same spot");
+}
+
+#[test]
+fn a_cube_picked_in_the_view_gets_a_row_even_inside_a_closed_one() {
+    let mut e = editor(W, H);
+    let target = e.world().find("Cube.001").unwrap();
+    tap_mark(&mut e, "Cube");
+    assert!(find_text(&e, "Cube.001").is_none());
+    let cam = Perspective::new(&e.viewport().orbit, e.areas().viewport);
+    let (at, _) = cam.project(e.world().position_of(target).unwrap()).unwrap();
+    tap(&mut e, at[0], at[1]);
+    e.frame(0.016);
+    let picked = e.selected().expect("a cube was under the finger");
+    assert!(find_text(&e, &e.world().name_of(picked)).is_some(), "and it has a row");
+}
+
+#[test]
+fn everything_stays_above_what_the_system_draws_over() {
+    let mut e = editor(W, H);
+    let status = e.areas().status;
+    let lowest = |e: &Editor| {
+        e.paint()
+            .items
+            .iter()
+            .filter(|i| i.kind == KIND_TEXT)
+            .map(|i| i.b + i.extra)
+            .fold(0.0f32, f32::max)
+    };
+    assert!(lowest(&e) > H - 126.0, "without insets the status bar is under a bar that tall");
+    e.set_insets(0.0, 0.0, 0.0, 126.0);
+    let moved = e.areas().status;
+    assert!((status.y - moved.y - 126.0).abs() < 1.0);
+    assert!(moved.y + moved.h <= H - 126.0);
+    assert!(lowest(&e) <= H - 126.0);
+    // A rotation keeps them; no value can push the layout off the screen.
+    e.resize(H, W);
+    e.frame(0.016);
+    let a = e.areas().status;
+    assert!(a.y + a.h <= W - 126.0);
+    e.set_insets(f32::NAN, -5.0, f32::INFINITY, 1.0e9);
+    let a = e.areas().status;
+    assert!(a.y + a.h <= W * 0.75 && a.h > 0.0);
+}

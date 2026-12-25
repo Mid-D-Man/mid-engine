@@ -65,6 +65,10 @@ void mid_editor_free(MidEditor *editor);
 /* The screen changed size. Sizes that are not positive and finite are ignored. */
 void mid_editor_resize(MidEditor *editor, float width, float height);
 
+/* How much of each edge of the screen the system draws over (navigation bar, status bar, notch), in pixels: the editor lays everything out
+   inside the rest. Negative and non-finite values count as none; no edge takes more than a quarter of its side. */
+void mid_editor_set_insets(MidEditor *editor, float left, float top, float right, float bottom);
+
 /* One pointer event. phase is a MID_PHASE_* value; others are ignored. */
 void mid_editor_pointer(MidEditor *editor, int32_t phase, int32_t id, float x, float y);
 

@@ -22,9 +22,9 @@ use mid_math::{Affine3, Quat, Vec3};
 use mid_name::{Name, WorldNames};
 use mid_reflect::{TypeRegistry, Value};
 
-use crate::components::{registry, Bob, BoxShape};
+use crate::components::{registry, Bob, BoxShape, Rgba};
 use crate::inspect::{self, Row};
-use crate::scene::spawn_demo;
+use crate::scene::{spawn_demo, PALETTE};
 
 /// Components that follow from others and are recomputed after a restore, so
 /// the play-mode snapshot does not keep them. `InheritedDisabled` follows from
@@ -163,6 +163,10 @@ pub struct HierarchyRow {
     /// Whether it is disabled, itself or through an ancestor: the panel
     /// shows such a row dimmed. A disabled entity stays in the tree.
     pub disabled: bool,
+    /// Whether it has children, and so can be opened and closed.
+    pub has_children: bool,
+    /// Whether its children are left out of the rows.
+    pub collapsed: bool,
 }
 
 /// What putting the world back after play changed.
@@ -219,6 +223,31 @@ struct Snapshot {
     entities: Vec<Saved>,
 }
 
+/// Calls `visit` with each entity and its depth in the order the hierarchy
+/// lists them, leaving out what is under a `collapsed` one, until `visit`
+/// returns `false`.
+fn walk(
+    world: &World,
+    roots: &[Entity],
+    collapsed: &HashSet<Entity>,
+    mut visit: impl FnMut(Entity, usize) -> bool,
+) {
+    let mut stack: Vec<(Entity, usize)> = Vec::new();
+    for &root in roots {
+        stack.push((root, 0));
+        while let Some((entity, depth)) = stack.pop() {
+            if !visit(entity, depth) {
+                return;
+            }
+            if !collapsed.contains(&entity) {
+                for &child in world.children(entity).iter().rev() {
+                    stack.push((child, depth + 1));
+                }
+            }
+        }
+    }
+}
+
 /// The editor's world.
 pub struct EditorWorld {
     app: App,
@@ -226,6 +255,10 @@ pub struct EditorWorld {
     drawables: Vec<Drawable>,
     roots: Vec<Entity>,
     rows: usize,
+    /// The entities whose children the hierarchy does not show.
+    collapsed: HashSet<Entity>,
+    /// How many entities have been added by hand, to set each apart.
+    added: u32,
     snapshot: Option<Snapshot>,
     /// Up to which tick the composed transforms are known to be right. A table
     /// of a column [`transforms_dirty`] reads that the world stamps after it
@@ -274,6 +307,8 @@ impl EditorWorld {
             drawables: Vec::new(),
             roots: Vec::new(),
             rows: 0,
+            collapsed: HashSet::new(),
+            added: 0,
             snapshot: None,
             // A tracker that has seen nothing: the first refresh builds all.
             composed: ChangeTracker::new(),
@@ -393,8 +428,19 @@ impl EditorWorld {
         // The handle as a whole would put a revived entity after every older
         // one, because its generation is higher.
         self.roots.sort_by_key(|e| e.index());
-        // Every entity is under some root, so the rows are the entities.
-        self.rows = world.entity_count();
+        self.collapsed.retain(|e| world.is_alive(*e));
+        // Every entity is under some root, so with nothing closed the rows are
+        // the entities.
+        self.rows = if self.collapsed.is_empty() {
+            world.entity_count()
+        } else {
+            let mut shown = 0;
+            walk(world, &self.roots, &self.collapsed, |_, _| {
+                shown += 1;
+                true
+            });
+            shown
+        };
     }
 
     /// The boxes to draw, as of the last [`Self::refresh`].
@@ -407,13 +453,20 @@ impl EditorWorld {
         self.drawables.len()
     }
 
-    /// How many rows the hierarchy has: one per entity.
+    /// How many rows the hierarchy has: one per entity that is not inside a
+    /// closed one.
     pub fn row_count(&self) -> usize {
         self.rows
     }
 
+    /// How many entities the world holds, shown in the hierarchy or not.
+    pub fn entity_count(&self) -> usize {
+        self.app.world.entity_count()
+    }
+
     /// The hierarchy rows from row `first` on, at most `count` of them, in
-    /// tree order: roots by entity index, each followed by its children in order.
+    /// tree order: roots by entity index, each followed by its children in
+    /// order unless it is closed.
     pub fn hierarchy_rows(&self, first: usize, count: usize, out: &mut Vec<HierarchyRow>) {
         out.clear();
         if count == 0 {
@@ -421,26 +474,118 @@ impl EditorWorld {
         }
         let world = &self.app.world;
         let mut index = 0usize;
-        let mut stack: Vec<(Entity, usize)> = Vec::new();
-        for &root in &self.roots {
-            stack.push((root, 0));
-            while let Some((entity, depth)) = stack.pop() {
-                if index >= first {
-                    out.push(HierarchyRow {
-                        entity,
-                        depth,
-                        disabled: world.is_effectively_disabled(entity),
-                    });
-                    if out.len() == count {
-                        return;
-                    }
-                }
-                index += 1;
-                for &child in world.children(entity).iter().rev() {
-                    stack.push((child, depth + 1));
-                }
+        walk(world, &self.roots, &self.collapsed, |entity, depth| {
+            if index >= first {
+                out.push(HierarchyRow {
+                    entity,
+                    depth,
+                    disabled: world.is_effectively_disabled(entity),
+                    has_children: !world.children(entity).is_empty(),
+                    collapsed: self.collapsed.contains(&entity),
+                });
             }
+            index += 1;
+            out.len() < count
+        });
+    }
+
+    /// Which row `entity` is on; `None` if it is not shown.
+    pub fn row_of(&self, entity: Entity) -> Option<usize> {
+        let mut index = 0usize;
+        let mut found = None;
+        walk(&self.app.world, &self.roots, &self.collapsed, |e, _| {
+            if e == entity {
+                found = Some(index);
+            }
+            index += 1;
+            found.is_none()
+        });
+        found
+    }
+
+    /// Closes `entity`'s children in the hierarchy, or opens them again.
+    pub fn toggle_collapsed(&mut self, entity: Entity) {
+        if !self.collapsed.remove(&entity) && !self.app.world.children(entity).is_empty() {
+            self.collapsed.insert(entity);
         }
+        self.rebuild_structure();
+    }
+
+    /// Opens whatever is closed above `entity`, so that it has a row.
+    pub fn reveal(&mut self, entity: Entity) {
+        let mut at = entity;
+        let mut opened = false;
+        while let Some(parent) = self.app.world.parent(at) {
+            opened |= self.collapsed.remove(&parent);
+            at = parent;
+        }
+        if opened {
+            self.rebuild_structure();
+        }
+    }
+
+    /// Adds an entity and gives it a row: a cube or an empty one, under
+    /// `parent` or at the top level. A top level one goes at `position`, a
+    /// child just above its parent; each is set a little aside from the one
+    /// added before, so that they do not hide each other. Added while playing,
+    /// it is gone again when play ends.
+    pub fn add(&mut self, shape: bool, parent: Option<Entity>, position: [f32; 3]) -> Entity {
+        let parent = parent.filter(|p| self.app.world.is_alive(*p));
+        let name = self.free_name(if shape { "Cube" } else { "Empty" });
+        let aside = 1.25 * (self.added % 6) as f32;
+        let local = match parent {
+            Some(_) => Vec3::new(aside, 1.25, 0.0),
+            None => Vec3::new(position[0] + aside, position[1], position[2]),
+        };
+        let world = &mut self.app.world;
+        let entity = world.spawn_bundle((
+            LocalTransform::from_translation(local),
+            GlobalTransform::IDENTITY,
+        ));
+        if shape {
+            let color = PALETTE[self.added as usize % PALETTE.len()];
+            world.insert_static(
+                entity,
+                BoxShape {
+                    half: Vec3::new(0.5, 0.5, 0.5),
+                    color: Rgba(color),
+                },
+            );
+        }
+        world
+            .set_name(entity, &name)
+            .expect("the name is not empty and the entity was just spawned");
+        if let Some(p) = parent {
+            world
+                .set_parent(entity, p)
+                .expect("both entities are alive and the new one has no children");
+        }
+        self.added = self.added.wrapping_add(1);
+        self.rebuild_all = true;
+        self.refresh();
+        self.reveal(entity);
+        entity
+    }
+
+    /// `base`, or `base.001` and so on: the first that no entity is called.
+    fn free_name(&self, base: &str) -> String {
+        let world = &self.app.world;
+        let taken: HashSet<&str> = world.entities().filter_map(|e| world.name_of(e)).collect();
+        std::iter::once(base.to_string())
+            .chain((1u32..).map(|n| format!("{base}.{n:03}")))
+            .find(|name| !taken.contains(name.as_str()))
+            .expect("there are fewer entities than numbers")
+    }
+
+    /// Takes `entity` and everything under it out of the world. `false` if it
+    /// is not alive.
+    pub fn delete(&mut self, entity: Entity) -> bool {
+        if !self.app.world.despawn(entity) {
+            return false;
+        }
+        self.rebuild_all = true;
+        self.refresh();
+        true
     }
 
     /// The name of `entity`, or `Entity <n>` if it has none.
@@ -909,6 +1054,8 @@ mod tests {
         let mut rows = vec![HierarchyRow {
             entity: w.find("Cube").unwrap(),
             depth: 9,
+            has_children: false,
+            collapsed: false,
             disabled: false,
         }];
         w.hierarchy_rows(100, 5, &mut rows);
@@ -983,6 +1130,92 @@ mod tests {
         assert_eq!(w.box_count(), 2);
         assert_eq!(w.row_count(), 2);
         assert!(w.find("Cube.001").is_none());
+    }
+
+    fn shown(w: &EditorWorld) -> Vec<String> {
+        let mut rows = Vec::new();
+        w.hierarchy_rows(0, usize::MAX, &mut rows);
+        assert_eq!(rows.len(), w.row_count());
+        rows.iter().map(|r| w.name_of(r.entity)).collect()
+    }
+
+    #[test]
+    fn closing_a_row_takes_its_subtree_off_the_rows_and_opening_puts_it_back() {
+        let mut w = EditorWorld::demo(12);
+        let all = shown(&w);
+        let mut rows = Vec::new();
+        w.hierarchy_rows(0, 1, &mut rows);
+        assert!(rows[0].has_children && !rows[0].collapsed);
+        let top = rows[0].entity;
+        w.toggle_collapsed(top);
+        let shut = shown(&w);
+        assert!(shut.len() < all.len());
+        assert_eq!(shut[0], all[0]);
+        assert!(!shut.contains(&"Cube.001".to_string()));
+        assert_eq!(w.entity_count(), 12, "they are only not shown");
+        // Paging agrees with the whole list.
+        w.hierarchy_rows(1, 2, &mut rows);
+        let page: Vec<String> = rows.iter().map(|r| w.name_of(r.entity)).collect();
+        assert_eq!(page, shut[1..3]);
+        // Opening what is above an entity brings it back.
+        let child = w.find("Cube.001").unwrap();
+        assert_eq!(w.row_of(child), None);
+        w.reveal(child);
+        assert_eq!(w.row_of(child), Some(1));
+        assert_eq!(shown(&w), all);
+    }
+
+    #[test]
+    fn a_leaf_cannot_be_closed() {
+        let mut w = EditorWorld::demo(1);
+        let only = w.find("Cube").unwrap();
+        w.toggle_collapsed(only);
+        let mut rows = Vec::new();
+        w.hierarchy_rows(0, 1, &mut rows);
+        assert!(!rows[0].collapsed && !rows[0].has_children);
+    }
+
+    #[test]
+    fn added_entities_are_named_apart_drawn_if_they_are_cubes_and_shown() {
+        let mut w = EditorWorld::demo(12);
+        let cube = w.add(true, None, [0.0, 2.0, 0.0]);
+        assert_eq!(w.name_of(cube), "Cube.012");
+        assert_eq!((w.entity_count(), w.box_count()), (13, 13));
+        let parent = w.find("Cube").unwrap();
+        w.toggle_collapsed(parent);
+        let empty = w.add(false, Some(parent), [0.0; 3]);
+        assert_eq!(w.name_of(empty), "Empty");
+        assert_eq!(w.world().parent(empty), Some(parent));
+        assert!(w.row_of(empty).is_some(), "its parent was opened for it");
+        assert_eq!((w.entity_count(), w.box_count()), (14, 13));
+        let second = w.add(false, None, [0.0; 3]);
+        assert_eq!(w.name_of(second), "Empty.001");
+    }
+
+    #[test]
+    fn deleting_takes_the_subtree_and_its_boxes() {
+        let mut w = EditorWorld::demo(12);
+        let top = w.find("Cube").unwrap();
+        let child = w.find("Cube.001").unwrap();
+        w.toggle_collapsed(top);
+        assert!(w.delete(top));
+        assert!(!w.delete(top) && !w.delete(child));
+        assert!(w.entity_count() < 12);
+        assert_eq!(w.box_count(), w.entity_count());
+        assert_eq!(shown(&w).len(), w.entity_count());
+    }
+
+    #[test]
+    fn play_undoes_what_was_added_and_deleted_in_it() {
+        let mut w = EditorWorld::demo(12);
+        w.enter_play();
+        w.add(true, None, [0.0; 3]);
+        let gone = w.find("Cube.002").unwrap();
+        w.delete(gone);
+        w.exit_play();
+        assert_eq!((w.entity_count(), w.box_count()), (12, 12));
+        assert!(w.find("Cube.002").is_some());
+        assert!(w.find("Cube.012").is_none());
     }
 
     #[test]

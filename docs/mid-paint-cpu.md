@@ -259,7 +259,7 @@ Sandbox only, rustc 1.97.1:
 - **The C ABI under wasm32, in node (V8):** `tools/check.mjs` renders the self-test scene and gets
   `0xa4f2d86c3ef10871`, the native hash, with the report `drawn 7, text 1, glyphs 1, unknown 1, slots 1`.
 - **The editor scenes under wasm32:** a module built from `tools/wasm-hash` runs the editor, its taps and the
-  backend in wasm. The 2D scene was byte-identical to the native one for the editor's earlier look (`0xa0463f0dda6708da`); the look of 2026-12-20 changed every scene, the native pins were re-set, and again on 2026-12-24 for the editor's scrolling list and number boxes (the 2D one is now `0xae5ece8e71593cb0`, run under wasm32 in node that day and identical). The six 3D scenes
+  backend in wasm. The 2D scene was byte-identical to the native one for the editor's earlier look (`0xa0463f0dda6708da`); the look of 2026-12-20 changed every scene, the native pins were re-set, and again on 2026-12-24 for the editor's scrolling list and number boxes (and on 2026-12-25 for the hierarchy's marks and add button: the 2D one is now `0x94407f22bd49532b`, identical under wasm32 in node). The six 3D scenes
   are not, and that is not the backend. Measured by dumping each scene's paint list from the wasm module and
   from the native build:
 

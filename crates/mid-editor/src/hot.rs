@@ -10,7 +10,7 @@
 //! declared, which is what lets [`mid_ui::UiState`] hold on to a press, a drag
 //! and the focus across a repaint.
 
-use mid_ui::{layout, Caps, Insets, Keypad, NodeId, Size, Sizing, Style, Tree};
+use mid_ui::{layout, Caps, Insets, Keypad, Menu, NodeId, Rect, Size, Sizing, Style, Tree};
 
 use crate::camera::Area;
 
@@ -27,6 +27,7 @@ pub(crate) struct Hot<K> {
     size: (f32, f32),
     entries: Vec<Entry<K>>,
     keypad: Option<(Keypad, Area)>,
+    menu: Option<(Menu, Area, usize)>,
 }
 
 fn placed(area: Area, under: Area) -> Style<f32> {
@@ -51,6 +52,7 @@ impl<K: PartialEq> Hot<K> {
             size: (width, height),
             entries: Vec::new(),
             keypad: None,
+            menu: None,
         }
     }
 
@@ -137,6 +139,34 @@ impl<K: PartialEq> Hot<K> {
             self.tree.set_caps(pad.root, Caps::PRESS);
             self.keypad = Some((pad, area));
         }
+    }
+
+    /// Shows a menu of `items` rows, `width` by `row` each, beside `anchor`,
+    /// or hides it with `None`. It goes on top of everything declared before
+    /// it.
+    pub fn menu_over(&mut self, at: Option<(Area, usize)>, width: f32, row: f32, pad: f32) {
+        if self.menu.as_ref().map(|(_, a, n)| (*a, *n)) == at {
+            return;
+        }
+        if let Some((menu, ..)) = self.menu.take() {
+            menu.close(&mut self.tree);
+        }
+        let Some((anchor, items)) = at else { return };
+        let root = self.tree.root();
+        let from = Rect {
+            x: anchor.x,
+            y: anchor.y,
+            w: anchor.w,
+            h: anchor.h,
+        };
+        let screen = Size::new(self.size.0, self.size.1);
+        let opened = Menu::open(&mut self.tree, root, from, screen, items, width, row, pad);
+        self.menu = opened.map(|m| (m, anchor, items));
+    }
+
+    /// The menu, while one is open.
+    pub fn menu(&self) -> Option<&Menu> {
+        self.menu.as_ref().map(|(m, ..)| m)
     }
 
     /// The keypad and where it is, while it shows.

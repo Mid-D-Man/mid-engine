@@ -96,6 +96,8 @@ fn a_full_session_through_the_c_api() {
     // SAFETY: `h` is live and freed once.
     unsafe {
         mid_editor_resize(h, 2408.0, 1080.0);
+        mid_editor_set_insets(h, 0.0, 0.0, 0.0, 120.0);
+        mid_editor_set_insets(h, f32::NAN, -1.0, f32::INFINITY, 1.0e9);
         mid_editor_cancel_pointers(h);
         mid_editor_frame(h, 0.016);
         mid_editor_free(h);
@@ -125,6 +127,7 @@ fn bad_calls_are_ignored_and_null_is_safe_everywhere() {
         let null: *mut MidEditor = std::ptr::null_mut();
         mid_editor_free(null);
         mid_editor_resize(null, 1.0, 1.0);
+        mid_editor_set_insets(null, 1.0, 1.0, 1.0, 1.0);
         mid_editor_pointer(null, 0, 0, 1.0, 1.0);
         mid_editor_cancel_pointers(null);
         mid_editor_frame(null, 0.016);

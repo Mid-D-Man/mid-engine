@@ -22,6 +22,10 @@
 #include "raylib.h"
 #include "mid_editor.h"
 #include "mid_paint_cpu.h"
+#if defined(PLATFORM_ANDROID)
+#include <android_native_app_glue.h>
+struct android_app *GetAndroidApp(void); /* raylib's Android backend defines it */
+#endif
 
 #ifndef EDITOR_VERSION
 #define EDITOR_VERSION "dev"
@@ -692,6 +696,87 @@ static int selftest_tick(MidEditor *ed, int frame) {
 }
 #endif
 
+#if defined(PLATFORM_ANDROID)
+/* One int from a no-argument method of an object; 0 if it has none. */
+static int java_int(JNIEnv *env, jobject obj, const char *name) {
+    jmethodID id = (*env)->GetMethodID(env, (*env)->GetObjectClass(env, obj), name, "()I");
+    if (id == NULL) {
+        (*env)->ExceptionClear(env);
+        return 0;
+    }
+    return (int)(*env)->CallIntMethod(env, obj, id);
+}
+
+/* The object a no-argument method returns; NULL if there is no such method or it threw. */
+static jobject java_object(JNIEnv *env, jobject obj, const char *name, const char *signature) {
+    jmethodID id;
+    jobject out;
+    if (obj == NULL) return NULL;
+    id = (*env)->GetMethodID(env, (*env)->GetObjectClass(env, obj), name, signature);
+    if (id == NULL) {
+        (*env)->ExceptionClear(env);
+        return NULL;
+    }
+    out = (*env)->CallObjectMethod(env, obj, id);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return NULL;
+    }
+    return out;
+}
+
+/* How much of each edge of the window the system bars cover, as left, top, right, bottom in the pixels raylib draws in. raylib asks for a
+   full screen window, which on the A13 runs under the navigation bar. The numbers come from the window's own insets
+   (View.getRootWindowInsets, API 23), which are zero on an edge the window does not run under. Returns 0 while there are none to read. */
+static int window_insets(float out[4]) {
+    struct android_app *app = GetAndroidApp();
+    JavaVM *vm = app->activity->vm;
+    JNIEnv *env = NULL;
+    jobject window, decor, insets;
+    int attached = 0, ok = 0;
+
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return 0;
+        attached = 1;
+    }
+    if ((*env)->PushLocalFrame(env, 16) == 0) {
+        window = java_object(env, app->activity->clazz, "getWindow", "()Landroid/view/Window;");
+        decor = java_object(env, window, "getDecorView", "()Landroid/view/View;");
+        insets = java_object(env, decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;");
+        if (insets != NULL) {
+            /* The window's pixels, which are raylib's unless it scales the surface. */
+            int w = java_int(env, decor, "getWidth"), h = java_int(env, decor, "getHeight");
+            if (w > 0 && h > 0) {
+                float sx = (float)GetScreenWidth() / (float)w, sy = (float)GetScreenHeight() / (float)h;
+                out[0] = sx * (float)java_int(env, insets, "getSystemWindowInsetLeft");
+                out[1] = sy * (float)java_int(env, insets, "getSystemWindowInsetTop");
+                out[2] = sx * (float)java_int(env, insets, "getSystemWindowInsetRight");
+                out[3] = sy * (float)java_int(env, insets, "getSystemWindowInsetBottom");
+                ok = 1;
+            }
+        }
+        (*env)->PopLocalFrame(env, NULL);
+    }
+    if (attached) (*vm)->DetachCurrentThread(vm);
+    return ok;
+}
+
+/* Keeps the editor clear of the system bars. They are read every half second: they are not there before the first layout, and they change
+   when the user switches between buttons and gestures. */
+static void update_insets(MidEditor *ed) {
+    static float seen[4] = { -1.0f, -1.0f, -1.0f, -1.0f }; /* so that the first reading is logged, even all zeros */
+    static unsigned tick;
+    float now[4];
+    char line[96];
+    if (tick++ % 30 != 0 || !window_insets(now)) return;
+    if (memcmp(now, seen, sizeof now) == 0) return;
+    memcpy(seen, now, sizeof now);
+    mid_editor_set_insets(ed, now[0], now[1], now[2], now[3]);
+    snprintf(line, sizeof line, "insets: left %.0f top %.0f right %.0f bottom %.0f", now[0], now[1], now[2], now[3]);
+    host_log(ed, line);
+}
+#endif
+
 int main(void) {
     MidEditor *ed;
     int w, h, last_w, last_h;
@@ -763,6 +848,9 @@ int main(void) {
             last_w = w;
             last_h = h;
         }
+#if defined(PLATFORM_ANDROID)
+        update_insets(ed);
+#endif
 #if !defined(EDITOR_SELFTEST)
         pump_touch(ed);
 #if defined(PLATFORM_DESKTOP)

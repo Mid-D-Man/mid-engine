@@ -24,10 +24,10 @@ pub const H: u32 = 891;
 /// The pinned hashes, in the order of [`scenes`]. Set from a run on x86_64. Only the
 /// scenes marked in [`EXACT`] are held to them; for the others they are a reference.
 pub const HASHES: [u64; 7] = [
-    0x8c91_91a3_8590_066d, // default
-    0xf429_5a66_5d5d_685e, // play
+    0x19ce_0f8a_ef59_8ce2, // default
+    0xb74f_833d_d2ff_9c71, // play
     0xd5a8_067d_ff82_5ba5, // selected
-    0xae5e_ce8e_7159_3cb0, // 2d
+    0x9440_7f22_bd49_532b, // 2d
     0xf6ea_e42b_6005_d0ac, // 200 cubes
     0x81e4_7322_9bc5_3554, // 1000 cubes
     0x4ab5_c7c3_d5f7_d129, // 5000 cubes
@@ -48,10 +48,10 @@ pub type Signature = [u64; 4];
 
 /// The pinned signatures, in the order of [`scenes`]. Set from a run on x86_64.
 pub const SIGNATURES: [Signature; 7] = [
-    [2979, 10303903, 11811968, 13617928],   // default
-    [2802, 10268269, 11779689, 13585840],   // play
+    [3019, 10331606, 11841201, 13650191],   // default
+    [2842, 10295972, 11808922, 13618103],   // play
     [3036, 10528628, 11971856, 13823829],   // selected
-    [2246, 10898530, 12372073, 14224293],   // 2d
+    [2286, 10926233, 12401306, 14256556],   // 2d
     [13018, 12250596, 13726681, 15924977],  // 200 cubes
     [21948, 13709527, 15179436, 17491413],  // 1000 cubes
     [32562, 15219113, 16572445, 18976589],  // 5000 cubes

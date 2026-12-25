@@ -324,6 +324,13 @@ lets `UiState` hold a press, a drag and the focus across a repaint. Nodes not de
 removed. The keypad is added to the same tree, over the foot of the viewport, and its frame takes
 presses so that a tap between two keys neither reaches what is under it nor drops the focus.
 
+**Opening, closing, adding and deleting** (2026-12-25). A row with children has a mark (down when open, right when closed); tapping
+it hides or shows the subtree and selects nothing. `EditorWorld` keeps the closed set and counts only shown rows
+(`entity_count` is what the status bar says). The **+** button opens a menu (`mid_ui::Menu`): a new cube or empty entity at the top
+level (at the orbit target), a child of the selection, or delete the selection with its subtree. New cubes have no `Bob`, so they
+do not animate in play; names are the first free of `Cube`, `Cube.001`, and so on. An added or picked entity is opened up to and
+scrolled into sight. Changes made while playing are undone on leaving play, like every other.
+
 ### `editor/interact.rs`
 
 **What it does:** acts on the events of `UiState`: scrolls the panel, performs button actions, and
@@ -411,8 +418,11 @@ are what it shows, built on `mid-ui`'s own `Style` (padding, gap, radius), not o
 - **What was not copied.** The left icon rail (the tab strip does that job), the search field, folds, a trash icon and an Add Component
   button: nothing behind them is built, and a button that does nothing would be worse than none. The inspector title stays one text,
   `name  #n`, because the tests and the dimming rule find it by that text.
-- **The phone's navigation bar.** The status bar is the lowest thing on screen, where `Not built yet` says the navigation bar covers
-  the app; until the host leaves a bottom inset it may be partly or wholly hidden on the phone.
+- **The phone's navigation bar** (fixed 2026-12-25). It covered the status bar and the foot of the panel on the A13. raylib asks
+  for a full screen window (`AWINDOW_FLAG_FULLSCREEN`), which runs under the bar; the target SDK is 34, so this is not Android 15's
+  edge to edge. The host now reads the window's own insets (`View.getRootWindowInsets`, through JNI) every half second, scales them
+  to raylib's pixels and passes them to `mid_editor_set_insets`; the editor lays out inside them. They are zero on an edge the window
+  does not run under, so nothing is inset twice. The Console logs what was read.
 
 **Decisions:**
 - All text is ASCII, because the bundled font is loaded with the ASCII set.
@@ -734,6 +744,12 @@ removed. The host self-test ran on Xvfb on both paint paths with no bad CPU fram
 `paint-cpu-mdix` and with the font-list call stubbed, so it drew with the one fallback font. The 2D golden scene is
 identical under wasm32. Not run on CI or the phone.
 
+**Insets, hierarchy controls and the add menu** (2026-12-25, on main `eb06187`): `mid-editor`, `mid-ui` and
+`mid-editor-ffi` pass 467 tests, `mid-paint-cpu` its own. Three golden scenes re-pinned (default, play, 2D; the 2D one is
+identical under wasm32). Mutants by hand: 5, all caught. The host self-test passed on both paint paths, built with
+`paint-cpu-mdix` (DixScript 1.0.0 from crates.io), loading 3 of 3 fonts. The Android branch of `main.c` was only type checked,
+against a JDK `jni.h` and a stub of the glue header: the inset query has not run anywhere yet.
+
 ## CI and Workflows
 
 - `.github/workflows/editor-android.yml`, run by hand from the Actions tab. Jobs: `rust-tests` (host,
@@ -756,15 +772,13 @@ identical under wasm32. Not run on CI or the phone.
 - The CPU path's open parts: text drawn by the backend (it is on top of the texture today), a texture
   update of only the rectangles that changed (the whole frame is uploaded each time), the backend on a
   second core, and the same switch for the web host. What it costs on the phone is the next number.
-- Editing the world: edit commands, undo and redo, gizmos, text entry. The inspector only reads,
-  apart from the Disable/Enable button.
-- Folds in the hierarchy, a search field, component groups, an Add Component button, editable fields, a trash icon and a tool
-  rail (see "Design direction"). A bottom inset for the status bar (the navigation bar covers it on the phone), and shared widgets in
-  `mid-ui` (a button, a fold, a field, a tab, a pill) in place of the editor drawing them itself (`docs/mid-ui-status.md`, "Widgets").
-- Fixes for what the phone showed: a black band about 70 pixels high above the top bar (the status
-  bar's area is not drawn) and the navigation bar covering the bottom of the console (the host needs
-  a bottom inset or immersive mode). Only the Console tab was seen on the phone; the others have not
-  been. Portrait only, because raylib 6.0's Android backend ignores a configuration change.
+- Editing the world: undo and redo, gizmos, renaming and other text entry, reparenting by drag. Numbers are edited, and entities
+  added and deleted; there is no undo for either yet.
+- A search field, component groups, an Add Component button and a tool rail (see "Design direction"), and shared widgets in
+  `mid-ui` (a button, a field, a tab, a pill, a slider, a progress bar) in place of the editor drawing them itself
+  (`docs/mid-ui-status.md`, "Widgets"). The keypad and the menu are there.
+- A black band about 70 pixels high above the top bar on the A13 (the camera notch's row is not drawn). Portrait only, because
+  raylib 6.0's Android backend ignores a configuration change.
 - Components for something other than cubes.
 - Scenes and project files; the project panel is a placeholder.
 - Rotation (a patch to raylib's Android backend, or a different native glue).

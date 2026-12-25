@@ -73,6 +73,10 @@ const ROW_PRESS_DELAY: f32 = 0.1;
 const KEYPAD_WIDTH: f32 = 360.0;
 const KEYPAD_ROW: f32 = 48.0;
 const KEYPAD_GAP: f32 = 6.0;
+/// The add menu's width, row height and padding, in UI units.
+const MENU_WIDTH: f32 = 200.0;
+const MENU_ROW: f32 = 44.0;
+const MENU_PAD: f32 = 6.0;
 
 /// Pixels per UI unit for a screen whose short side is 411 pixels. A Galaxy
 /// A13 is 1080 pixels across, so a unit is about 2.6 pixels there, close to
@@ -125,6 +129,15 @@ enum Action {
     Select(Entity),
     /// Disables the entity, or enables it if it is disabled itself.
     ToggleDisabled(Entity),
+    /// Closes the row's children in the hierarchy, or opens them.
+    ToggleCollapsed(Entity),
+    /// Opens or closes the hierarchy's add menu.
+    ToggleAddMenu,
+    /// Adds a cube (`shape`) or an empty entity, under the selection (`child`)
+    /// or at the top level.
+    Add { shape: bool, child: bool },
+    /// Takes the entity and what is under it out of the world.
+    Delete(Entity),
     /// Switches the entity's component of this type off, or on if it is off:
     /// the checkbox on a component's line in the inspector.
     ToggleComponent(Entity, TypeId),
@@ -395,6 +408,13 @@ pub struct Editor {
     ui: UiState<f32>,
     events: Vec<UiEvent<f32>>,
     field: Option<ActiveField>,
+    /// How much of each edge of the screen the system draws over.
+    insets: Insets<f32>,
+    /// Whether the hierarchy's add menu is open, and what its items do.
+    menu: bool,
+    menu_items: Vec<Action>,
+    /// An entity whose row is to be scrolled into sight.
+    reveal: Option<Entity>,
     /// The node a finger went down on, and when.
     press: Option<(NodeId, f32)>,
     cmds: Vec<DrawCmd<f32>>,
@@ -414,7 +434,7 @@ impl Editor {
             (411.0, 891.0)
         };
         let unit = Self::unit_for(w, h);
-        let (tree, ids) = Self::build_tree(w, h, unit);
+        let (tree, ids) = Self::build_tree(w, h, unit, Insets::ZERO);
         let mut e = Self {
             tree,
             ids,
@@ -436,6 +456,10 @@ impl Editor {
             ui: UiState::new(10.0 * unit),
             events: Vec::new(),
             field: None,
+            insets: Insets::ZERO,
+            menu: false,
+            menu_items: Vec::new(),
+            reveal: None,
             press: None,
             cmds: Vec::new(),
             gestures: Vec::new(),
@@ -452,7 +476,7 @@ impl Editor {
         (w.min(h) / REFERENCE_SHORT_SIDE).clamp(0.5, 6.0)
     }
 
-    fn build_tree(w: f32, h: f32, unit: f32) -> (Tree<f32>, Ids) {
+    fn build_tree(w: f32, h: f32, unit: f32, insets: Insets<f32>) -> (Tree<f32>, Ids) {
         let fill = |weight: f32| Sizing::Fill(weight);
         let gap = CARD_GAP * unit;
         let radius = CARD_RADIUS * unit;
@@ -460,7 +484,12 @@ impl Editor {
         let mut tree = Tree::new(Style {
             flow: Flow::Column,
             background: color(BG),
-            padding: Insets::all(gap),
+            padding: Insets {
+                left: gap + insets.left,
+                top: gap + insets.top,
+                right: gap + insets.right,
+                bottom: gap + insets.bottom,
+            },
             gap,
             ..Style::default()
         });
@@ -595,11 +624,45 @@ impl Editor {
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return;
         }
+        self.size = (width, height);
+        self.rebuild_layout();
+    }
+
+    /// Says how much of each edge of the screen the system draws over (a
+    /// navigation bar, a status bar, a notch), in pixels: everything is laid
+    /// out inside what is left. A value that is not a number or is negative
+    /// counts as none, and no edge takes more than a quarter of its side.
+    pub fn set_insets(&mut self, left: f32, top: f32, right: f32, bottom: f32) {
+        let (w, h) = self.size;
+        let fit = |v: f32, side: f32| {
+            if v.is_finite() {
+                v.clamp(0.0, side * 0.25)
+            } else {
+                0.0
+            }
+        };
+        let insets = Insets {
+            left: fit(left, w),
+            top: fit(top, h),
+            right: fit(right, w),
+            bottom: fit(bottom, h),
+        };
+        if insets == self.insets {
+            return;
+        }
+        self.insets = insets;
+        self.rebuild_layout();
+        self.build_paint();
+    }
+
+    /// Lays the screen out afresh, for a new size or new insets.
+    fn rebuild_layout(&mut self) {
+        let (width, height) = self.size;
         // The nodes are about to be replaced: end what holds on to them.
         self.finish_edit();
+        self.menu = false;
         self.cancel_pointers();
         let before = self.unit;
-        self.size = (width, height);
         self.unit = Self::unit_for(width, height);
         self.tracker.slop = 10.0 * self.unit;
         self.ui.set_slop(10.0 * self.unit);
@@ -609,7 +672,7 @@ impl Editor {
         self.scroll = scroll;
         self.hot = Hot::new(width, height);
         self.press = None;
-        let (tree, ids) = Self::build_tree(width, height, self.unit);
+        let (tree, ids) = Self::build_tree(width, height, self.unit, self.insets);
         self.tree = tree;
         self.ids = ids;
     }
@@ -689,6 +752,8 @@ impl Editor {
                     self.selected = hit;
                     match hit {
                         Some(e) => {
+                            self.world.reveal(e);
+                            self.reveal = Some(e);
                             let line = format!("selected {}", self.world.name_of(e));
                             self.log(line);
                         }
@@ -727,6 +792,8 @@ impl Editor {
     fn perform(&mut self, action: Action) {
         // Nothing typed is lost to whatever the action does.
         self.finish_edit();
+        // Anything done closes the add menu.
+        let was_open = std::mem::take(&mut self.menu);
         match action {
             Action::SetMode(m) => {
                 self.mode = m;
@@ -799,6 +866,26 @@ impl Editor {
                             self.log(line);
                         }
                     }
+                }
+            }
+            Action::ToggleCollapsed(e) => self.world.toggle_collapsed(e),
+            Action::ToggleAddMenu => self.menu = !was_open,
+            Action::Add { shape, child } => {
+                let parent = self.selected.filter(|_| child);
+                let at = self.viewport.orbit.target;
+                let e = self.world.add(shape, parent, [at[0], at[1] + 2.0, at[2]]);
+                self.selected = Some(e);
+                self.reveal = Some(e);
+                let line = format!("added {}", self.world.name_of(e));
+                self.log(line);
+            }
+            Action::Delete(e) => {
+                let name = self.world.name_of(e);
+                if self.world.delete(e) {
+                    self.selected = self
+                        .selected
+                        .filter(|s| self.world.world().is_alive(*s));
+                    self.log(format!("deleted {name}"));
                 }
             }
             Action::SetCount(n) => {
@@ -1053,19 +1140,38 @@ impl Editor {
             h: (p.y + p.h - ROW_INSET * u - top).max(0.0),
         };
         let mut listed = false;
+        let mut add_anchor = None;
         ui.out.push_clip(p.x, p.y, p.w, p.h);
         match self.tab {
             Tab::Hierarchy => {
                 let (ts, rh) = (16.0 * u, 48.0 * u);
-                ui.text(inner.x, inner.y, 13.0 * u, DIM, "SCENE");
-                let list = list_from(inner.y + 24.0 * u);
+                ui.text(inner.x, inner.y + 4.0 * u, 13.0 * u, DIM, "SCENE");
+                let list = list_from(inner.y + 36.0 * u);
                 let rows = LazyRows::new(self.world.row_count(), rh, 0.0);
                 self.scroll.set_extent(rows.extent(), list.h);
+                // Bring a row that was just made or picked into sight.
+                if let Some(row) = self.reveal.take().and_then(|e| self.world.row_of(e)) {
+                    let top = rows.row_top(row);
+                    let at = self.scroll.offset();
+                    if top < at {
+                        self.scroll.scroll_to(top);
+                    } else if top + rh > at + list.h {
+                        self.scroll.scroll_to(top + rh - list.h);
+                    }
+                }
                 let offset = self.scroll.offset();
                 let range = rows.visible(offset, list.h);
                 self.world
                     .hierarchy_rows(range.start, range.len(), &mut self.rows);
                 let panel = ui.panel(p);
+                let add = Area {
+                    x: inner.x + inner.w - 44.0 * u,
+                    y: inner.y - 6.0 * u,
+                    w: 44.0 * u,
+                    h: 36.0 * u,
+                };
+                ui.button(Some(panel), add, "+", self.menu, Action::ToggleAddMenu);
+                add_anchor = Some(add);
                 let under = ui.list(panel, list);
                 listed = true;
                 ui.out.push_clip(list.x, list.y, list.w, list.h);
@@ -1090,10 +1196,37 @@ impl Editor {
                             .rect(row.x, row.y, row.w, row.h, fill, ROW_RADIUS * u);
                     }
                     let indent = 16.0 * u * r.depth.min(8) as f32;
+                    // A row with children has a mark that opens and closes
+                    // them: down when open, to the right when closed.
+                    if r.has_children {
+                        let hit = Area {
+                            x: inner.x + indent - 8.0 * u,
+                            y: row.y,
+                            w: 32.0 * u,
+                            h: rh,
+                        };
+                        ui.target(Some(under), hit, Action::ToggleCollapsed(r.entity));
+                        let (cx, cy) = (inner.x + indent + 5.0 * u, row.y + rh * 0.5);
+                        let points = if r.collapsed {
+                            [(-2.5, -5.0), (2.5, 0.0), (-2.5, 5.0)]
+                        } else {
+                            [(-5.0, -2.5), (0.0, 2.5), (5.0, -2.5)]
+                        };
+                        for two in points.windows(2) {
+                            ui.out.line(
+                                cx + two[0].0 * u,
+                                cy + two[0].1 * u,
+                                cx + two[1].0 * u,
+                                cy + two[1].1 * u,
+                                1.5 * u,
+                                TEXT,
+                            );
+                        }
+                    }
                     // The dot says what the row is: green on, white selected, grey disabled.
                     let dot = 8.0 * u;
                     ui.out.rect(
-                        inner.x + indent + 2.0 * u,
+                        inner.x + indent + 18.0 * u,
                         row.y + (rh - dot) * 0.5,
                         dot,
                         dot,
@@ -1105,11 +1238,11 @@ impl Editor {
                         dot * 0.5,
                     );
                     ui.text_fit(
-                        inner.x + indent + 18.0 * u,
+                        inner.x + indent + 34.0 * u,
                         row.y + (rh - ts) * 0.5,
                         ts,
                         if r.disabled { DISABLED_TEXT } else { TEXT },
-                        inner.w - indent - 18.0 * u,
+                        inner.w - indent - 34.0 * u,
                         &self.world.name_of(r.entity),
                     );
                 }
@@ -1246,7 +1379,7 @@ impl Editor {
                         None,
                         a,
                         &n.to_string(),
-                        self.world.row_count() == *n,
+                        self.world.entity_count() == *n,
                         Action::SetCount(*n),
                     );
                 }
@@ -1267,7 +1400,7 @@ impl Editor {
         let tag_size = 12.0 * u;
         let tag_h = (st.h - 6.0 * u).max(0.0);
         let tag_y = st.y + (st.h - tag_h) * 0.5;
-        let left = format!("{} entities", self.world.row_count());
+        let left = format!("{} entities", self.world.entity_count());
         let right = if self.mode == Mode::Play { "playing" } else { "editing" };
         let lw = ui.measure.width(&left, tag_size) + 16.0 * u;
         let rw = ui.measure.width(right, tag_size) + 16.0 * u;
@@ -1294,7 +1427,56 @@ impl Editor {
             }
         });
         ui.hot.keypad_over(keypad, KEYPAD_GAP * u);
+        // The add menu: what it offers depends on what is selected.
+        let mut items: Vec<(String, Action)> = Vec::new();
+        if self.menu && add_anchor.is_some() {
+            let add = |shape, child| Action::Add { shape, child };
+            items.push(("New cube".to_string(), add(true, false)));
+            items.push(("New empty".to_string(), add(false, false)));
+            if let Some(e) = self.selected.filter(|e| self.world.world().is_alive(*e)) {
+                items.push(("Child cube".to_string(), add(true, true)));
+                items.push(("Child empty".to_string(), add(false, true)));
+                items.push((format!("Delete {}", self.world.name_of(e)), Action::Delete(e)));
+            }
+        } else {
+            self.menu = false;
+        }
+        ui.hot.menu_over(
+            add_anchor.filter(|_| self.menu).map(|a| (a, items.len())),
+            MENU_WIDTH * u,
+            MENU_ROW * u,
+            MENU_PAD * u,
+        );
         ui.hot.end();
+        if let Some(menu) = ui.hot.menu() {
+            let frame = ui.hot.rect(menu.root);
+            let rows: Vec<(NodeId, Option<Area>)> =
+                menu.items.iter().map(|&n| (n, ui.hot.rect(n))).collect();
+            if let Some(f) = frame {
+                let r = CARD_RADIUS * u;
+                ui.out
+                    .rect(f.x - u, f.y - u, f.w + 2.0 * u, f.h + 2.0 * u, ACTIVE, r + u);
+                ui.out.rect(f.x, f.y, f.w, f.h, BAR, r);
+            }
+            for (&(node, a), (label, _)) in rows.iter().zip(&items) {
+                let Some(a) = a else { continue };
+                if ui.press.is_some_and(|(n, _)| n == node) {
+                    ui.out
+                        .rect(a.x, a.y, a.w, a.h, PRESSED, BUTTON_RADIUS * u);
+                }
+                let size = 15.0 * u;
+                ui.text_fit(
+                    a.x + 10.0 * u,
+                    a.y + (a.h - size) * 0.5,
+                    size,
+                    TEXT,
+                    a.w - 20.0 * u,
+                    label,
+                );
+            }
+        }
+        self.menu_items.clear();
+        self.menu_items.extend(items.into_iter().map(|(_, a)| a));
         if let Some((pad, a)) = ui.hot.keypad() {
             ui.out.rect(
                 a.x - u,

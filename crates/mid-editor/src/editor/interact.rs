@@ -6,7 +6,9 @@
 //! number fields and the keypad.
 
 use mid_ecs::Entity;
-use mid_ui::{Axis, EventKind, NodeId, NumberField, ScrollState, ScrollTuning, TextEvent, UiEvent};
+use mid_ui::{
+    Axis, EventKind, MenuEvent, NodeId, NumberField, ScrollState, ScrollTuning, TextEvent, UiEvent,
+};
 
 use super::{Editor, Widget};
 use crate::inspect::Number;
@@ -82,6 +84,17 @@ impl Editor {
     fn activated(&mut self, node: NodeId, kind: &EventKind<f32>, events: &mut Vec<UiEvent<f32>>) {
         if let Some(text) = self.hot.keypad().and_then(|(pad, _)| pad.on_event(kind)) {
             self.key(&text, events);
+            return;
+        }
+        if let Some(event) = self.hot.menu().and_then(|m| m.on_event(kind)) {
+            match event {
+                MenuEvent::Picked(i) => {
+                    if let Some(&action) = self.menu_items.get(i) {
+                        self.perform(action);
+                    }
+                }
+                MenuEvent::Dismissed => self.menu = false,
+            }
             return;
         }
         match self.hot.key_of(node) {

@@ -325,6 +325,15 @@ event it sends. The caller gives the style of the container and of a key; the ke
 
 **Tests:** `tests/keypad.rs`, 13 tests.
 
+### `menu.rs`
+
+**What it does:** a dropdown. `Menu::open` adds a scrim over the screen and a frame of rows placed beside an anchor, on top of
+what the parent holds; `on_event` answers `Picked(i)` or `Dismissed`; `close` removes the nodes. `place` is the rule on its own:
+under the anchor with right edges in line, over it when there is more room there, always on screen. A tap outside is the menu's
+alone, so it does not also act on what is behind. A drag outside does nothing. The caller paints it, as with `Keypad`.
+
+**Tests:** `tests/menu.rs`, 7 tests.
+
 ### `draw.rs`
 
 **What it does:** `DrawCmd` (`FillRect`, `PushClip`, `PopClip`, and since 2026-12-11 `Content`) and

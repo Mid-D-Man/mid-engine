@@ -113,6 +113,21 @@ pub unsafe extern "C" fn mid_editor_resize(editor: *mut MidEditor, width: f32, h
     with_editor(editor, |e| e.resize(width, height));
 }
 
+/// How much of each edge of the screen the system draws over, in pixels.
+///
+/// # Safety
+/// `editor` must be NULL or a live pointer from `mid_editor_new`.
+#[no_mangle]
+pub unsafe extern "C" fn mid_editor_set_insets(
+    editor: *mut MidEditor,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
+) {
+    with_editor(editor, |e| e.set_insets(left, top, right, bottom));
+}
+
 /// One pointer event.
 ///
 /// # Safety
