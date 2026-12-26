@@ -10,7 +10,9 @@ use crate::paint::{rgba, PaintList};
 use mid_ecs::Entity;
 
 use crate::scene::EDGES;
-use crate::world::Drawable;
+use crate::world::{Drawable, Kind};
+use mid_geom::{Capsule, Ray3, Sphere, AABB};
+use mid_math::Vec3;
 
 const GRID_HALF: i32 = 10;
 const FAR: f32 = 300.0;
@@ -28,6 +30,98 @@ fn is_better(best: Option<(Entity, f32)>, value: f32) -> bool {
     }
 }
 
+/// Part of a circle of `radius` about `center` in the plane of `u` and `v`, as
+/// `n` straight pieces.
+#[allow(clippy::too_many_arguments)]
+fn arc(
+    segment: &mut impl FnMut(Vec3, Vec3),
+    center: Vec3,
+    u: Vec3,
+    v: Vec3,
+    radius: f32,
+    from: f32,
+    turn: f32,
+    n: usize,
+) {
+    let at = |i: usize| {
+        let a = from + turn * i as f32 / n as f32;
+        center + u * (radius * a.cos()) + v * (radius * a.sin())
+    };
+    for i in 0..n {
+        segment(at(i), at(i + 1));
+    }
+}
+
+/// The outline of a round shape, as circles of `sides` pieces and straight
+/// lines in the shape's own space. A box has its corners instead.
+fn outline(kind: Kind, sides: usize, mut segment: impl FnMut(Vec3, Vec3)) {
+    use std::f32::consts::{PI, TAU};
+    let (x, y, z) = (
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    );
+    let s = &mut segment;
+    match kind {
+        Kind::Box => {}
+        Kind::Sphere { radius } => {
+            let origin = Vec3::new(0.0, 0.0, 0.0);
+            for (u, v) in [(x, y), (x, z), (z, y)] {
+                arc(s, origin, u, v, radius, 0.0, TAU, sides);
+            }
+        }
+        Kind::Capsule {
+            radius,
+            half_height,
+        } => {
+            let (top, bottom) = (y * half_height, y * -half_height);
+            arc(s, top, x, z, radius, 0.0, TAU, sides);
+            arc(s, bottom, x, z, radius, 0.0, TAU, sides);
+            for side in [x * radius, x * -radius, z * radius, z * -radius] {
+                s(bottom + side, top + side);
+            }
+            for u in [x, z] {
+                arc(s, top, u, y, radius, 0.0, PI, sides / 2);
+                arc(s, bottom, u, y, radius, PI, PI, sides / 2);
+            }
+        }
+    }
+}
+
+/// How far from `eye` the ray towards `towards` meets the shape, if it does.
+/// The ray is taken into the shape's own space, so a turned or stretched shape
+/// is hit exactly.
+fn ray_distance(d: &Drawable, eye: Vec3, towards: Vec3) -> Option<f32> {
+    let into = d.xf.inverse();
+    let origin = into.transform_point(eye);
+    let direction = into.transform_point(eye + towards) - origin;
+    // `new` makes the direction of length one, which the capsule cast needs.
+    let ray = Ray3::new(origin, direction)?;
+    let hit = match d.kind {
+        Kind::Box => {
+            let half = Vec3::new(d.half[0], d.half[1], d.half[2]);
+            ray.intersect_aabb(&AABB::from_center_half_extents(
+                Vec3::new(0.0, 0.0, 0.0),
+                half,
+            ))
+        }
+        Kind::Sphere { radius } => {
+            ray.intersect_sphere(&Sphere::new(Vec3::new(0.0, 0.0, 0.0), radius))
+        }
+        Kind::Capsule {
+            radius,
+            half_height,
+        } => ray.intersect_capsule(&Capsule::new(
+            Vec3::new(0.0, -half_height, 0.0),
+            Vec3::new(0.0, half_height, 0.0),
+            radius,
+        )),
+    }?;
+    let along = d.xf.transform_point(hit.point) - eye;
+    let distance = along.dot(towards) / towards.length();
+    (distance.is_finite() && distance >= 0.0).then_some(distance)
+}
+
 /// The viewport's state: which view, and where each camera is.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Viewport {
@@ -37,6 +131,8 @@ pub struct Viewport {
     pub orbit: Orbit,
     /// The 2D camera.
     pub ortho: Ortho,
+    /// Whether the ground grid is left out.
+    pub hide_grid: bool,
 }
 
 impl Viewport {
@@ -89,7 +185,8 @@ impl Viewport {
     ) {
         let cam = Perspective::new(&self.orbit, area);
         let g = GRID_HALF as f32;
-        for i in -GRID_HALF..=GRID_HALF {
+        let lines = if self.hide_grid { -1 } else { GRID_HALF };
+        for i in -lines..=lines {
             let f = i as f32;
             let (cx, cz) = if i == 0 {
                 (AXIS_Z, AXIS_X)
@@ -109,7 +206,7 @@ impl Viewport {
             }
             self.draw_box_3d(&cam, area, d, d.color, lw, out);
         }
-        if let Some(d) = selected.and_then(|s| drawables.iter().find(|d| d.entity == s)) {
+        for d in drawables.iter().filter(|d| selected == Some(d.entity)) {
             self.draw_box_3d(&cam, area, d, SELECTED, lw * 2.0, out);
         }
     }
@@ -141,11 +238,23 @@ impl Viewport {
             out.rect(c[0] - 1.0, c[1] - 1.0, 2.0, 2.0, color, 0.0);
             return;
         }
-        let corners = e.corners();
-        for (a, b) in EDGES {
-            if let Some((p, q)) = cam.line(corners[a], corners[b]) {
+        let mut segment = |a: [f32; 3], b: [f32; 3]| {
+            if let Some((p, q)) = cam.line(a, b) {
                 out.line(p[0], p[1], q[0], q[1], lw, color);
             }
+        };
+        if e.kind == Kind::Box {
+            let corners = e.corners();
+            for (a, b) in EDGES {
+                segment(corners[a], corners[b]);
+            }
+        } else {
+            // Fewer sides for a shape that is only a few pixels across.
+            let sides = if r < 40.0 { 12 } else { 28 };
+            outline(e.kind, sides, |a, b| {
+                let (a, b) = (e.xf.transform_point(a), e.xf.transform_point(b));
+                segment([a.x, a.y, a.z], [b.x, b.y, b.z]);
+            });
         }
     }
 
@@ -163,7 +272,7 @@ impl Viewport {
         let (x0, x1) = ((cam.center[0] - hw) / step, (cam.center[0] + hw) / step);
         let (z0, z1) = ((cam.center[1] - hh) / step, (cam.center[1] + hh) / step);
         let mut i = x0.floor() as i32;
-        while (i as f32) <= x1.ceil() && i - (x0.floor() as i32) < 400 {
+        while !self.hide_grid && (i as f32) <= x1.ceil() && i - (x0.floor() as i32) < 400 {
             let w = i as f32 * step;
             let top = cam.project(area, [w, 0.0, cam.center[1] - hh]);
             let bottom = cam.project(area, [w, 0.0, cam.center[1] + hh]);
@@ -178,7 +287,7 @@ impl Viewport {
             i += 1;
         }
         let mut j = z0.floor() as i32;
-        while (j as f32) <= z1.ceil() && j - (z0.floor() as i32) < 400 {
+        while !self.hide_grid && (j as f32) <= z1.ceil() && j - (z0.floor() as i32) < 400 {
             let w = j as f32 * step;
             let left = cam.project(area, [cam.center[0] - hw, 0.0, w]);
             let right = cam.project(area, [cam.center[0] + hw, 0.0, w]);
@@ -208,9 +317,22 @@ impl Viewport {
                 continue;
             }
             let fill = (e.color & 0xFFFF_FF00) | 0x50;
-            out.rect(c[0] - rx, c[1] - rz, rx * 2.0, rz * 2.0, fill, 0.0);
             let edge = if sel { SELECTED } else { e.color };
             let w = if sel { lw * 2.0 } else { lw };
+            if e.kind != Kind::Box {
+                // Seen from above, both round shapes are round.
+                out.rect(c[0] - rx, c[1] - rz, rx * 2.0, rz * 2.0, fill, rx.min(rz));
+                let at = |i: usize| {
+                    let a = i as f32 / 24.0 * std::f32::consts::TAU;
+                    [c[0] + rx * a.cos(), c[1] + rz * a.sin()]
+                };
+                for i in 0..24 {
+                    let (p, q) = (at(i), at(i + 1));
+                    out.line(p[0], p[1], q[0], q[1], w, edge);
+                }
+                continue;
+            }
+            out.rect(c[0] - rx, c[1] - rz, rx * 2.0, rz * 2.0, fill, 0.0);
             let (l, r, t, b) = (c[0] - rx, c[0] + rx, c[1] - rz, c[1] + rz);
             out.line(l, t, r, t, w, edge);
             out.line(r, t, r, b, w, edge);
@@ -246,6 +368,19 @@ impl Viewport {
             }
         } else {
             let cam = Perspective::new(&self.orbit, area);
+            // What is under the finger, by casting a ray at each shape.
+            let (eye, towards) = cam.ray(x, y);
+            for e in drawables {
+                if let Some(d) = ray_distance(e, eye, towards) {
+                    if is_better(best, d) {
+                        best = Some((e.entity, d));
+                    }
+                }
+            }
+            if best.is_some() {
+                return best.map(|(e, _)| e);
+            }
+            // Nothing: what is too small to hit is taken from nearby.
             for e in drawables {
                 let Some((c, depth)) = cam.project(e.center()) else {
                     continue;
@@ -253,7 +388,7 @@ impl Viewport {
                 if depth > FAR {
                     continue;
                 }
-                let r = cam.pixels(e.radius(), depth).max(slop);
+                let r = slop;
                 if (x - c[0]).powi(2) + (y - c[1]).powi(2) <= r * r && is_better(best, depth) {
                     best = Some((e.entity, depth));
                 }
@@ -282,6 +417,49 @@ mod tests {
         p.items.iter().filter(|i| i.kind == kind).count()
     }
 
+    /// A shape at the origin, stretched by `scale`.
+    fn shape(kind: Kind, half: [f32; 3], scale: f32) -> Drawable {
+        let mut world = World::new();
+        let mut d = boxed(&mut world, [0.0; 3]);
+        d.kind = kind;
+        d.half = half;
+        d.xf = Affine3::from_scale(Vec3::new(scale, scale, scale));
+        d
+    }
+
+    /// Whether a ray going down the z axis past `(x, y)` meets `d`.
+    fn hits(d: &Drawable, x: f32, y: f32) -> Option<f32> {
+        ray_distance(d, Vec3::new(x, y, 10.0), Vec3::new(0.0, 0.0, -2.0))
+    }
+
+    #[test]
+    fn a_ray_meets_each_shape_where_the_shape_is_and_nowhere_else() {
+        let ball = shape(Kind::Sphere { radius: 0.5 }, [0.5; 3], 2.0);
+        assert!(hits(&ball, 0.99, 0.0).is_some() && hits(&ball, 1.01, 0.0).is_none());
+        assert!(hits(&ball, 0.8, 0.8).is_none(), "round, not square");
+        let at = hits(&ball, 0.0, 0.0).unwrap();
+        assert!(
+            (at - 9.0).abs() < 1e-4,
+            "a distance, not a ray parameter: {at}"
+        );
+        let block = shape(Kind::Box, [0.5; 3], 2.0);
+        assert!(hits(&block, 0.8, 0.8).is_some() && hits(&block, 1.01, 0.0).is_none());
+        let pill = shape(
+            Kind::Capsule {
+                radius: 0.5,
+                half_height: 1.0,
+            },
+            [0.5, 1.5, 0.5],
+            1.0,
+        );
+        assert!(hits(&pill, 0.0, 1.49).is_some() && hits(&pill, 0.0, 1.51).is_none());
+        assert!(hits(&pill, 0.45, 0.0).is_some() && hits(&pill, 0.55, 0.0).is_none());
+        assert!(hits(&pill, 0.4, 1.4).is_none(), "the end is a dome");
+        assert!(ray_distance(&pill, Vec3::new(0.0, 0.0, 10.0), Vec3::new(0.0, 0.0, 1.0)).is_none());
+        let flat = shape(Kind::Sphere { radius: 0.5 }, [0.5; 3], 0.0);
+        assert!(hits(&flat, 0.0, 0.0).is_none(), "no size, no hit");
+    }
+
     fn cubes(n: usize) -> Vec<Drawable> {
         EditorWorld::demo(n).drawables().to_vec()
     }
@@ -289,6 +467,7 @@ mod tests {
     /// A unit box at `pos` standing for a fresh entity.
     fn boxed(world: &mut World, pos: [f32; 3]) -> Drawable {
         Drawable {
+            kind: Kind::Box,
             entity: world.spawn(),
             xf: Affine3::from_translation(Vec3::new(pos[0], pos[1], pos[2])),
             half: [0.5; 3],
@@ -343,6 +522,7 @@ mod tests {
     fn tiny_far_cubes_become_dots() {
         let mut out = PaintList::new();
         let v = Viewport {
+            hide_grid: false,
             orbit: Orbit {
                 dist: 250.0,
                 ..Orbit::default()
@@ -357,6 +537,7 @@ mod tests {
     #[test]
     fn cubes_off_screen_and_behind_the_camera_are_skipped() {
         let v = Viewport {
+            hide_grid: false,
             orbit: Orbit {
                 target: [500.0, 0.0, 500.0],
                 dist: 10.0,
@@ -379,6 +560,7 @@ mod tests {
     #[test]
     fn two_d_draws_a_grid_and_a_rectangle_per_cube() {
         let v = Viewport {
+            hide_grid: false,
             mode2d: true,
             ..Viewport::default()
         };
@@ -391,6 +573,7 @@ mod tests {
     #[test]
     fn two_d_zoomed_far_out_uses_a_coarser_grid_and_stays_bounded() {
         let v = Viewport {
+            hide_grid: false,
             mode2d: true,
             ortho: Ortho {
                 scale: 4.0,
@@ -446,6 +629,7 @@ mod tests {
         let far = boxed(&mut world, [0.0, 0.5, 0.0]);
         let near = boxed(&mut world, [0.0, 0.5, 6.0]);
         let v = Viewport {
+            hide_grid: false,
             orbit: Orbit {
                 yaw: 0.0,
                 pitch: 0.0,
@@ -466,6 +650,7 @@ mod tests {
     #[test]
     fn picking_in_2d_uses_the_rectangle() {
         let v = Viewport {
+            hide_grid: false,
             mode2d: true,
             ..Viewport::default()
         };
@@ -484,6 +669,7 @@ mod tests {
         let mut big = boxed(&mut world, [0.0, 0.5, 0.0]);
         big.ext = [3.0, 0.5, 3.0];
         let v = Viewport {
+            hide_grid: false,
             mode2d: true,
             ..Viewport::default()
         };

@@ -22,7 +22,7 @@ use mid_math::{Affine3, Quat, Vec3};
 use mid_name::{Name, WorldNames};
 use mid_reflect::{TypeRegistry, Value};
 
-use crate::components::{registry, Bob, BoxShape, Rgba};
+use crate::components::{registry, Bob, BoxShape, CapsuleShape, Rgba, SphereShape};
 use crate::inspect::{self, Row};
 use crate::scene::{spawn_demo, PALETTE};
 
@@ -95,16 +95,40 @@ fn drawables_dirty(world: &World, since: &ChangeTracker) -> bool {
             .changed_archetypes::<GlobalTransform>(since)
             .is_empty()
         || !world.changed_archetypes::<BoxShape>(since).is_empty()
+        || !world.changed_archetypes::<SphereShape>(since).is_empty()
+        || !world.changed_archetypes::<CapsuleShape>(since).is_empty()
 }
 
-/// One box for the viewport to draw, read from the world.
+/// The shape of a [`Drawable`], in the entity's own space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// A box of the drawable's `half` size.
+    Box,
+    /// A sphere.
+    Sphere {
+        /// Its radius.
+        radius: f32,
+    },
+    /// A capsule along the up axis.
+    Capsule {
+        /// The radius of the cylinder and its ends.
+        radius: f32,
+        /// From the origin to an end's center.
+        half_height: f32,
+    },
+}
+
+/// One shape for the viewport to draw, read from the world.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Drawable {
+    /// What it is.
+    pub kind: Kind,
     /// The entity it belongs to.
     pub entity: Entity,
     /// The entity's composed transform.
     pub xf: Affine3,
-    /// Half the box's size on each axis, before the transform.
+    /// Half the size of the box around the shape, on each axis, before the
+    /// transform.
     pub half: [f32; 3],
     /// The box's half size along each of its own axes in world units: `half`
     /// scaled by the length of each axis of the transform.
@@ -248,6 +272,34 @@ fn walk(
     }
 }
 
+/// What [`EditorWorld::add`] makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewShape {
+    /// An entity with a place and a name only.
+    Empty,
+    /// A box of side one.
+    Cube,
+    /// A sphere of radius one half.
+    Sphere,
+    /// A capsule standing up.
+    Capsule,
+}
+
+impl NewShape {
+    /// Every kind, in the order the add menu lists them.
+    pub const ALL: [NewShape; 4] = [Self::Cube, Self::Sphere, Self::Capsule, Self::Empty];
+
+    /// The name a new one is given.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Empty => "Empty",
+            Self::Cube => "Cube",
+            Self::Sphere => "Sphere",
+            Self::Capsule => "Capsule",
+        }
+    }
+}
+
 /// The editor's world.
 pub struct EditorWorld {
     app: App,
@@ -299,6 +351,12 @@ impl EditorWorld {
             .expect("an editor component carries no engine structure");
         app.world
             .register_toggleable::<BoxShape>()
+            .expect("an editor component carries no engine structure");
+        app.world
+            .register_toggleable::<SphereShape>()
+            .expect("an editor component carries no engine structure");
+        app.world
+            .register_toggleable::<CapsuleShape>()
             .expect("an editor component carries no engine structure");
         spawn_demo(&mut app.world, count);
         let mut w = Self {
@@ -402,10 +460,10 @@ impl EditorWorld {
     fn rebuild_drawables(&mut self) {
         self.drawables.clear();
         let world = &self.app.world;
-        for (entity, global, shape) in world.query_data::<(Entity, &GlobalTransform, &BoxShape)>() {
-            let m = global.0;
-            let half = [shape.half.x, shape.half.y, shape.half.z];
-            self.drawables.push(Drawable {
+        let drawables = &mut self.drawables;
+        let mut push = |entity, m: Affine3, kind, half: [f32; 3], color| {
+            drawables.push(Drawable {
+                kind,
                 entity,
                 xf: m,
                 half,
@@ -414,8 +472,30 @@ impl EditorWorld {
                     half[1] * m.y_axis.length(),
                     half[2] * m.z_axis.length(),
                 ],
-                color: shape.color.0,
+                color,
             });
+        };
+        for (entity, global, shape) in world.query_data::<(Entity, &GlobalTransform, &BoxShape)>() {
+            let half = [shape.half.x, shape.half.y, shape.half.z];
+            push(entity, global.0, Kind::Box, half, shape.color.0);
+        }
+        for (entity, global, shape) in
+            world.query_data::<(Entity, &GlobalTransform, &SphereShape)>()
+        {
+            let radius = shape.radius.max(0.0);
+            let kind = Kind::Sphere { radius };
+            push(entity, global.0, kind, [radius; 3], shape.color.0);
+        }
+        for (entity, global, shape) in
+            world.query_data::<(Entity, &GlobalTransform, &CapsuleShape)>()
+        {
+            let (radius, half_height) = (shape.radius.max(0.0), shape.half_height.max(0.0));
+            let kind = Kind::Capsule {
+                radius,
+                half_height,
+            };
+            let half = [radius, half_height + radius, radius];
+            push(entity, global.0, kind, half, shape.color.0);
         }
     }
 
@@ -524,14 +604,14 @@ impl EditorWorld {
         }
     }
 
-    /// Adds an entity and gives it a row: a cube or an empty one, under
+    /// Adds an entity and gives it a row: a shape or an empty one, under
     /// `parent` or at the top level. A top level one goes at `position`, a
     /// child just above its parent; each is set a little aside from the one
     /// added before, so that they do not hide each other. Added while playing,
     /// it is gone again when play ends.
-    pub fn add(&mut self, shape: bool, parent: Option<Entity>, position: [f32; 3]) -> Entity {
+    pub fn add(&mut self, shape: NewShape, parent: Option<Entity>, position: [f32; 3]) -> Entity {
         let parent = parent.filter(|p| self.app.world.is_alive(*p));
-        let name = self.free_name(if shape { "Cube" } else { "Empty" });
+        let name = self.free_name(shape.name());
         let aside = 1.25 * (self.added % 6) as f32;
         let local = match parent {
             Some(_) => Vec3::new(aside, 1.25, 0.0),
@@ -542,15 +622,26 @@ impl EditorWorld {
             LocalTransform::from_translation(local),
             GlobalTransform::IDENTITY,
         ));
-        if shape {
-            let color = PALETTE[self.added as usize % PALETTE.len()];
-            world.insert_static(
-                entity,
-                BoxShape {
-                    half: Vec3::new(0.5, 0.5, 0.5),
-                    color: Rgba(color),
-                },
-            );
+        let color = Rgba(PALETTE[self.added as usize % PALETTE.len()]);
+        match shape {
+            NewShape::Empty => {}
+            NewShape::Cube => {
+                let half = Vec3::new(0.5, 0.5, 0.5);
+                world.insert_static(entity, BoxShape { half, color });
+            }
+            NewShape::Sphere => {
+                world.insert_static(entity, SphereShape { radius: 0.5, color });
+            }
+            NewShape::Capsule => {
+                world.insert_static(
+                    entity,
+                    CapsuleShape {
+                        radius: 0.35,
+                        half_height: 0.5,
+                        color,
+                    },
+                );
+            }
         }
         world
             .set_name(entity, &name)
@@ -1178,18 +1269,42 @@ mod tests {
     #[test]
     fn added_entities_are_named_apart_drawn_if_they_are_cubes_and_shown() {
         let mut w = EditorWorld::demo(12);
-        let cube = w.add(true, None, [0.0, 2.0, 0.0]);
+        let cube = w.add(NewShape::Cube, None, [0.0, 2.0, 0.0]);
         assert_eq!(w.name_of(cube), "Cube.012");
         assert_eq!((w.entity_count(), w.box_count()), (13, 13));
         let parent = w.find("Cube").unwrap();
         w.toggle_collapsed(parent);
-        let empty = w.add(false, Some(parent), [0.0; 3]);
+        let empty = w.add(NewShape::Empty, Some(parent), [0.0; 3]);
         assert_eq!(w.name_of(empty), "Empty");
         assert_eq!(w.world().parent(empty), Some(parent));
         assert!(w.row_of(empty).is_some(), "its parent was opened for it");
         assert_eq!((w.entity_count(), w.box_count()), (14, 13));
-        let second = w.add(false, None, [0.0; 3]);
+        let second = w.add(NewShape::Empty, None, [0.0; 3]);
         assert_eq!(w.name_of(second), "Empty.001");
+    }
+
+    #[test]
+    fn spheres_and_capsules_are_drawn_follow_edits_and_switch_off() {
+        let mut w = EditorWorld::demo(1);
+        let ball = w.add(NewShape::Sphere, None, [0.0, 2.0, 0.0]);
+        let pill = w.add(NewShape::Capsule, None, [0.0, 2.0, 0.0]);
+        assert_eq!(
+            (w.name_of(ball), w.name_of(pill)),
+            ("Sphere".into(), "Capsule".into())
+        );
+        let kind =
+            |w: &EditorWorld, e| w.drawables().iter().find(|d| d.entity == e).map(|d| d.kind);
+        assert_eq!(kind(&w, ball), Some(Kind::Sphere { radius: 0.5 }));
+        assert!(w.set_number(ball, "mid_editor::SphereShape", "radius", 2.0));
+        assert!(w.set_number(pill, "mid_editor::CapsuleShape", "half_height", 3.0));
+        w.refresh();
+        assert_eq!(kind(&w, ball), Some(Kind::Sphere { radius: 2.0 }));
+        let tall = w.drawables().iter().find(|d| d.entity == pill).unwrap();
+        assert_eq!(tall.half, [0.35, 3.35, 0.35]);
+        w.set_component_enabled(ball, std::any::TypeId::of::<SphereShape>(), false)
+            .expect("a sphere can be switched off");
+        w.refresh();
+        assert_eq!(kind(&w, ball), None);
     }
 
     #[test]
@@ -1209,7 +1324,7 @@ mod tests {
     fn play_undoes_what_was_added_and_deleted_in_it() {
         let mut w = EditorWorld::demo(12);
         w.enter_play();
-        w.add(true, None, [0.0; 3]);
+        w.add(NewShape::Cube, None, [0.0; 3]);
         let gone = w.find("Cube.002").unwrap();
         w.delete(gone);
         w.exit_play();

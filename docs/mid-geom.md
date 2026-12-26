@@ -692,6 +692,13 @@ again on 2026-12-18; it had not moved). No CI run yet.
 
 ## Fixes and Problems
 
+**`Ray3::intersect_capsule` missed the top dome** (2026-12-25, found when the editor began picking capsules with it). The end a
+sphere hit belonged to was told by `core::ptr::eq(&cap_center, &capsule.base)`, which compares the address of a local copy and is
+always false, so both ends were tested against the tip's axis with `<= 0`: that keeps the inner half of the top sphere and drops
+its dome. A ray through the top dome alone returned `None`; the bottom dome worked by accident. Each end now carries its own
+outward direction. `tests/ray.rs` gained a test of both domes and one that checks 600 random rays against capsules by walking
+along the ray; both fail on the old code.
+
 ### `mid-geom` did not build: its `ffi.rs` needs `mid-math`'s `ffi` feature
 `crates/mid-geom/src/ffi.rs` imports `mid_math::ffi::{CVec2, CVec3, CQuat, CMat4}`, but `mid-math`'s `ffi`
 module is behind its `ffi` feature (off by default, `docs/RUST_AND_CRATE_GUIDELINES.md`, section 2) and

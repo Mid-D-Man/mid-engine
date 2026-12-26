@@ -1,7 +1,7 @@
 //! The editor through its public interface, as a host uses it.
 
 use mid_editor::camera::{Area, Perspective};
-use mid_editor::paint::{KIND_POP_CLIP, KIND_PUSH_CLIP, KIND_RECT, KIND_TEXT};
+use mid_editor::paint::{KIND_LINE, KIND_POP_CLIP, KIND_PUSH_CLIP, KIND_RECT, KIND_TEXT};
 use mid_editor::text::TextMeasure;
 use mid_editor::{Editor, FixedWidth, Mode, Phase, Tab};
 
@@ -1551,4 +1551,173 @@ fn everything_stays_above_what_the_system_draws_over() {
     e.set_insets(f32::NAN, -5.0, f32::INFINITY, 1.0e9);
     let a = e.areas().status;
     assert!(a.y + a.h <= W * 0.75 && a.h > 0.0);
+}
+
+// ── the widget gallery ───────────────────────────────────────────────────────
+
+fn gallery() -> Editor {
+    let mut e = editor(W, H);
+    tap_text(&mut e, "Project");
+    e
+}
+
+#[test]
+fn the_gallery_shows_every_widget_without_scrolling_on_a_phone() {
+    // The A13: its window, and the navigation bar over the foot of it.
+    let mut e = editor(1080.0, 2338.0);
+    e.set_insets(0.0, 0.0, 0.0, 126.0);
+    tap_text(&mut e, "Project");
+    for s in [
+        "WIDGETS",
+        "Play speed",
+        "1.00x",
+        "Grid",
+        "Loading",
+        "0%",
+        "Run",
+        "Busy",
+        "Reset scene...",
+    ] {
+        assert!(find_text(&e, s).is_some(), "{s}");
+    }
+    let (panel, u) = (e.areas().panel, e.unit());
+    let (_, y, size) = find_text(&e, "demo.scene (not saved)  |  assets: none yet").unwrap();
+    assert!(y + size <= panel.y + panel.h, "the last line is whole");
+    let bar = e.paint().items.iter().any(|i| {
+        i.kind == KIND_RECT && (i.a - (panel.x + panel.w - 5.0 * u)).abs() < 0.01
+    });
+    assert!(!bar, "no scrollbar");
+}
+
+#[test]
+fn the_speed_slider_is_tapped_and_dragged_and_play_runs_at_it() {
+    let mut e = gallery();
+    let (_, y, size) = find_text(&e, "Play speed").unwrap();
+    let (vx, _, _) = find_text(&e, "1.00x").unwrap();
+    let (y, u) = (y + size * 0.5, e.unit());
+    tap(&mut e, vx - 16.0 * u, y);
+    assert!(find_text(&e, "2.00x").is_some(), "{:?}", texts(&e));
+    let left = e.areas().panel.x + e.areas().panel.w * 0.3;
+    drag(&mut e, (vx - 40.0 * u, y), (left, y));
+    assert!(find_text(&e, "0.00x").is_some(), "{:?}", texts(&e));
+    tap_text(&mut e, "Play");
+    let still = positions(&e);
+    for _ in 0..20 {
+        e.frame(0.05);
+    }
+    assert_eq!(positions(&e), still, "nothing moves at no speed");
+    tap(&mut e, vx - 16.0 * u, y);
+    for _ in 0..20 {
+        e.frame(0.05);
+    }
+    assert_ne!(positions(&e), still);
+}
+
+#[test]
+fn the_grid_switch_hides_the_grid_and_brings_it_back() {
+    let mut e = gallery();
+    let lines = |e: &Editor| {
+        e.paint()
+            .items
+            .iter()
+            .filter(|i| i.kind == KIND_LINE)
+            .count()
+    };
+    let all = lines(&e);
+    let (_, y, size) = find_text(&e, "Grid").unwrap();
+    let panel = e.areas().panel;
+    let switch = (panel.x + panel.w - 30.0 * e.unit(), y + size * 0.5);
+    tap(&mut e, switch.0, switch.1);
+    assert!(lines(&e) < all, "{} of {all}", lines(&e));
+    tap(&mut e, switch.0, switch.1);
+    assert_eq!(lines(&e), all);
+}
+
+#[test]
+fn run_fills_the_loading_bar_over_two_seconds() {
+    let mut e = gallery();
+    tap_text(&mut e, "Run");
+    for _ in 0..60 {
+        e.frame(1.0 / 60.0);
+    }
+    let half = texts(&e)
+        .into_iter()
+        .filter_map(|s| s.strip_suffix('%').and_then(|n| n.parse::<u32>().ok()))
+        .next()
+        .unwrap();
+    assert!((45..60).contains(&half), "{half}");
+    for _ in 0..90 {
+        e.frame(1.0 / 60.0);
+    }
+    assert!(find_text(&e, "100%").is_some());
+}
+
+#[test]
+fn reset_asks_first_and_nothing_else_answers_while_it_does() {
+    let mut e = editor(W, H);
+    tap_text(&mut e, "+");
+    tap_text(&mut e, "New sphere");
+    tap_text(&mut e, "Project");
+    tap_text(&mut e, "Reset scene...");
+    assert!(find_text(&e, "Reset the scene?").is_some());
+    tap_text(&mut e, "Hierarchy");
+    assert_eq!(e.tab(), Tab::Project, "the dialog is in the way");
+    tap_text(&mut e, "Cancel");
+    assert!(find_text(&e, "Reset the scene?").is_none());
+    assert_eq!(e.world().entity_count(), 13);
+    tap_text(&mut e, "Reset scene...");
+    tap_text(&mut e, "Reset");
+    assert!(find_text(&e, "Reset the scene?").is_none());
+    assert_eq!(e.world().entity_count(), 12);
+    assert!(e.world().find("Sphere").is_none());
+}
+
+// ── primitives ───────────────────────────────────────────────────────────────
+
+/// Adds one of each round shape and returns the editor with the top of the
+/// scene in view.
+fn with_primitive(label: &str, name: &str) -> (Editor, mid_ecs::Entity) {
+    let mut e = editor(W, H);
+    tap_text(&mut e, "+");
+    tap_text(&mut e, label);
+    e.frame(0.016);
+    let id = e.world().find(name).unwrap();
+    (e, id)
+}
+
+#[test]
+fn a_sphere_and_a_capsule_can_be_added_drawn_and_edited() {
+    for (label, name, field) in [
+        ("New sphere", "Sphere", "radius"),
+        ("New capsule", "Capsule", "half_height"),
+    ] {
+        let (mut e, id) = with_primitive(label, name);
+        assert_eq!(e.selected(), Some(id));
+        assert_eq!(e.world().box_count(), 13, "{name} is drawn");
+        tap_text(&mut e, "Inspector");
+        let numbers: Vec<String> = e
+            .world()
+            .inspect(id)
+            .iter()
+            .flat_map(|r| r.numbers.iter().map(|n| n.path.clone()))
+            .collect();
+        assert!(numbers.iter().any(|p| p == field), "{numbers:?}");
+    }
+}
+
+#[test]
+fn a_finger_on_the_dome_of_a_capsule_picks_it() {
+    let (mut e, id) = with_primitive("New capsule", "Capsule");
+    let vp = e.areas().viewport;
+    // Empty the selection first.
+    tap(&mut e, vp.x + 3.0, vp.y + vp.h - 3.0);
+    assert_eq!(e.selected(), None);
+    let c = e.world().position_of(id).unwrap();
+    let cam = Perspective::new(&e.viewport().orbit, vp);
+    // Just inside the top of the dome: well away from the centre.
+    let (top, _) = cam.project([c[0], c[1] + 0.5 + 0.3, c[2]]).unwrap();
+    let (mid, _) = cam.project(c).unwrap();
+    assert!((top[1] - mid[1]).abs() > 10.0 * e.unit(), "beyond the slop");
+    tap(&mut e, top[0], top[1]);
+    assert_eq!(e.selected(), Some(id));
 }

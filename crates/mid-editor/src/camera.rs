@@ -184,6 +184,23 @@ impl Perspective {
         Some((self.screen_point(v), -v[2]))
     }
 
+    /// The ray a screen point looks along: the eye, and a direction that is
+    /// not of length one.
+    pub fn ray(&self, x: f32, y: f32) -> (Vec3, Vec3) {
+        let zero = Vec3::new(0.0, 0.0, 0.0);
+        // A view is a turn and a move, so it always has an inverse.
+        let Some(out) = self.view.inverse() else {
+            return (zero, zero);
+        };
+        let eye = out.transform_point(zero);
+        let at = out.transform_point(Vec3::new(
+            (x - self.center[0]) / self.focal,
+            (self.center[1] - y) / self.focal,
+            -1.0,
+        ));
+        (eye, at - eye)
+    }
+
     /// The pixels a world length of `len` covers at distance `depth`.
     pub fn pixels(&self, len: f32, depth: f32) -> f32 {
         len * self.focal / depth.max(NEAR)

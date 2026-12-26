@@ -131,11 +131,12 @@ impl Ray3 {
             }
         }
 
-        for &cap_center in &[capsule.base, capsule.tip] {
+        // Of each end's sphere only the half beyond the axis is surface; the
+        // other half is inside the cylinder.
+        for (cap_center, outward) in [(capsule.base, -ab), (capsule.tip, ab)] {
             let cap = Sphere::new(cap_center, r);
             if let Some(h) = self.intersect_sphere(&cap) {
-                let dir = if core::ptr::eq(&cap_center, &capsule.base) { -ab } else { ab };
-                if h.normal.dot(dir) <= 0.0 { update(h); }
+                if h.normal.dot(outward) >= 0.0 { update(h); }
             }
         }
         best

@@ -11,8 +11,9 @@ use std::any::TypeId;
 use std::time::Instant;
 
 use mid_ui::{
-    draw, layout, Caps, Color32, DrawCmd, Flow, Insets, Key, LazyRows, NodeId, NumberField, Point,
-    PointerEvent, PointerPhase, ScrollState, Size, Sizing, Style, Tree, UiEvent, UiState,
+    draw, layout, progress_fill, progress_sweep, Caps, Color32, DrawCmd, Flow, Insets, Key,
+    LazyRows, NodeId, NumberField, Point, PointerEvent, PointerPhase, Rect, ScrollState, Size,
+    Sizing, Slider, Style, Tree, UiEvent, UiState,
 };
 
 use crate::camera::Area;
@@ -23,7 +24,7 @@ use crate::paint::{rgba, PaintList};
 use crate::stats::Stats;
 use crate::text::{fit, TextMeasure};
 use crate::viewport::{Viewport, SELECTED};
-use crate::world::{EditorWorld, HierarchyRow};
+use crate::world::{NewShape, EditorWorld, HierarchyRow};
 use mid_ecs::Entity;
 
 use interact::{ActiveField, FieldId};
@@ -75,8 +76,16 @@ const KEYPAD_ROW: f32 = 48.0;
 const KEYPAD_GAP: f32 = 6.0;
 /// The add menu's width, row height and padding, in UI units.
 const MENU_WIDTH: f32 = 200.0;
-const MENU_ROW: f32 = 44.0;
+const MENU_ROW: f32 = 40.0;
 const MENU_PAD: f32 = 6.0;
+/// How long the gallery's pretend load takes, and how long its busy bar takes
+/// to cross, in seconds.
+const LOAD_SECONDS: f64 = 2.0;
+/// The slider's knob across, in UI units.
+const KNOB: f32 = 20.0;
+const SWEEP_SECONDS: f64 = 1.4;
+/// What a dialog dims the screen with.
+const SCRIM: u32 = rgba(0x00, 0x00, 0x00, 0x99);
 
 /// Pixels per UI unit for a screen whose short side is 411 pixels. A Galaxy
 /// A13 is 1080 pixels across, so a unit is about 2.6 pixels there, close to
@@ -133,9 +142,17 @@ enum Action {
     ToggleCollapsed(Entity),
     /// Opens or closes the hierarchy's add menu.
     ToggleAddMenu,
-    /// Adds a cube (`shape`) or an empty entity, under the selection (`child`)
-    /// or at the top level.
-    Add { shape: bool, child: bool },
+    /// Adds an entity of this shape, under the selection (`child`) or at the
+    /// top level.
+    Add { shape: NewShape, child: bool },
+    /// Shows or hides the ground grid.
+    ToggleGrid,
+    /// Starts the gallery's pretend load.
+    RunLoad,
+    /// Asks whether to reset the scene.
+    AskReset,
+    /// Puts the demo scene back.
+    ResetScene,
     /// Takes the entity and what is under it out of the world.
     Delete(Entity),
     /// Switches the entity's component of this type off, or on if it is off:
@@ -155,6 +172,8 @@ enum Widget {
     List,
     /// A number of the inspector.
     Field(FieldId),
+    /// The play speed slider of the gallery.
+    Speed,
 }
 
 /// Where the regions of the screen are, in pixels.
@@ -415,6 +434,14 @@ pub struct Editor {
     menu_items: Vec<Action>,
     /// An entity whose row is to be scrolled into sight.
     reveal: Option<Entity>,
+    /// How many cubes the scene was last made with: what a reset goes back to.
+    demo_count: usize,
+    /// How fast play runs.
+    speed: Slider,
+    /// When the gallery's pretend load began.
+    load: Option<f32>,
+    /// Whether the reset dialog is up.
+    confirm: bool,
     /// The node a finger went down on, and when.
     press: Option<(NodeId, f32)>,
     cmds: Vec<DrawCmd<f32>>,
@@ -460,6 +487,10 @@ impl Editor {
             menu: false,
             menu_items: Vec::new(),
             reveal: None,
+            demo_count: 12,
+            speed: Slider::new(1.0, 0.0, 2.0).with_step(0.05),
+            load: None,
+            confirm: false,
             press: None,
             cmds: Vec::new(),
             gestures: Vec::new(),
@@ -888,7 +919,15 @@ impl Editor {
                     self.log(format!("deleted {name}"));
                 }
             }
+            Action::ToggleGrid => self.viewport.hide_grid = !self.viewport.hide_grid,
+            Action::RunLoad => self.load = Some(self.time),
+            Action::AskReset => self.confirm = true,
+            Action::ResetScene => {
+                self.confirm = false;
+                self.perform(Action::SetCount(self.demo_count));
+            }
             Action::SetCount(n) => {
+                self.demo_count = n;
                 self.world = EditorWorld::demo(n);
                 if self.mode == Mode::Play {
                     self.world.enter_play();
@@ -912,7 +951,7 @@ impl Editor {
         self.scroll.step(dt);
         let started = now();
         if self.mode == Mode::Play {
-            self.world.step(dt);
+            self.world.step(dt * self.speed.value() as f32);
         } else {
             self.world.refresh();
         }
@@ -1329,18 +1368,144 @@ impl Editor {
                 }
             }
             Tab::Project => {
-                let (ts, rh) = (16.0 * u, 40.0 * u);
-                let rows = [
-                    ("scenes/", TEXT),
-                    ("  demo.scene  (not saved)", DIM),
-                    ("assets/", TEXT),
-                    ("  (empty)", DIM),
-                    ("", DIM),
-                    ("Files will come from the project folder.", DIM),
-                ];
-                for (i, (r, c)) in rows.iter().enumerate() {
-                    ui.text_fit(inner.x, inner.y + rh * i as f32, ts, *c, inner.w, r);
+                // Six of these fit the panel over the A13's navigation bar.
+                let (ts, rh) = (15.0 * u, 37.0 * u);
+                ui.text(inner.x, inner.y, 13.0 * u, DIM, "WIDGETS");
+                let list = list_from(inner.y + 24.0 * u);
+                let rows = LazyRows::new(6, rh, 0.0);
+                self.scroll.set_extent(rows.extent(), list.h);
+                let offset = self.scroll.offset();
+                let panel = ui.panel(p);
+                let under = ui.list(panel, list);
+                listed = true;
+                ui.out.push_clip(list.x, list.y, list.w, list.h);
+                let row = |i: usize| list.y + rows.row_top(i) - offset;
+                let left = inner.x + inner.w * 0.32;
+                let right = inner.x + inner.w;
+                let text_y = |i: usize| row(i) + (rh - ts) * 0.5;
+                for (i, label) in ["Play speed", "Grid", "Loading", "Busy"].iter().enumerate() {
+                    ui.text_fit(inner.x, text_y(i), ts, TEXT, left - inner.x, label);
                 }
+                // A slider: the whole box is the track, so the knob is under
+                // the finger.
+                let shown = 56.0 * u;
+                let knob = KNOB * u;
+                let track = Area {
+                    x: left + knob * 0.5,
+                    y: row(0),
+                    w: (right - left - shown - knob).max(0.0),
+                    h: rh,
+                };
+                // The touch area reaches half a knob past each end, so that
+                // all of the knob can be taken hold of.
+                let held = Area {
+                    x: track.x - knob * 0.5,
+                    w: track.w + knob,
+                    ..track
+                };
+                ui.hot.put(
+                    Widget::Speed,
+                    Some(under),
+                    held,
+                    Caps::PRESS | Caps::DRAG_X,
+                    false,
+                );
+                let bar = Area {
+                    y: row(0) + (rh - 6.0 * u) * 0.5,
+                    h: 6.0 * u,
+                    ..track
+                };
+                let done = progress_fill(self.speed.fraction(), rect_of(bar));
+                ui.out.rect(bar.x, bar.y, bar.w, bar.h, FIELD, 3.0 * u);
+                ui.out.rect(done.x, done.y, done.w, done.h, ACTIVE, 3.0 * u);
+                ui.out.rect(
+                    bar.x + done.w - knob * 0.5,
+                    row(0) + (rh - knob) * 0.5,
+                    knob,
+                    knob,
+                    TEXT,
+                    knob * 0.5,
+                );
+                let value = format!("{:.2}x", self.speed.value());
+                ui.text_fit(right - shown + 8.0 * u, text_y(0), ts, VALUE, shown, &value);
+                // A switch.
+                let on = !self.viewport.hide_grid;
+                let pill = Area {
+                    x: right - 52.0 * u,
+                    y: row(1) + (rh - 28.0 * u) * 0.5,
+                    w: 52.0 * u,
+                    h: 28.0 * u,
+                };
+                ui.target(Some(under), pill, Action::ToggleGrid);
+                ui.out.rect(
+                    pill.x,
+                    pill.y,
+                    pill.w,
+                    pill.h,
+                    if on { ACTIVE } else { BUTTON },
+                    pill.h * 0.5,
+                );
+                let dot = 22.0 * u;
+                let dot_x = if on {
+                    pill.x + pill.w - dot - 3.0 * u
+                } else {
+                    pill.x + 3.0 * u
+                };
+                ui.out
+                    .rect(dot_x, pill.y + 3.0 * u, dot, dot, TEXT, dot * 0.5);
+                // A progress bar with a known end, and one without.
+                let now = f64::from(self.time);
+                let run = Area {
+                    x: right - 64.0 * u,
+                    y: row(2) + 5.0 * u,
+                    w: 64.0 * u,
+                    h: rh - 10.0 * u,
+                };
+                ui.button(Some(under), run, "Run", false, Action::RunLoad);
+                let meter = Area {
+                    x: left,
+                    y: row(2) + (rh - 22.0 * u) * 0.5,
+                    w: (run.x - left - 8.0 * u).max(0.0),
+                    h: 22.0 * u,
+                };
+                let loaded = self.load.map_or(0.0, |from| {
+                    ((now - f64::from(from)) / LOAD_SECONDS).clamp(0.0, 1.0)
+                });
+                let done = progress_fill(loaded, rect_of(meter));
+                ui.out
+                    .rect(meter.x, meter.y, meter.w, meter.h, FIELD, 6.0 * u);
+                ui.out
+                    .rect(done.x, done.y, done.w, done.h, ACTIVE, 6.0 * u);
+                let percent = format!("{:.0}%", (loaded * 100.0).floor());
+                ui.centered(meter, 12.0 * u, TEXT, &percent);
+                let busy = Area {
+                    x: left,
+                    y: row(3) + (rh - 10.0 * u) * 0.5,
+                    w: (right - left).max(0.0),
+                    h: 10.0 * u,
+                };
+                let lit = progress_sweep(now, SWEEP_SECONDS, rect_of(busy));
+                ui.out
+                    .rect(busy.x, busy.y, busy.w, busy.h, FIELD, 5.0 * u);
+                ui.out.rect(lit.x, lit.y, lit.w, lit.h, ACTIVE, 5.0 * u);
+                // A button that asks first.
+                let reset = Area {
+                    x: inner.x,
+                    y: row(4) + 4.0 * u,
+                    w: inner.w,
+                    h: rh - 8.0 * u,
+                };
+                ui.button(Some(under), reset, "Reset scene...", false, Action::AskReset);
+                ui.text_fit(
+                    inner.x,
+                    text_y(5),
+                    13.0 * u,
+                    DIM,
+                    inner.w,
+                    "demo.scene (not saved)  |  assets: none yet",
+                );
+                ui.out.pop_clip();
+                ui.scrollbar(list, rows.extent(), offset);
             }
             Tab::Console => {
                 let (ts, rh) = (14.0 * u, 26.0 * u);
@@ -1430,12 +1595,17 @@ impl Editor {
         // The add menu: what it offers depends on what is selected.
         let mut items: Vec<(String, Action)> = Vec::new();
         if self.menu && add_anchor.is_some() {
-            let add = |shape, child| Action::Add { shape, child };
-            items.push(("New cube".to_string(), add(true, false)));
-            items.push(("New empty".to_string(), add(false, false)));
-            if let Some(e) = self.selected.filter(|e| self.world.world().is_alive(*e)) {
-                items.push(("Child cube".to_string(), add(true, true)));
-                items.push(("Child empty".to_string(), add(false, true)));
+            let selected = self.selected.filter(|e| self.world.world().is_alive(*e));
+            for (verb, child) in [("New", false), ("Child", true)] {
+                if child && selected.is_none() {
+                    continue;
+                }
+                for shape in NewShape::ALL {
+                    let label = format!("{verb} {}", shape.name().to_lowercase());
+                    items.push((label, Action::Add { shape, child }));
+                }
+            }
+            if let Some(e) = selected {
                 items.push((format!("Delete {}", self.world.name_of(e)), Action::Delete(e)));
             }
         } else {
@@ -1447,7 +1617,51 @@ impl Editor {
             MENU_ROW * u,
             MENU_PAD * u,
         );
+        let dialog = self
+            .confirm
+            .then(|| ((vp.w.max(p.w) - 24.0 * u).min(300.0 * u), 160.0 * u));
+        ui.hot.dialog_over(dialog, 40.0 * u, 12.0 * u);
         ui.hot.end();
+        if let Some(d) = ui.hot.dialog() {
+            let frame = ui.hot.rect(d.root);
+            let buttons: Vec<Option<Area>> = d.buttons.iter().map(|&n| ui.hot.rect(n)).collect();
+            let nodes = d.buttons.clone();
+            let (w, h) = self.size;
+            ui.out.rect(0.0, 0.0, w, h, SCRIM, 0.0);
+            if let Some(f) = frame {
+                let r = CARD_RADIUS * u;
+                ui.out
+                    .rect(f.x - u, f.y - u, f.w + 2.0 * u, f.h + 2.0 * u, ACTIVE, r + u);
+                ui.out.rect(f.x, f.y, f.w, f.h, BAR, r);
+                let inside = f.w - 32.0 * u;
+                ui.text_fit(f.x + 16.0 * u, f.y + 18.0 * u, 18.0 * u, TEXT, inside, "Reset the scene?");
+                ui.text_fit(
+                    f.x + 16.0 * u,
+                    f.y + 56.0 * u,
+                    14.0 * u,
+                    DIM,
+                    inside,
+                    "What you added or changed is lost.",
+                );
+            }
+            for ((a, node), (label, fill)) in buttons
+                .into_iter()
+                .zip(nodes)
+                .zip([("Cancel", BUTTON), ("Reset", ACTIVE)])
+            {
+                let Some(a) = a else { continue };
+                let held = ui.press.is_some_and(|(n, _)| n == node);
+                ui.out.rect(
+                    a.x,
+                    a.y,
+                    a.w,
+                    a.h,
+                    if held { PRESSED } else { fill },
+                    BUTTON_RADIUS * u,
+                );
+                ui.centered(a, 15.0 * u, TEXT, label);
+            }
+        }
         if let Some(menu) = ui.hot.menu() {
             let frame = ui.hot.rect(menu.root);
             let rows: Vec<(NodeId, Option<Area>)> =
@@ -1537,6 +1751,16 @@ impl Editor {
         events.clear();
         self.ui.prune(self.hot.tree(), &mut events);
         self.on_ui(events, (0.0, 0.0));
+    }
+}
+
+/// An area as `mid-ui` writes a rectangle.
+fn rect_of(a: Area) -> Rect<f32> {
+    Rect {
+        x: a.x,
+        y: a.y,
+        w: a.w,
+        h: a.h,
     }
 }
 

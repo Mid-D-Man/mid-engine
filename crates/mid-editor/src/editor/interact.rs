@@ -7,10 +7,11 @@
 
 use mid_ecs::Entity;
 use mid_ui::{
-    Axis, EventKind, MenuEvent, NodeId, NumberField, ScrollState, ScrollTuning, TextEvent, UiEvent,
+    Axis, EventKind, MenuEvent, NodeId, NumberField, Rect, ScrollState, ScrollTuning, TextEvent,
+    UiEvent,
 };
 
-use super::{Editor, Widget};
+use super::{Action, Editor, Widget, KNOB};
 use crate::inspect::Number;
 
 /// How many UI units a finger travels for a number to change by one.
@@ -61,9 +62,15 @@ impl Editor {
                 _ => {}
             }
             match kind {
+                EventKind::Activated { node } if self.hot.key_of(node) == Some(&Widget::Speed) => {
+                    self.slide(node, &kind, at.0);
+                }
                 EventKind::Activated { node } => {
                     self.last_touch = format!("tap {:.0},{:.0}", at.0, at.1);
                     self.activated(node, &kind, &mut events);
+                }
+                EventKind::Drag { node, .. } if self.hot.key_of(node) == Some(&Widget::Speed) => {
+                    self.slide(node, &kind, at.0);
                 }
                 EventKind::DragStart { node, .. }
                 | EventKind::Drag { node, .. }
@@ -81,9 +88,33 @@ impl Editor {
         self.events = events;
     }
 
+    /// A tap or a drag on the speed slider.
+    fn slide(&mut self, node: NodeId, kind: &EventKind<f32>, tap_x: f32) {
+        let Some(held) = self.hot.rect(node) else {
+            return;
+        };
+        // The node is half a knob wider than the track at each end.
+        let half = KNOB * self.unit * 0.5;
+        let track = Rect {
+            x: held.x + half,
+            y: held.y,
+            w: (held.w - 2.0 * half).max(0.0),
+            h: held.h,
+        };
+        self.speed.on_event(node, kind, track, tap_x);
+    }
+
     fn activated(&mut self, node: NodeId, kind: &EventKind<f32>, events: &mut Vec<UiEvent<f32>>) {
         if let Some(text) = self.hot.keypad().and_then(|(pad, _)| pad.on_event(kind)) {
             self.key(&text, events);
+            return;
+        }
+        if let Some(button) = self.hot.dialog().and_then(|d| d.on_event(kind)) {
+            if button == 1 {
+                self.perform(Action::ResetScene);
+            } else {
+                self.confirm = false;
+            }
             return;
         }
         if let Some(event) = self.hot.menu().and_then(|m| m.on_event(kind)) {

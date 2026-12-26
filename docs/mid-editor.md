@@ -324,6 +324,21 @@ lets `UiState` hold a press, a drag and the focus across a repaint. Nodes not de
 removed. The keypad is added to the same tree, over the foot of the viewport, and its frame takes
 presses so that a tap between two keys neither reaches what is under it nor drops the focus.
 
+**Primitives** (2026-12-25). `SphereShape` (radius) and `CapsuleShape` (radius, half height, along the entity's up axis) sit
+beside `BoxShape`: reflected, so the inspector edits their sizes, and toggleable. A `Drawable` says which `Kind` it is. Round
+shapes are drawn as circles and lines (fewer sides when small) and as filled circles in the 2D view. The add menu lists cube,
+sphere, capsule and empty, at the top level or as a child. No physics yet: the shapes are for looking at and picking.
+
+**Picking** casts a ray from the camera through the finger at every shape, in the shape's own space, with `mid-geom`'s `Ray3`
+(AABB, sphere, capsule), so turned and stretched shapes are hit exactly; the nearest wins. Only when no ray hits is a shape
+within the touch slop of the finger taken, which is what picks things a few pixels across. This replaced "anything whose
+bounding circle holds the finger". It found a bug: `docs/mid-geom.md`, "Fixes and Problems".
+
+**The widget gallery** is the Project tab: a play speed slider (0 to 2, `Slider`), a ground grid switch (`Toggle`), a progress
+bar that fills over two seconds on **Run** and a bar for work of unknown length (`progress_fill`, `progress_sweep`), and
+**Reset scene...**, which asks in a `Dialog` before putting the demo back. The slider's touch area reaches half a knob past each
+end of its track. Six rows of 37 units fit the A13's panel over the navigation bar.
+
 **Opening, closing, adding and deleting** (2026-12-25). A row with children has a mark (down when open, right when closed); tapping
 it hides or shows the subtree and selects nothing. `EditorWorld` keeps the closed set and counts only shown rows
 (`entity_count` is what the status bar says). The **+** button opens a menu (`mid_ui::Menu`): a new cube or empty entity at the top
@@ -750,6 +765,11 @@ identical under wasm32). Mutants by hand: 5, all caught. The host self-test pass
 `paint-cpu-mdix` (DixScript 1.0.0 from crates.io), loading 3 of 3 fonts. The Android branch of `main.c` was only type checked,
 against a JDK `jni.h` and a stub of the glue header: the inset query has not run anywhere yet.
 
+**Widgets and primitives** (2026-12-25, on main `e11de20`): `mid-editor`, `mid-ui`, `mid-geom`, `mid-editor-ffi` and
+`mid-paint-cpu` pass, 832 tests; golden scenes unchanged. Mutants by hand: 3, all caught. `cargo check` of the editor library
+for `armv7-linux-androideabi` with `paint-cpu-mdix` passes, and the host self-test passes on both paint paths with DixScript
+loading the fonts. Not run on CI or the phone.
+
 ## CI and Workflows
 
 - `.github/workflows/editor-android.yml`, run by hand from the Actions tab. Jobs: `rust-tests` (host,
@@ -775,8 +795,8 @@ against a JDK `jni.h` and a stub of the glue header: the inset query has not run
 - Editing the world: undo and redo, gizmos, renaming and other text entry, reparenting by drag. Numbers are edited, and entities
   added and deleted; there is no undo for either yet.
 - A search field, component groups, an Add Component button and a tool rail (see "Design direction"), and shared widgets in
-  `mid-ui` (a button, a field, a tab, a pill, a slider, a progress bar) in place of the editor drawing them itself
-  (`docs/mid-ui-status.md`, "Widgets"). The keypad and the menu are there.
+  `mid-ui` (a button, a field, a tab, a pill) in place of the editor drawing them itself (`docs/mid-ui-status.md`,
+  "Widgets"). The keypad, menu, slider, switch, progress bar and dialog are there.
 - A black band about 70 pixels high above the top bar on the A13 (the camera notch's row is not drawn). Portrait only, because
   raylib 6.0's Android backend ignores a configuration change.
 - Components for something other than cubes.

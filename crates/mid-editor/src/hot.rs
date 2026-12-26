@@ -10,7 +10,7 @@
 //! declared, which is what lets [`mid_ui::UiState`] hold on to a press, a drag
 //! and the focus across a repaint.
 
-use mid_ui::{layout, Caps, Insets, Keypad, Menu, NodeId, Rect, Size, Sizing, Style, Tree};
+use mid_ui::{layout, Caps, Dialog, Insets, Keypad, Menu, NodeId, Rect, Size, Sizing, Style, Tree};
 
 use crate::camera::Area;
 
@@ -28,6 +28,7 @@ pub(crate) struct Hot<K> {
     entries: Vec<Entry<K>>,
     keypad: Option<(Keypad, Area)>,
     menu: Option<(Menu, Area, usize)>,
+    dialog: Option<Dialog>,
 }
 
 fn placed(area: Area, under: Area) -> Style<f32> {
@@ -53,6 +54,7 @@ impl<K: PartialEq> Hot<K> {
             entries: Vec::new(),
             keypad: None,
             menu: None,
+            dialog: None,
         }
     }
 
@@ -162,6 +164,28 @@ impl<K: PartialEq> Hot<K> {
         let screen = Size::new(self.size.0, self.size.1);
         let opened = Menu::open(&mut self.tree, root, from, screen, items, width, row, pad);
         self.menu = opened.map(|m| (m, anchor, items));
+    }
+
+    /// Shows a modal dialog of `width` by `height` with two buttons of height
+    /// `button`, or hides it with `None`. It goes on top of everything
+    /// declared before it.
+    pub fn dialog_over(&mut self, size: Option<(f32, f32)>, button: f32, pad: f32) {
+        if self.dialog.is_some() == size.is_some() {
+            return;
+        }
+        if let Some(dialog) = self.dialog.take() {
+            dialog.close(&mut self.tree);
+        }
+        let Some((width, height)) = size else { return };
+        let root = self.tree.root();
+        let screen = Size::new(self.size.0, self.size.1);
+        let size = Size::new(width, height);
+        self.dialog = Dialog::open(&mut self.tree, root, screen, size, 2, button, pad);
+    }
+
+    /// The dialog, while one is open.
+    pub fn dialog(&self) -> Option<&Dialog> {
+        self.dialog.as_ref()
     }
 
     /// The menu, while one is open.

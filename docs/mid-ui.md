@@ -325,6 +325,20 @@ event it sends. The caller gives the style of the container and of a key; the ke
 
 **Tests:** `tests/keypad.rs`, 13 tests.
 
+### `controls.rs`
+
+**What it does:** the state and geometry of the small controls; the caller declares their nodes and paints them.
+`Slider` holds a value between two ends, optionally in steps (the ends are always reachable); `on_event` follows a tap or a
+sideways drag along a track. `Toggle` flips on a tap. `progress_fill` is the filled part of a bar; `progress_sweep` is the lit
+block of a bar for work of unknown length, always inside the track.
+
+**Tests:** `tests/controls.rs` (with `dialog.rs`), 7 tests.
+
+### `dialog.rs`
+
+**What it does:** a modal dialog: a scrim, a frame in the middle and a row of equal buttons at its foot. Unlike a menu, a tap
+outside does nothing; only a button answers. Built like `Menu`.
+
 ### `menu.rs`
 
 **What it does:** a dropdown. `Menu::open` adds a scrim over the screen and a frame of rows placed beside an anchor, on top of

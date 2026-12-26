@@ -25,6 +25,29 @@ pub struct BoxShape {
 }
 impl_reflect_struct!("mid_editor::BoxShape" => BoxShape { half: Vec3, color: Rgba });
 
+/// A sphere to draw, around the entity's origin.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SphereShape {
+    /// The radius, before the entity's own scale.
+    pub radius: f32,
+    /// The outline color.
+    pub color: Rgba,
+}
+impl_reflect_struct!("mid_editor::SphereShape" => SphereShape { radius: f32, color: Rgba });
+
+/// A capsule to draw: a cylinder along the entity's own up axis with a half
+/// sphere on each end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CapsuleShape {
+    /// The radius of the cylinder and its ends, before the entity's scale.
+    pub radius: f32,
+    /// Half the length of the cylinder: from the origin to an end's center.
+    pub half_height: f32,
+    /// The outline color.
+    pub color: Rgba,
+}
+impl_reflect_struct!("mid_editor::CapsuleShape" => CapsuleShape { radius: f32, half_height: f32, color: Rgba });
+
 /// Makes an entity bob and turn while the world is playing: its local height
 /// follows `base_y` plus a sine, its local yaw follows time, out of step with
 /// other entities by `phase`.
@@ -47,6 +70,8 @@ pub fn registry() -> TypeRegistry {
     // Shell component, so it is registered by that crate.
     register_name(&mut registry).expect("the name component is registered once");
     register_component::<BoxShape>(&mut registry).expect("editor component names are distinct");
+    register_component::<SphereShape>(&mut registry).expect("editor component names are distinct");
+    register_component::<CapsuleShape>(&mut registry).expect("editor component names are distinct");
     register_component::<Bob>(&mut registry).expect("editor component names are distinct");
     registry
 }
