@@ -1,11 +1,11 @@
 # .github/workflows/check-vendor-parry.yml
 #
-# Checks crates/mid-parry (or vendor/parry before rename) using a minimal
-# feature set (--no-default-features --features "dim3,f32,std,alloc") so optional
-# deps like spade, serde, rkyv, encase, obj, rayon, and bytemuck are excluded
-# from the baseline compile. (`alloc` enables `glamx/approx`, which parry3d's
-# own mass_properties unit tests require; upstream only got it transitively via
-# default feature `spade`.)
+# Checks crates/mid-parry as a direct root workspace member (`-p mid-parry`)
+# using a minimal feature set (--no-default-features --features "dim3,f32,std,alloc")
+# so optional deps like spade, serde, rkyv, encase, obj, rayon, and bytemuck
+# are excluded from the baseline compile. (`alloc` enables `glamx/approx`,
+# which mid-parry's own mass_properties unit tests require; upstream only got it
+# transitively via default feature `spade`.)
 #
 # DO NOT pack this .yml file inside any mdix-scaffold tarball.
 # Place directly at .github/workflows/check-vendor-parry.yml.
@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       run_tests:
-        description: 'Run unit tests on parry3d (lib tests) after check'
+        description: 'Run unit tests on mid-parry (lib tests) after check'
         required: false
         type: choice
         default: 'true'
@@ -38,24 +38,20 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Locate mid-parry root and audit LICENSE / unsafe / deps
+      - name: Audit LICENSE / unsafe / workspace membership
         id: locate
         run: |
           set -euo pipefail
-          if [ -f "crates/mid-parry/Cargo.toml" ]; then
-            parry_root="crates/mid-parry"
-          elif [ -f "vendor/parry/Cargo.toml" ]; then
-            parry_root="vendor/parry"
-          else
-            echo "ERROR: Neither crates/mid-parry/Cargo.toml nor vendor/parry/Cargo.toml found."
-            exit 1
-          fi
-          echo "root=${parry_root}" >> "$GITHUB_OUTPUT"
-
-          python3 - "${parry_root}" <<'PY'
-          import os, pathlib, sys
-          root = pathlib.Path(sys.argv[1])
+          test -f "crates/mid-parry/Cargo.toml"
+          python3 - <<'PY'
+          import os, pathlib, tomllib
+          root = pathlib.Path("crates/mid-parry")
           lic = (root / "LICENSE").is_file()
+          root_ws = tomllib.loads(pathlib.Path("Cargo.toml").read_text())
+          in_ws = "crates/mid-parry" in root_ws.get("workspace", {}).get("members", [])
+          mp = tomllib.loads((root / "Cargo.toml").read_text())
+          nested_ws = "workspace" in mp
+          pkg_name = mp.get("package", {}).get("name", "unknown")
           rs = list((root / "src").rglob("*.rs")) if (root / "src").is_dir() else []
           unsafe_hits = 0
           for p in rs:
@@ -73,10 +69,13 @@ jobs:
               ) if (root / name).exists()
           ]
           lines = [
-              f"## mid-parry Baseline Check (`{root}`)",
+              "## mid-parry Workspace Check (`crates/mid-parry`)",
               "",
               "| Metric | Value |",
               "|---|---|",
+              f"| Crate name | `{pkg_name}` |",
+              f"| In root `Cargo.toml` members | `{'yes' if in_ws else 'NO'}` |",
+              f"| Nested `[workspace]` removed | `{'yes' if not nested_ws else 'NO'}` |",
               f"| `LICENSE` preserved | `{'yes' if lic else 'MISSING'}` |",
               f"| `src/` `.rs` files | `{len(rs)}` |",
               f"| Actual `unsafe` lines in `src/` | `{unsafe_hits}` |",
@@ -93,33 +92,25 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            ${{ steps.locate.outputs.root }}/target
-          key: ${{ runner.os }}-mid-parry-min-${{ hashFiles('crates/mid-parry/Cargo.toml', 'crates/mid-parry/crates/parry3d/Cargo.toml', 'vendor/parry/Cargo.toml', 'vendor/parry/crates/parry3d/Cargo.toml') }}
+            target
+          key: ${{ runner.os }}-mid-parry-ws-min-${{ hashFiles('Cargo.toml', 'crates/mid-parry/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-mid-parry-min-
+            ${{ runner.os }}-mid-parry-ws-min-
 
-      - name: Cargo check parry3d (minimal features)
+      - name: Cargo check mid-parry (minimal features)
         id: check
         continue-on-error: true
-        env:
-          ROOT: ${{ steps.locate.outputs.root }}
         run: |
           set -o pipefail
-          cargo check --manifest-path "${ROOT}/Cargo.toml" \
-            -p parry3d --no-default-features --features "dim3,f32,std,alloc" \
-            --color=never 2>&1 | tee mid-parry-check.txt
+          cargo check -p mid-parry --no-default-features --features "dim3,f32,std,alloc"             --color=never 2>&1 | tee mid-parry-check.txt
 
-      - name: Cargo test parry3d --lib (minimal features)
+      - name: Cargo test mid-parry --lib (minimal features)
         id: test
         if: inputs.run_tests == 'true' && steps.check.outcome == 'success'
         continue-on-error: true
-        env:
-          ROOT: ${{ steps.locate.outputs.root }}
         run: |
           set -o pipefail
-          cargo test --manifest-path "${ROOT}/Cargo.toml" \
-            -p parry3d --lib --no-default-features --features "dim3,f32,std,alloc" \
-            --color=never 2>&1 | tee mid-parry-test.txt
+          cargo test -p mid-parry --lib --no-default-features --features "dim3,f32,std,alloc"             --color=never 2>&1 | tee mid-parry-test.txt
 
       - name: Publish summary & gate
         if: always()
@@ -133,9 +124,9 @@ jobs:
             echo ""
             echo "| Step | Outcome |"
             echo "|---|---|"
-            echo "| \`cargo check -p parry3d\` | \`${OUT_CHECK}\` |"
+            echo "| \`cargo check -p mid-parry\` | \`${OUT_CHECK}\` |"
             if [ "${RUN_TESTS}" = "true" ]; then
-              echo "| \`cargo test -p parry3d --lib\` | \`${OUT_TEST}\` |"
+              echo "| \`cargo test -p mid-parry --lib\` | \`${OUT_TEST}\` |"
             fi
             echo ""
             if [ "${OUT_CHECK}" != "success" ] && [ -f mid-parry-check.txt ]; then
