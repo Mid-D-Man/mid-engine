@@ -39,6 +39,7 @@ members = [
     "crates/mid-platform",
     "crates/mid-math",
     "crates/mid-geom",
+    "crates/mid-parry",
     "crates/mid-common",
     "crates/mid-trace",
     "crates/mid-time",

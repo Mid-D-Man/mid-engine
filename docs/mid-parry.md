@@ -34,9 +34,15 @@ Zero-dependency drop-in replacement for the `either` crate (used in 18 files in 
 
 Zero-dependency drop-in replacement for `approx` (used in 9 files in `src/`). Implements `abs_diff_eq`, `relative_eq`, and `ulps_eq` for `f32` and `f64`.
 
-## Why These Files Are Not Yet Declared in `src/lib.rs` (Workspace Finding)
+## Step 2 Workspace Fold (`mid-parry-step2-workspace-v1.tar.gz`)
 
-`crates/mid-parry/Cargo.toml` is currently its own nested `[workspace]`, and `crates/mid-math/Cargo.toml` inherits `[lints] workspace = true` and `criterion = { workspace = true }` from Mid Engine's **root** `Cargo.toml`. Because Cargo rejects referencing a workspace-inheriting member crate from inside a different nested workspace, Step 1 leaves `crates/mid-parry/Cargo.toml` intact as a clean compiling baseline checked by `.github/workflows/check-vendor-parry.yml` (`--no-default-features --features "dim3,f32,std"`).
+`crates/mid-parry/Cargo.toml` has been converted from a nested `[workspace]` into a direct Mid Engine workspace member (`name = "mid-parry"`, `[lib] name = "mid_parry"`, `path = "src/lib.rs"`) and registered in the root `Cargo.toml` `members` list.
+
+- **No collision with crates.io `parry3d = "0.31"`**: naming the vendored crate `mid-parry` (without `[patch.crates-io]`) keeps `benches/physics-vs-crates` and `benches/mesh-vs-crates` benchmarking untouched upstream `parry3d 0.31` and `rapier3d 0.36`.
+- **Lints kept explicit for now**: `crates/mid-parry/Cargo.toml` carries upstream's `unexpected_cfgs` and clippy lints inline instead of `[lints] workspace = true`, avoiding root `unsafe_code = "deny"` until Step 5 audits and feature-gates the 24 `unsafe` lines in `src/`.
+- **Unblocked**: `crates/mid-parry` can now reference `mid-math`, `mid-collections`, and `mid-log` directly via relative path dependencies.
+- **CI check**: `.github/workflows/check-vendor-parry.yml` now runs `cargo check -p mid-parry` and `cargo test -p mid-parry --lib` against the root workspace with `--no-default-features --features "dim3,f32,std,alloc"`.
+- **Legacy subcrate wrappers**: `crates/mid-parry/crates/parry*` are no longer listed in any `[workspace]` and are ignored by Cargo while kept on disk as reference for integration tests/benches.
 
 ## Dependency-Reduction Roadmap
 
