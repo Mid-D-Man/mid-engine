@@ -48,6 +48,17 @@ pub struct CapsuleShape {
 }
 impl_reflect_struct!("mid_editor::CapsuleShape" => CapsuleShape { radius: f32, half_height: f32, color: Rgba });
 
+/// Makes a top level shape fall and collide while playing. Without one, or
+/// switched off, a shape stays where it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhysicsBody {
+    /// How much it weighs. Above zero.
+    pub mass: f32,
+    /// How much of its speed it keeps when it hits something, 0 to 1.
+    pub bounce: f32,
+}
+impl_reflect_struct!("mid_editor::PhysicsBody" => PhysicsBody { mass: f32, bounce: f32 });
+
 /// Makes an entity bob and turn while the world is playing: its local height
 /// follows `base_y` plus a sine, its local yaw follows time, out of step with
 /// other entities by `phase`.
@@ -72,6 +83,7 @@ pub fn registry() -> TypeRegistry {
     register_component::<BoxShape>(&mut registry).expect("editor component names are distinct");
     register_component::<SphereShape>(&mut registry).expect("editor component names are distinct");
     register_component::<CapsuleShape>(&mut registry).expect("editor component names are distinct");
+    register_component::<PhysicsBody>(&mut registry).expect("editor component names are distinct");
     register_component::<Bob>(&mut registry).expect("editor component names are distinct");
     registry
 }

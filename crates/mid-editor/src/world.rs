@@ -22,8 +22,9 @@ use mid_math::{Affine3, Quat, Vec3};
 use mid_name::{Name, WorldNames};
 use mid_reflect::{TypeRegistry, Value};
 
-use crate::components::{registry, Bob, BoxShape, CapsuleShape, Rgba, SphereShape};
+use crate::components::{registry, Bob, BoxShape, CapsuleShape, PhysicsBody, Rgba, SphereShape};
 use crate::inspect::{self, Row};
+use crate::physics::Physics;
 use crate::scene::{spawn_demo, PALETTE};
 
 /// Components that follow from others and are recomputed after a restore, so
@@ -309,6 +310,9 @@ pub struct EditorWorld {
     rows: usize,
     /// The entities whose children the hierarchy does not show.
     collapsed: HashSet<Entity>,
+    /// The bodies while playing, and whether the scene has changed under them.
+    physics: Option<Physics>,
+    physics_stale: bool,
     /// How many entities have been added by hand, to set each apart.
     added: u32,
     snapshot: Option<Snapshot>,
@@ -358,6 +362,9 @@ impl EditorWorld {
         app.world
             .register_toggleable::<CapsuleShape>()
             .expect("an editor component carries no engine structure");
+        app.world
+            .register_toggleable::<PhysicsBody>()
+            .expect("an editor component carries no engine structure");
         spawn_demo(&mut app.world, count);
         let mut w = Self {
             app,
@@ -366,6 +373,8 @@ impl EditorWorld {
             roots: Vec::new(),
             rows: 0,
             collapsed: HashSet::new(),
+            physics: None,
+            physics_stale: false,
             added: 0,
             snapshot: None,
             // A tracker that has seen nothing: the first refresh builds all.
@@ -643,6 +652,15 @@ impl EditorWorld {
                 );
             }
         }
+        if shape != NewShape::Empty && parent.is_none() {
+            world.insert_static(
+                entity,
+                PhysicsBody {
+                    mass: 1.0,
+                    bounce: 0.3,
+                },
+            );
+        }
         world
             .set_name(entity, &name)
             .expect("the name is not empty and the entity was just spawned");
@@ -653,6 +671,7 @@ impl EditorWorld {
         }
         self.added = self.added.wrapping_add(1);
         self.rebuild_all = true;
+        self.physics_stale = true;
         self.refresh();
         self.reveal(entity);
         entity
@@ -675,6 +694,7 @@ impl EditorWorld {
             return false;
         }
         self.rebuild_all = true;
+        self.physics_stale = true;
         self.refresh();
         true
     }
@@ -699,6 +719,7 @@ impl EditorWorld {
     /// drawing it, play stops moving it, and so for everything below it. It
     /// stays in the hierarchy. `false` if it is not alive.
     pub fn set_disabled(&mut self, entity: Entity, disabled: bool) -> bool {
+        self.physics_stale = true;
         self.world_mut().set_disabled(entity, disabled)
     }
 
@@ -725,6 +746,7 @@ impl EditorWorld {
         type_id: TypeId,
         enabled: bool,
     ) -> Result<bool, ToggleError> {
+        self.physics_stale = true;
         self.world_mut()
             .set_component_enabled_by_type(entity, type_id, enabled)
     }
@@ -750,6 +772,7 @@ impl EditorWorld {
     /// switched off takes the value and stays off. `false` if the entity or
     /// the component is gone, or the value does not fit; nothing changes then.
     pub fn set_number(&mut self, entity: Entity, component: &str, path: &str, value: f64) -> bool {
+        self.physics_stale = true;
         self.app
             .world
             .set_reflected_path(&self.registry, entity, component, path, Value::Float(value))
@@ -773,12 +796,28 @@ impl EditorWorld {
         let world = &mut self.app.world;
         world.insert_resource(Clock::new());
         world.insert_resource(PlayTime(0.0));
+        self.physics = None;
+        self.physics_stale = true;
     }
 
     /// Runs one frame of play of `dt` seconds. Does nothing unless playing.
     pub fn step(&mut self, dt: f32) {
         if self.snapshot.is_none() {
             return;
+        }
+        if std::mem::take(&mut self.physics_stale) {
+            // What was edited or added has to be composed before it is read.
+            self.refresh();
+            let carried = self
+                .physics
+                .as_ref()
+                .map(Physics::motion)
+                .unwrap_or_default();
+            self.physics = Some(Physics::new(&self.app.world, &carried));
+        }
+        // Before the frame, which composes where the bodies got to.
+        if let Some(physics) = &mut self.physics {
+            physics.advance(dt, &mut self.app.world);
         }
         self.app.update_with(Duration::from_secs_f32(dt));
         // The app's PostUpdate composed the transforms, so they are right up
@@ -792,6 +831,7 @@ impl EditorWorld {
     /// `None` if the world was not playing.
     pub fn exit_play(&mut self) -> Option<RestoreReport> {
         let snapshot = self.snapshot.take()?;
+        self.physics = None;
         let report = self.restore(snapshot);
         self.app.world.insert_resource(PlayTime(0.0));
         // The restore rewrites the scene wholesale (spawns, despawns, every
@@ -1305,6 +1345,150 @@ mod tests {
             .expect("a sphere can be switched off");
         w.refresh();
         assert_eq!(kind(&w, ball), None);
+    }
+
+    fn height(w: &EditorWorld, e: Entity) -> f32 {
+        w.position_of(e).unwrap()[1]
+    }
+
+    fn play(w: &mut EditorWorld, seconds: f32) {
+        for _ in 0..(seconds * 60.0) as u32 {
+            w.step(1.0 / 60.0);
+            w.refresh();
+        }
+    }
+
+    #[test]
+    fn added_shapes_fall_onto_the_ground_in_play_and_go_back_after() {
+        let mut w = EditorWorld::demo(12);
+        let cubes: Vec<_> = ["Cube", "Cube.005"]
+            .iter()
+            .map(|n| w.find(n).unwrap())
+            .collect();
+        // Apart from each other and from the demo's cubes.
+        let ball = w.add(NewShape::Sphere, None, [20.0, 3.0, 0.0]);
+        let pill = w.add(NewShape::Capsule, None, [25.0, 3.0, 0.0]);
+        let block = w.add(NewShape::Cube, None, [30.0, 3.0, 0.0]);
+        let empty = w.add(NewShape::Empty, None, [35.0, 3.0, 0.0]);
+        let started: Vec<[f32; 3]> = [ball, pill, block, empty]
+            .iter()
+            .map(|&e| w.position_of(e).unwrap())
+            .collect();
+        play(&mut w, 0.5);
+        assert_eq!(height(&w, ball), 3.0, "nothing falls outside play");
+        w.enter_play();
+        play(&mut w, 0.5);
+        assert!(
+            (1.4..2.2).contains(&height(&w, ball)),
+            "{}",
+            height(&w, ball)
+        );
+        play(&mut w, 4.0);
+        for (e, rest) in [(ball, 0.5), (pill, 0.85), (block, 0.5), (empty, 3.0)] {
+            assert!(
+                (height(&w, e) - rest).abs() < 0.06,
+                "{}: {} for {rest}",
+                w.name_of(e),
+                height(&w, e)
+            );
+        }
+        // Bob moves the demo's cubes as before: they are not bodies.
+        for &c in &cubes {
+            assert!(height(&w, c).abs() < 3.0);
+        }
+        w.exit_play();
+        let after: Vec<[f32; 3]> = [ball, pill, block, empty]
+            .iter()
+            .map(|&e| w.position_of(e).unwrap())
+            .collect();
+        assert_eq!(after, started);
+    }
+
+    #[test]
+    fn a_shape_with_its_body_switched_off_is_a_fixed_obstacle() {
+        let mut w = EditorWorld::demo(1);
+        let shelf = w.add(NewShape::Cube, None, [10.0, 2.0, 0.0]);
+        let ball = w.add(NewShape::Sphere, None, [0.0; 3]);
+        assert!(w.set_number(ball, "mid_ecs::LocalTransform", "translation.x", 10.0));
+        assert!(w.set_number(ball, "mid_ecs::LocalTransform", "translation.y", 5.0));
+        w.set_component_enabled(shelf, TypeId::of::<PhysicsBody>(), false)
+            .expect("a body can be switched off");
+        w.enter_play();
+        play(&mut w, 4.0);
+        assert_eq!(height(&w, shelf), 2.0);
+        assert!(
+            (height(&w, ball) - 3.0).abs() < 0.06,
+            "{}",
+            height(&w, ball)
+        );
+        // Deleting what holds it up lets it go on, mid play.
+        assert!(w.delete(shelf));
+        play(&mut w, 4.0);
+        assert!(
+            (height(&w, ball) - 0.5).abs() < 0.06,
+            "{}",
+            height(&w, ball)
+        );
+    }
+
+    #[test]
+    fn a_body_edited_in_play_carries_on_from_where_it_was_put() {
+        let mut w = EditorWorld::demo(1);
+        let ball = w.add(NewShape::Sphere, None, [10.0, 0.5, 0.0]);
+        w.enter_play();
+        play(&mut w, 1.0);
+        assert!(w.set_number(ball, "mid_ecs::LocalTransform", "translation.y", 6.0));
+        w.refresh();
+        play(&mut w, 0.2);
+        assert!(
+            (5.0..6.0).contains(&height(&w, ball)),
+            "{}",
+            height(&w, ball)
+        );
+        // No number can stop the simulation.
+        for (component, path) in [("mass", f64::NAN), ("bounce", 9.0), ("mass", -3.0)] {
+            w.set_number(ball, "mid_editor::PhysicsBody", component, path);
+            play(&mut w, 0.1);
+        }
+        play(&mut w, 3.0);
+        assert!(height(&w, ball).is_finite() && height(&w, ball) > -0.1);
+    }
+
+    #[test]
+    fn switching_a_body_or_its_entity_off_in_play_stops_it_there() {
+        let mut w = EditorWorld::demo(1);
+        let held = w.add(NewShape::Sphere, None, [10.0, 8.0, 0.0]);
+        let gone = w.add(NewShape::Cube, None, [20.0, 8.0, 0.0]);
+        w.enter_play();
+        play(&mut w, 0.5);
+        w.set_component_enabled(held, TypeId::of::<PhysicsBody>(), false)
+            .expect("a body can be switched off");
+        w.set_disabled(gone, true);
+        let (at, then) = (height(&w, held), height(&w, gone));
+        play(&mut w, 1.0);
+        assert!(at < 8.0 && at > 0.6, "{at}");
+        assert_eq!((height(&w, held), height(&w, gone)), (at, then));
+        // Back on, it falls again.
+        w.set_component_enabled(held, TypeId::of::<PhysicsBody>(), true)
+            .expect("a body can be switched on");
+        play(&mut w, 3.0);
+        assert!(
+            (height(&w, held) - 0.5).abs() < 0.06,
+            "{}",
+            height(&w, held)
+        );
+    }
+
+    #[test]
+    fn a_child_shape_rides_with_its_parent_and_is_no_body() {
+        let mut w = EditorWorld::demo(1);
+        let block = w.add(NewShape::Cube, None, [10.0, 4.0, 0.0]);
+        let child = w.add(NewShape::Sphere, Some(block), [0.0; 3]);
+        let apart = height(&w, child) - height(&w, block);
+        w.enter_play();
+        play(&mut w, 3.0);
+        assert!(height(&w, block) < 1.0);
+        assert!((height(&w, child) - height(&w, block) - apart).abs() < 0.05);
     }
 
     #[test]

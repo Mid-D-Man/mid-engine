@@ -20,6 +20,7 @@ mod hot;
 pub mod input;
 pub mod inspect;
 pub mod paint;
+mod physics;
 pub mod scene;
 pub mod stats;
 pub mod text;

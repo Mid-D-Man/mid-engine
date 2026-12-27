@@ -13,6 +13,8 @@ mid-math = { path = "../mid-math" }
 # Picking casts a ray against each shape with `mid-geom`, which is also what
 # the primitives are there to try out.
 mid-geom = { path = "../mid-geom" }
+# Play mode drops the added shapes under gravity.
+mid-physics = { path = "../mid-physics" }
 mid-ui   = { path = "../mid-ui" }
 # The scene is a real world (docs/mid-editor.md, "world.rs"): the ECS, the
 # app that steps it in play mode, and reflection for the inspector and the

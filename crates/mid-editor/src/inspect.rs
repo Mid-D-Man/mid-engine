@@ -171,11 +171,14 @@ fn join(path: &str, field: &str) -> String {
 
 /// The range of the number at `path` of `component`.
 fn range(component: &str, path: &str) -> (f64, f64) {
-    // A box cannot be less than nothing across.
-    if component == "mid_editor::BoxShape" && path.starts_with("half") {
-        (0.0, LIMIT)
-    } else {
-        (-LIMIT, LIMIT)
+    match component {
+        // A shape cannot be less than nothing across.
+        "mid_editor::BoxShape" if path.starts_with("half") => (0.0, LIMIT),
+        "mid_editor::SphereShape" | "mid_editor::CapsuleShape" => (0.0, LIMIT),
+        // A body weighs something, and keeps none to all of its speed.
+        "mid_editor::PhysicsBody" if path == "mass" => (0.01, LIMIT),
+        "mid_editor::PhysicsBody" if path == "bounce" => (0.0, 1.0),
+        _ => (-LIMIT, LIMIT),
     }
 }
 

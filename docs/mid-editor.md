@@ -327,7 +327,7 @@ presses so that a tap between two keys neither reaches what is under it nor drop
 **Primitives** (2026-12-25). `SphereShape` (radius) and `CapsuleShape` (radius, half height, along the entity's up axis) sit
 beside `BoxShape`: reflected, so the inspector edits their sizes, and toggleable. A `Drawable` says which `Kind` it is. Round
 shapes are drawn as circles and lines (fewer sides when small) and as filled circles in the 2D view. The add menu lists cube,
-sphere, capsule and empty, at the top level or as a child. No physics yet: the shapes are for looking at and picking.
+sphere, capsule and empty, at the top level or as a child. In play they are bodies (`physics.rs`).
 
 **Picking** casts a ray from the camera through the finger at every shape, in the shape's own space, with `mid-geom`'s `Ray3`
 (AABB, sphere, capsule), so turned and stretched shapes are hit exactly; the nearest wins. Only when no ray hits is a shape
@@ -345,6 +345,20 @@ it hides or shows the subtree and selects nothing. `EditorWorld` keeps the close
 level (at the orbit target), a child of the selection, or delete the selection with its subtree. New cubes have no `Bob`, so they
 do not animate in play; names are the first free of `Cube`, `Cube.001`, and so on. An added or picked entity is opened up to and
 scrolled into sight. Changes made while playing are undone on leaving play, like every other.
+
+### `physics.rs`
+
+**What it does:** play mode's physics, on `mid-physics` (2026-12-26). A shape added at the top level gets a `PhysicsBody`
+(mass 1, bounce 0.3), so it falls and collides in play; unticked, it is a fixed obstacle. There is a fixed ground under the grid.
+Child shapes are not bodies: they ride with their parent. The demo's cubes, which `Bob` moves, are not solid (`mid-physics` does
+not move a static body). Steps are 1/60 s, at most 8 a frame; play speed scales the time. A scene edit in play (add, delete,
+toggle, disable, a typed number) rebuilds the bodies before the next step, keeping each one's velocity. Leaving play drops them
+and the snapshot puts the transforms back. Mass is held to at least 0.01 before `RigidBody::new_dynamic`, which asserts on a mass
+that is not above zero.
+
+**Fixes and problems:** the first cut wrote the new transform with `World::insert_static`, which only adds a component: on an
+entity that holds one it does nothing and returns `false`, so nothing moved. A held component is changed through
+`get_static_mut`.
 
 ### `editor/interact.rs`
 
@@ -769,6 +783,11 @@ against a JDK `jni.h` and a stub of the glue header: the inset query has not run
 `mid-paint-cpu` pass, 832 tests; golden scenes unchanged. Mutants by hand: 3, all caught. `cargo check` of the editor library
 for `armv7-linux-androideabi` with `paint-cpu-mdix` passes, and the host self-test passes on both paint paths with DixScript
 loading the fonts. Not run on CI or the phone.
+
+**Play mode physics** (2026-12-26, on main `0c1aac1`): 6 new tests (`world.rs`: falling and coming to rest for each shape
+and going back, a fixed obstacle and deleting it mid play, switching a body or entity off mid play, editing a body in play,
+a child shape; `tests/editor.rs`: Play and Edit by tapping). `cargo check` of the editor library for `armv7-linux-androideabi`
+with `paint-cpu-mdix` passes. The host self-test was not re-run here (no paint change in its scenes). Not run on CI or the phone.
 
 ## CI and Workflows
 

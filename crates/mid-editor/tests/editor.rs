@@ -1721,3 +1721,24 @@ fn a_finger_on_the_dome_of_a_capsule_picks_it() {
     tap(&mut e, top[0], top[1]);
     assert_eq!(e.selected(), Some(id));
 }
+
+#[test]
+fn an_added_sphere_falls_when_play_is_tapped_and_returns_on_edit() {
+    let (mut e, id) = with_primitive("New sphere", "Sphere");
+    let start = e.world().position_of(id).unwrap();
+    tap_text(&mut e, "Play");
+    for _ in 0..90 {
+        e.frame(1.0 / 60.0);
+    }
+    assert!(e.world().position_of(id).unwrap()[1] < start[1] - 1.0);
+    tap_text(&mut e, "Inspector");
+    let paths: Vec<String> = e
+        .world()
+        .inspect(id)
+        .iter()
+        .flat_map(|r| r.numbers.iter().map(|n| n.path.clone()))
+        .collect();
+    assert!(paths.iter().any(|p| p == "mass") && paths.iter().any(|p| p == "bounce"), "{paths:?}");
+    tap_text(&mut e, "Edit");
+    assert_eq!(e.world().position_of(id).unwrap(), start);
+}
