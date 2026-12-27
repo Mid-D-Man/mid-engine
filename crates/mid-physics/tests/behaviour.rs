@@ -107,3 +107,19 @@ fn obb_large_floor_produces_four_clipped_contacts() {
         assert!(cp.point_a.x.abs() <= 0.55 && cp.point_a.z.abs() <= 0.55);
     }
 }
+
+#[test]
+fn a_tower_of_ten_stays_standing() {
+    let mut w = world_with_floor(20.0);
+    for i in 0..10 {
+        add_box(&mut w, 0.5 + i as f32);
+    }
+    run(&mut w, 600);
+    let top = w.bodies()[10].position;
+    let drift = (top.x * top.x + top.z * top.z).sqrt();
+    assert!(
+        top.y > 9.2 && drift < 0.25,
+        "top box at y = {}, drift {drift}",
+        top.y
+    );
+}

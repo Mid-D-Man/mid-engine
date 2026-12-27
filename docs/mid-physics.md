@@ -173,3 +173,10 @@ Per the maintainer's decisions against `docs/research-physics.md`:
   - Replaced `Option::is_none_or` (Rust 1.82) with `map_or(true, ...)` in `contact_composite_shape_shape.rs`, `contact_heightfield_shape.rs`, and `compound.rs`.
   - Replaced `is_multiple_of` (Rust 1.87) with `% == 0` in `bvh_optimize.rs` (2), `gjk.rs` (1), and `median.rs` (1).
 - **Important**: Re-run `bench-vs-physics-crates.yml` after applying v3 so stack and shower timings are measured against working 4-point clipped contacts.
+
+### v4: Contact damping default and a ten-box tower test
+
+- **`solver/traits.rs`**: the default `soft_damping_ratio` goes from 1.0 to 10.0, the value Box2D 3 uses. At 1.0
+  a ten-box tower drifted about 5 m in 10 s with `TgsSoftSolver`; at 10.0 it stands and falls asleep by 20 s.
+  Fifteen boxes still need 8 substeps.
+- **`tests/behaviour.rs`**: added `a_tower_of_ten_stays_standing`.

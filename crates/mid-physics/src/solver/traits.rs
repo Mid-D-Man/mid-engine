@@ -47,7 +47,8 @@ impl Default for SolverConfig {
             max_correction_per_step: 0.15,
             restitution_threshold: 0.8,
             soft_hz: 30.0,
-            soft_damping_ratio: 1.0,
+            // Box2D 3 uses 10. At 1, a ten-box tower drifts apart within seconds.
+            soft_damping_ratio: 10.0,
         }
     }
 }
