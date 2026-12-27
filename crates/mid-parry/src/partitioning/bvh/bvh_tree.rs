@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced `glamx::Vec3A` with `mid_math::Vec3` in `BvhNodeSimd`.
 use super::bvh_optimize::BvhIncrementalOptimizationState;
 use super::BvhOptimizationHeapEntry;
 use crate::bounding_volume::{Aabb, BoundingVolume};
@@ -399,8 +400,10 @@ impl BvhNodeWide {
 #[repr(C)] // SAFETY: needed to ensure SIMD aabb checks rely on the layout.
 #[cfg(all(feature = "dim3", feature = "f32"))]
 pub(super) struct BvhNodeSimd {
-    mins: glamx::Vec3A,
-    maxs: glamx::Vec3A,
+    // 16-byte aligned 3-lane vectors; lane 3 aliases `BvhNode::{children,data}`
+    // and is ignored by `mid_math::Vec3::{min_element,max_element}`.
+    mins: mid_math::Vec3,
+    maxs: mid_math::Vec3,
 }
 
 // SAFETY: compile-time assertions to ensure we can transmute between `BvhNode` and `BvhNodeSimd`.

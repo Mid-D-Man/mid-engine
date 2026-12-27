@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced `glamx::Vec3A` with `mid_math::Vec3` in `SimdInvRay`.
 use super::{Bvh, BvhNode};
 use crate::bounding_volume::Aabb;
 use crate::math::Real;
@@ -8,11 +9,10 @@ use crate::shape::FeatureId;
 
 #[cfg(all(feature = "dim3", feature = "f32"))]
 pub(super) struct SimdInvRay {
-    // TODO: we need to use `glam` here instead of `wide` because `wide` is lacking
-    //       operations for getting the min/max vector element.
-    //       We can switch back to `wide` once it's supported.
-    pub origin: glamx::Vec3A,
-    pub inv_dir: glamx::Vec3A,
+    // Uses `mid_math::Vec3` (16-byte SIMD-aligned on x86/x86_64) for 3-lane
+    // slab ray-AABB intersection tests against `BvhNodeSimd`.
+    pub origin: mid_math::Vec3,
+    pub inv_dir: mid_math::Vec3,
 }
 
 #[cfg(all(feature = "dim3", feature = "f32"))]
@@ -26,8 +26,8 @@ impl From<Ray> for SimdInvRay {
             }
         });
         Self {
-            origin: glamx::Vec3A::from([ray.origin.x, ray.origin.y, ray.origin.z]),
-            inv_dir: glamx::Vec3A::from([inv_dir.x, inv_dir.y, inv_dir.z]),
+            origin: mid_math::Vec3::from([ray.origin.x, ray.origin.y, ray.origin.z]),
+            inv_dir: mid_math::Vec3::from([inv_dir.x, inv_dir.y, inv_dir.z]),
         }
     }
 }

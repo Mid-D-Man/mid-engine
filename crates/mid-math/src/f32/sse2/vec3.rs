@@ -13,6 +13,7 @@ use crate::f32::sse2::vec4::Vec4;
 use crate::f32::vec2::Vec2;
 use crate::EPSILON;
 use crate::impl_vec3_deref;
+use crate::BVec3;
 
 #[repr(C)]
 union UnionCast {
@@ -35,8 +36,13 @@ impl Vec3 {
     pub const Z:     Self = unsafe { UnionCast { f: [ 0.0,  0.0,  1.0, 0.0] }.v };
     pub const NEG_X: Self = unsafe { UnionCast { f: [-1.0,  0.0,  0.0, 0.0] }.v };
     pub const NEG_Y: Self = unsafe { UnionCast { f: [ 0.0, -1.0,  0.0, 0.0] }.v };
-    pub const NEG_Z: Self = unsafe { UnionCast { f: [ 0.0,  0.0, -1.0, 0.0] }.v };
-    pub const NAN:   Self = unsafe { UnionCast { f: [f32::NAN, f32::NAN, f32::NAN, f32::NAN] }.v };
+    pub const NEG_ONE:      Self = unsafe { UnionCast { f: [-1.0, -1.0, -1.0, 0.0] }.v };
+    pub const NEG_Z:        Self = unsafe { UnionCast { f: [ 0.0,  0.0, -1.0, 0.0] }.v };
+    pub const MIN:          Self = unsafe { UnionCast { f: [f32::MIN, f32::MIN, f32::MIN, 0.0] }.v };
+    pub const MAX:          Self = unsafe { UnionCast { f: [f32::MAX, f32::MAX, f32::MAX, 0.0] }.v };
+    pub const NAN:          Self = unsafe { UnionCast { f: [f32::NAN, f32::NAN, f32::NAN, f32::NAN] }.v };
+    pub const INFINITY:     Self = unsafe { UnionCast { f: [f32::INFINITY, f32::INFINITY, f32::INFINITY, 0.0] }.v };
+    pub const NEG_INFINITY: Self = unsafe { UnionCast { f: [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0] }.v };
 
     #[inline(always)]
     pub fn new(x: f32, y: f32, z: f32) -> Self {
@@ -50,6 +56,7 @@ impl Vec3 {
 
     #[inline(always)] pub fn from_array(a: [f32; 3]) -> Self { Self::new(a[0], a[1], a[2]) }
     #[inline(always)] pub fn to_array(self) -> [f32; 3] { [self.x, self.y, self.z] }
+    #[inline(always)] pub fn map<F: Fn(f32) -> f32>(self, f: F) -> Self { Self::new(f(self.x), f(self.y), f(self.z)) }
 
     #[inline(always)]
     pub fn extend(self, w: f32) -> Vec4 {
@@ -147,6 +154,16 @@ impl Vec3 {
     #[inline] pub fn max(self, rhs: Self) -> Self { Self(unsafe { _mm_max_ps(self.0, rhs.0) }) }
     #[inline] pub fn clamp(self, lo: Self, hi: Self) -> Self { self.max(lo).min(hi) }
     #[inline] pub fn abs(self) -> Self { Self(unsafe { m128_abs(self.0) }) }
+    /// Minimum of lanes `x`, `y`, `z` (padding lane 3 is ignored so this is
+    /// safe on `BvhNodeSimd` values transmuted from `mid_parry::partitioning::BvhNode`).
+    #[inline(always)] pub fn min_element(self) -> f32 { self.x.min(self.y).min(self.z) }
+    /// Maximum of lanes `x`, `y`, `z` (padding lane 3 is ignored so this is
+    /// safe on `BvhNodeSimd` values transmuted from `mid_parry::partitioning::BvhNode`).
+    #[inline(always)] pub fn max_element(self) -> f32 { self.x.max(self.y).max(self.z) }
+    #[inline(always)] pub fn cmpge(self, r: Self) -> BVec3 { BVec3::new(self.x >= r.x, self.y >= r.y, self.z >= r.z) }
+    #[inline(always)] pub fn cmpgt(self, r: Self) -> BVec3 { BVec3::new(self.x >  r.x, self.y >  r.y, self.z >  r.z) }
+    #[inline(always)] pub fn cmple(self, r: Self) -> BVec3 { BVec3::new(self.x <= r.x, self.y <= r.y, self.z <= r.z) }
+    #[inline(always)] pub fn cmplt(self, r: Self) -> BVec3 { BVec3::new(self.x <  r.x, self.y <  r.y, self.z <  r.z) }
 
     #[inline]
     pub fn is_finite(self) -> bool {

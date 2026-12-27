@@ -1,5 +1,8 @@
+// Modified by Mid Engine (Apache-2.0): expose `mid_math_seam` under `std` for incremental `glamx` -> `mid-math` migration.
 //! Math types and utilities for parry, wrapping glam types.
 
+#[cfg(feature = "std")]
+pub mod mid_math_seam;
 mod vector_ext;
 
 /// The scalar type used throughout this crate.
