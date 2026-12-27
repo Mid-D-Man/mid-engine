@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): added Pose3/Rot2 parity methods and tests for mid-math Math Step 2.
 // ============================================================================
 // NOTICE: Full documentation, design decisions, and fix history for this file
 // live in docs/mid-parry.md, section "crates/mid-parry/src/math/mid_math_seam.rs"
@@ -10,6 +11,7 @@
 //! `crates/mid-parry` joins the root workspace in Step 2 so `mid-math`'s
 //! workspace-inherited lints resolve cleanly).
 
+use core::ops::Mul;
 use mid_math::{DMat2, DMat3, DQuat, DVec2, DVec3, Mat2, Mat3, Quat, Vec2, Vec3};
 
 // ── 2D Rotations ─────────────────────────────────────────────────────────────
@@ -57,6 +59,12 @@ impl Rot2 {
     #[inline]
     pub fn to_mat2(self) -> Mat2 {
         Mat2::from_cols(Vec2::new(self.cos, self.sin), Vec2::new(-self.sin, self.cos))
+    }
+
+    /// Build a 2D rotation from the first column of a 2×2 rotation matrix.
+    #[inline]
+    pub fn from_matrix_unchecked(m: Mat2) -> Self {
+        Self { cos: m.x_axis.x, sin: m.x_axis.y }.normalize()
     }
 
     #[inline]
@@ -268,6 +276,26 @@ impl Pose3 {
     }
 
     #[inline]
+    pub const fn identity() -> Self {
+        Self::IDENTITY
+    }
+
+    #[inline]
+    pub fn new(translation: Vec3, scaled_axis: Vec3) -> Self {
+        Self { translation, rotation: Quat::from_scaled_axis(scaled_axis) }
+    }
+
+    #[inline]
+    pub fn rotation(&self) -> Quat {
+        self.rotation
+    }
+
+    #[inline]
+    pub fn translation(&self) -> Vec3 {
+        self.translation
+    }
+
+    #[inline]
     pub fn from_translation(translation: Vec3) -> Self {
         Self { translation, rotation: Quat::IDENTITY }
     }
@@ -308,6 +336,30 @@ impl Pose3 {
 impl Default for Pose3 {
     fn default() -> Self {
         Self::IDENTITY
+    }
+}
+
+impl Mul<Vec3> for Pose3 {
+    type Output = Vec3;
+    #[inline]
+    fn mul(self, p: Vec3) -> Vec3 {
+        self.transform_point(p)
+    }
+}
+
+impl Mul<Vec3> for &Pose3 {
+    type Output = Vec3;
+    #[inline]
+    fn mul(self, p: Vec3) -> Vec3 {
+        self.transform_point(p)
+    }
+}
+
+impl Mul<Pose3> for Pose3 {
+    type Output = Pose3;
+    #[inline]
+    fn mul(self, rhs: Pose3) -> Pose3 {
+        self.mul_pose(rhs)
     }
 }
 
@@ -641,5 +693,71 @@ mod tests {
             assert!((aqi.y - lam * qi.y).abs() < 1e-4);
             assert!((aqi.z - lam * qi.z).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn mid_math_vec_index_and_conversions() {
+        let mut v = Vec3::new(1.5, -2.5, 3.5);
+        v[1] = 4.0;
+        assert_eq!(v[0], 1.5);
+        assert_eq!(v[1], 4.0);
+        assert_eq!(v[2], 3.5);
+        let arr: &mut [f32; 3] = v.as_mut();
+        arr.swap(1, 2);
+        assert_eq!(v.y, 3.5);
+        assert_eq!(v.z, 4.0);
+        let iv = v.as_ivec3();
+        assert_eq!(iv.x, 1);
+        assert_eq!(iv.y, 3);
+        assert_eq!(iv.z, 4);
+
+        let mut v2 = Vec2::new(2.2, -3.9);
+        v2[0] = 5.1;
+        assert_eq!(v2[0], 5.1);
+        assert_eq!(v2[1], -3.9);
+        let iv2 = v2.as_ivec2();
+        assert_eq!(iv2.x, 5);
+        assert_eq!(iv2.y, -3);
+    }
+
+    #[test]
+    fn mid_math_mat3_swap_cols_and_quat_parity() {
+        use core::f32::consts::FRAC_PI_2;
+
+        let mut m = Mat3::from_cols(Vec3::X, Vec3::Y, Vec3::Z);
+        m.swap_cols(1, 2);
+        assert_eq!(m.col(1), Vec3::Z);
+        assert_eq!(m.col(2), Vec3::Y);
+
+        let qz = Quat::from_rotation_z(FRAC_PI_2);
+        let rx = qz * Vec3::X;
+        assert!(rx.x.abs() < 1e-4);
+        assert!((rx.y - 1.0).abs() < 1e-4);
+
+        let qm = Quat::from_mat3(&Mat3::from_quat(qz));
+        let rx2 = qm.mul_vec3(Vec3::X);
+        assert!(rx2.x.abs() < 1e-4);
+        assert!((rx2.y - 1.0).abs() < 1e-4);
+
+        let qa = Quat::from_rotation_arc(Vec3::X, Vec3::Y);
+        let ra = qa * Vec3::X;
+        assert!(ra.x.abs() < 1e-4);
+        assert!((ra.y - 1.0).abs() < 1e-4);
+
+        let q_opp = Quat::from_rotation_arc(Vec3::X, Vec3::NEG_X);
+        assert!(((q_opp * Vec3::X) - Vec3::NEG_X).length() < 1e-4);
+
+        let q_same = Quat::from_rotation_arc(Vec3::Z, Vec3::Z);
+        assert!(((q_same * Vec3::Z) - Vec3::Z).length() < 1e-4);
+
+        let q_scaled = Quat::from_scaled_axis(Vec3::Z * FRAC_PI_2);
+        assert!(((q_scaled * Vec3::X) - Vec3::Y).length() < 1e-4);
+
+        let p = Pose3::new(Vec3::new(1.0, 2.0, 3.0), Vec3::Z * FRAC_PI_2);
+        let tp = p * Vec3::X;
+        assert!((tp - Vec3::new(1.0, 3.0, 3.0)).length() < 1e-4);
+
+        let r2 = Rot2::from_matrix_unchecked(Rot2::from_angle(0.6).to_mat2());
+        assert!((r2.angle() - 0.6).abs() < 1e-4);
     }
 }

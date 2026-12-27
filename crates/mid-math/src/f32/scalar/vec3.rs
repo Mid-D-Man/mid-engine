@@ -6,7 +6,7 @@
 //! must be mirrored there too (and to neon/vec3.rs, wasm/vec3.rs) for parity.
 
 use core::fmt;
-use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
+use core::ops::{Add, AddAssign, Div, DivAssign, Index, IndexMut, Mul, MulAssign, Neg, Sub, SubAssign};
 use crate::{BVec3, EPSILON};
 
 /// 3D vector. 16 bytes (12 data + 4 pad), align(16). Scalar storage.
@@ -45,6 +45,10 @@ impl Vec3 {
     /// Apply a closure to each component.
     #[inline]
     pub fn map<F: Fn(f32) -> f32>(self, f: F) -> Self { Self::new(f(self.x), f(self.y), f(self.z)) }
+    #[inline(always)]
+    pub fn as_ivec3(self) -> crate::IVec3 {
+        crate::IVec3::new(self.x as i32, self.y as i32, self.z as i32)
+    }
 
     /// Conditional select component-wise based on `mask`.
     #[inline]
@@ -489,4 +493,45 @@ impl From<[f32;3]> for Vec3   { fn from(a:[f32;3])->Self{Self::new(a[0],a[1],a[2
 impl From<Vec3> for [f32;3]   { fn from(v:Vec3)->[f32;3]{[v.x,v.y,v.z]} }
 impl From<(f32,f32,f32)> for Vec3 { fn from(t:(f32,f32,f32))->Self{Self::new(t.0,t.1,t.2)} }
 impl From<Vec3> for (f32,f32,f32) { fn from(v:Vec3)->(f32,f32,f32){(v.x,v.y,v.z)} }
+
+impl Index<usize> for Vec3 {
+    type Output = f32;
+    #[inline(always)]
+    fn index(&self, i: usize) -> &f32 {
+        match i {
+            0 => &self.x,
+            1 => &self.y,
+            2 => &self.z,
+            _ => panic!("Vec3 index {i} out of bounds"),
+        }
+    }
+}
+
+impl IndexMut<usize> for Vec3 {
+    #[inline(always)]
+    fn index_mut(&mut self, i: usize) -> &mut f32 {
+        match i {
+            0 => &mut self.x,
+            1 => &mut self.y,
+            2 => &mut self.z,
+            _ => panic!("Vec3 index {i} out of bounds"),
+        }
+    }
+}
+
+impl AsRef<[f32; 3]> for Vec3 {
+    #[inline(always)]
+    fn as_ref(&self) -> &[f32; 3] {
+        // SAFETY: Vec3 is #[repr(C, align(16))] with x, y, z contiguous at offset 0.
+        unsafe { &*(self as *const Self).cast::<[f32; 3]>() }
+    }
+}
+
+impl AsMut<[f32; 3]> for Vec3 {
+    #[inline(always)]
+    fn as_mut(&mut self) -> &mut [f32; 3] {
+        // SAFETY: Vec3 is #[repr(C, align(16))] with x, y, z contiguous at offset 0.
+        unsafe { &mut *(self as *mut Self).cast::<[f32; 3]>() }
+    }
+}
 

@@ -205,6 +205,12 @@ impl Mat3 {
         self.cols[i] = [v.x, v.y, v.z];
     }
 
+    /// Swap columns `a` and `b` in place. Panics if `a >= 3` or `b >= 3`.
+    #[inline]
+    pub fn swap_cols(&mut self, a: usize, b: usize) {
+        self.cols.swap(a, b);
+    }
+
     /// Row `i` as Vec3 (assembled — rows are not contiguous). Panics if `i >= 3`.
     #[inline]
     pub fn row(&self, i: usize) -> Vec3 {
