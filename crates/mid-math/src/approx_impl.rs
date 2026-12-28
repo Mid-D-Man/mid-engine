@@ -20,7 +20,7 @@ macro_rules! impl_approx_fields {
 
             #[inline]
             fn abs_diff_eq(&self, other: &Self, epsilon: Self::Epsilon) -> bool {
-                $(self.$field.abs_diff_eq(&other.$field, epsilon))&&+
+                $(AbsDiffEq::abs_diff_eq(&self.$field, &other.$field, epsilon))&&+
             }
         }
 
@@ -37,7 +37,7 @@ macro_rules! impl_approx_fields {
                 epsilon: Self::Epsilon,
                 max_relative: Self::Epsilon,
             ) -> bool {
-                $(self.$field.relative_eq(&other.$field, epsilon, max_relative))&&+
+                $(RelativeEq::relative_eq(&self.$field, &other.$field, epsilon, max_relative))&&+
             }
         }
     };
@@ -75,7 +75,7 @@ macro_rules! impl_approx_mat3 {
             fn abs_diff_eq(&self, other: &Self, epsilon: Self::Epsilon) -> bool {
                 for c in 0..3 {
                     for r in 0..3 {
-                        if !self.cols[c][r].abs_diff_eq(&other.cols[c][r], epsilon) {
+                        if !AbsDiffEq::abs_diff_eq(&self.cols[c][r], &other.cols[c][r], epsilon) {
                             return false;
                         }
                     }
@@ -99,7 +99,7 @@ macro_rules! impl_approx_mat3 {
             ) -> bool {
                 for c in 0..3 {
                     for r in 0..3 {
-                        if !self.cols[c][r].relative_eq(&other.cols[c][r], epsilon, max_relative) {
+                        if !RelativeEq::relative_eq(&self.cols[c][r], &other.cols[c][r], epsilon, max_relative) {
                             return false;
                         }
                     }
