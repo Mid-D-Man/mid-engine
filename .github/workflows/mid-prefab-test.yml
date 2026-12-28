@@ -1,0 +1,344 @@
+# .github/workflows/mid-prefab-test.yml
+# Tests for crates/mid-prefab and the crates that changed for it: mid-ecs
+# (describe_subtree, spawn_described), mid-remote (the prefab methods),
+# mid-editor and mid-editor-ffi (the prefab screens and the host calls).
+# See docs/mid-prefab.md, "CI and Workflows".
+#
+# Every check runs even when an earlier one fails, so one run reports all of
+# them; the last step then fails the run if any of them failed. rustfmt and
+# clippy are reported and do not fail the run.
+#
+# The editor's force-scalar tests and its host self-test are in
+# editor-android.yml.
+#
+# Run: Actions -> "mid-prefab Tests" -> Run workflow
+# DO NOT add push/pull_request triggers.
+
+name: mid-prefab Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Stable: reading .mdix needs DixScript 1.0.0, which needs rustc 1.85.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, i686-unknown-linux-gnu
+
+      - name: Get Rust version
+        id: rustver
+        run: echo "ver=$(rustc --version)" >> "$GITHUB_OUTPUT"
+
+      # The registry only, never target/ and never ~/.cargo/bin/, with a key
+      # scoped to this crate and OS (docs/RUST_AND_CRATE_GUIDELINES.md, section 7).
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-prefab-${{ runner.os }}-${{ hashFiles('crates/mid-prefab/Cargo.toml', 'crates/mid-remote/Cargo.toml', 'crates/mid-editor/Cargo.toml', 'crates/mid-editor-ffi/Cargo.toml', 'crates/mid-ecs/Cargo.toml', 'crates/mid-math/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-prefab-${{ runner.os }}-
+
+      - name: Install valgrind and the 32-bit C toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq valgrind gcc-multilib
+          cargo --version
+
+      - name: Check formatting
+        id: fmt
+        continue-on-error: true
+        run: cargo fmt -p mid-prefab --check
+
+      # Findings in mid-prefab only, read from the short output. The lints are
+      # capped so that a crate it depends on cannot stop the run.
+      - name: Clippy
+        id: clippy
+        continue-on-error: true
+        env:
+          RUSTFLAGS: --cap-lints=warn
+        run: |
+          set +e
+          cargo clippy -p mid-prefab --features dixscript --all-targets --no-deps \
+            --message-format short 2>&1 | tee clippy-raw.txt
+          if grep -E '^crates/mid-prefab/' clippy-raw.txt; then
+            echo "Clippy found something in mid-prefab."
+            exit 1
+          fi
+          exit 0
+
+      - name: Tests (mid-prefab, no features)
+        id: test_prefab
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-prefab --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-prefab-raw.txt
+
+      - name: Tests (mid-prefab, dixscript)
+        id: test_prefab_mdix
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-prefab --features dixscript --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-prefab-mdix-raw.txt
+
+      # Without the feature the describe and spawn tests are not compiled.
+      - name: Tests (mid-ecs with reflect)
+        id: test_ecs
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-ecs --features reflect --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-ecs-raw.txt
+
+      - name: Tests (mid-remote, no features)
+        id: test_remote
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-remote --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-remote-raw.txt
+
+      - name: Tests (mid-remote, app feature)
+        id: test_remote_app
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-remote --features app --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-remote-app-raw.txt
+
+      - name: Tests (mid-editor and mid-editor-ffi, reading .mdix)
+        id: test_editor
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-editor -p mid-editor-ffi -p mid-paint-cpu \
+            --features mid-editor-ffi/paint-cpu-mdix --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-editor-raw.txt
+
+      - name: Build the library
+        id: ffi_build
+        continue-on-error: true
+        run: |
+          cargo build -p mid-prefab --features dixscript
+          ls -lh target/debug/libmid_prefab.so target/debug/libmid_prefab.a
+
+      # libmid_prefab carries the mid_ecs and mid_name functions, so it is
+      # linked alone.
+      - name: Compile the C smoke test (shared and static)
+        id: compile
+        continue-on-error: true
+        run: |
+          mkdir -p ffi-smoke-build
+          includes="-I crates/mid-prefab/ffi-smoke-test -I crates/mid-name/ffi-smoke-test -I crates/mid-ecs/ffi-smoke-test"
+          gcc -o ffi-smoke-build/test_so crates/mid-prefab/ffi-smoke-test/test.c $includes \
+            -L target/debug -lmid_prefab -Wall -Wextra
+          gcc -o ffi-smoke-build/test_a crates/mid-prefab/ffi-smoke-test/test.c $includes \
+            target/debug/libmid_prefab.a -lpthread -ldl -lm -Wall -Wextra
+
+      - name: C smoke test against libmid_prefab.so
+        id: c_so
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          LD_LIBRARY_PATH=target/debug ffi-smoke-build/test_so 2>&1 | tee ffi-smoke-so-raw.txt
+
+      - name: C smoke test against libmid_prefab.a
+        id: c_a
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ffi-smoke-build/test_a 2>&1 | tee ffi-smoke-a-raw.txt
+
+      - name: C smoke test under valgrind
+        id: valgrind
+        continue-on-error: true
+        run: |
+          set +e
+          LD_LIBRARY_PATH=target/debug valgrind \
+            --error-exitcode=99 \
+            --leak-check=full \
+            --show-leak-kinds=definite \
+            --errors-for-leak-kinds=definite \
+            ffi-smoke-build/test_so > ffi-valgrind-stdout.txt 2> ffi-valgrind-raw.txt
+          status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          tail -n 20 ffi-valgrind-raw.txt
+          exit $status
+
+      - name: Check wasm32
+        id: wasm
+        continue-on-error: true
+        run: |
+          cargo check -p mid-prefab --target wasm32-unknown-unknown
+          cargo check -p mid-remote --target wasm32-unknown-unknown
+
+      # The editor's phone is 32-bit ARM, so 32-bit x86 is the nearest thing
+      # that can be run here.
+      - name: Tests on 32-bit x86
+        id: i686
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          {
+            cargo test -p mid-prefab --features dixscript --target i686-unknown-linux-gnu \
+              --color=never --no-fail-fast -- --show-output
+            cargo test -p mid-editor -p mid-remote --target i686-unknown-linux-gnu \
+              --color=never --no-fail-fast -- --show-output
+          } 2>&1 | tee test-i686-raw.txt
+
+      - name: Parse results to JSON
+        if: always()
+        env:
+          BUILD_NUM:    ${{ github.run_number }}
+          BRANCH:       ${{ github.ref_name }}
+          COMMIT:       ${{ github.sha }}
+          RUST_VERSION: ${{ steps.rustver.outputs.ver }}
+        run: |
+          python3 scripts/parse_test_results.py --crate mid-prefab \
+            --build "$BUILD_NUM" --branch "$BRANCH" --commit "$COMMIT" \
+            --rust-version "$RUST_VERSION" --out mid-prefab-test-results.json \
+            "test-prefab-raw.txt:mid-prefab, no features" \
+            "test-prefab-mdix-raw.txt:mid-prefab, dixscript" \
+            "test-ecs-raw.txt:mid-ecs, reflect" \
+            "test-remote-raw.txt:mid-remote, no features" \
+            "test-remote-app-raw.txt:mid-remote, app" \
+            "test-editor-raw.txt:mid-editor and dependents" \
+            "test-i686-raw.txt:i686"
+
+      - name: Write results to job summary
+        if: always()
+        env:
+          VG_STATUS: ${{ steps.valgrind.outputs.status }}
+          OUTCOMES: >-
+            rustfmt=${{ steps.fmt.outcome }}
+            clippy=${{ steps.clippy.outcome }}
+            tests-mid-prefab=${{ steps.test_prefab.outcome }}
+            tests-mid-prefab-mdix=${{ steps.test_prefab_mdix.outcome }}
+            tests-mid-ecs=${{ steps.test_ecs.outcome }}
+            tests-mid-remote=${{ steps.test_remote.outcome }}
+            tests-mid-remote-app=${{ steps.test_remote_app.outcome }}
+            tests-mid-editor=${{ steps.test_editor.outcome }}
+            library-build=${{ steps.ffi_build.outcome }}
+            c-compile=${{ steps.compile.outcome }}
+            c-shared=${{ steps.c_so.outcome }}
+            c-static=${{ steps.c_a.outcome }}
+            c-valgrind=${{ steps.valgrind.outcome }}
+            wasm32-check=${{ steps.wasm.outcome }}
+            i686-tests=${{ steps.i686.outcome }}
+        run: |
+          python3 - << 'PYEOF'
+          import json, os, sys
+
+          sys.path.insert(0, 'scripts')
+          from mid_ecs_ffi_results import parse_c_log, parse_valgrind
+
+          path = 'mid-prefab-test-results.json'
+          result = json.load(open(path))
+          status = os.environ.get('VG_STATUS') or '127'
+          result['suites'] += [
+              parse_c_log('C smoke test (libmid_prefab.so)', 'ffi-smoke-so-raw.txt'),
+              parse_c_log('C smoke test (libmid_prefab.a)', 'ffi-smoke-a-raw.txt'),
+              parse_valgrind('ffi-valgrind-raw.txt', int(status)),
+          ]
+          for key in ('passed', 'failed', 'ignored'):
+              result['summary'][key] = sum(s[key] for s in result['suites'])
+          summary = result['summary']
+          summary['total'] = summary['passed'] + summary['failed'] + summary['ignored']
+          json.dump(result, open(path, 'w'), indent=2)
+
+          out = [f"## mid-prefab Test Results, build #{result['build']}", '',
+                 f"Branch: `{result['branch']}` | Commit: `{result['commit']}` "
+                 f"| Rust: `{result['rust_version']}`", '',
+                 f"{summary['passed']} passed, {summary['failed']} failed, "
+                 f"{summary['ignored']} ignored", '',
+                 '| Step | Result |', '|---|---|']
+          for item in os.environ['OUTCOMES'].split():
+              name, _, outcome = item.partition('=')
+              mark = '✅' if outcome == 'success' else '❌'
+              out.append(f'| {name} | {mark} {outcome} |')
+          out += ['', '| Suite | Passed | Failed |', '|---|---|---|']
+          for s in result['suites']:
+              out.append(f"| {s['name']} | {s['passed']} | {s['failed']} |")
+          failures = [(s['name'], t) for s in result['suites'] for t in s['tests']
+                      if t['status'] == 'failed']
+          if failures:
+              out += ['', '### Failures', '']
+              for suite_name, t in failures:
+                  out.append(f"- **{suite_name} :: {t['name']}**")
+                  detail = (t.get('output') or '').strip().splitlines()
+                  if detail:
+                      out.append(f'  - `{detail[0]}`')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('\n'.join(out) + '\n')
+          PYEOF
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mid-prefab-test-results-${{ github.run_number }}
+          path: |
+            mid-prefab-test-results.json
+            clippy-raw.txt
+            test-prefab-raw.txt
+            test-prefab-mdix-raw.txt
+            test-ecs-raw.txt
+            test-remote-raw.txt
+            test-remote-app-raw.txt
+            test-editor-raw.txt
+            test-i686-raw.txt
+            ffi-smoke-so-raw.txt
+            ffi-smoke-a-raw.txt
+            ffi-valgrind-raw.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # Last, so that everything above has already reported.
+      - name: Fail the run if any check failed
+        if: always()
+        env:
+          GATED: >-
+            ${{ steps.test_prefab.outcome }}
+            ${{ steps.test_prefab_mdix.outcome }}
+            ${{ steps.test_ecs.outcome }}
+            ${{ steps.test_remote.outcome }}
+            ${{ steps.test_remote_app.outcome }}
+            ${{ steps.test_editor.outcome }}
+            ${{ steps.ffi_build.outcome }}
+            ${{ steps.compile.outcome }}
+            ${{ steps.c_so.outcome }}
+            ${{ steps.c_a.outcome }}
+            ${{ steps.valgrind.outcome }}
+            ${{ steps.wasm.outcome }}
+            ${{ steps.i686.outcome }}
+        run: |
+          for outcome in $GATED; do
+            if [ "$outcome" != "success" ]; then
+              echo "At least one check did not succeed. See the job summary."
+              exit 1
+            fi
+          done
+          python3 -c "
+          import json, sys
+          s = json.load(open('mid-prefab-test-results.json'))['summary']
+          print(s)
+          sys.exit(1 if s['failed'] or not s['total'] else 0)
+          "
