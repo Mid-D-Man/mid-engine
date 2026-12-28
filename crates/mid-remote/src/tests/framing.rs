@@ -1,3 +1,7 @@
+// ============================================================================
+// NOTICE: Full documentation, design decisions, and fix history for this file
+// live in docs/mid-remote.md, section "tests/framing.rs"
+// ============================================================================
 //! JSON-RPC itself, and `rpc.discover`.
 
 use mid_reflect::Value;
@@ -225,7 +229,7 @@ fn error_messages_name_what_was_wrong() {
     assert!(missing.data.is_none());
 }
 
-const BASE_METHODS: [&str; 26] = [
+const BASE_METHODS: [&str; 32] = [
     "rpc.discover",
     "registry.schema",
     "world.stats",
@@ -244,6 +248,12 @@ const BASE_METHODS: [&str; 26] = [
     "world.set_disabled",
     "world.resolve_path",
     "world.entity_path",
+    "world.capture_prefab",
+    "world.add_prefab",
+    "world.spawn_prefab",
+    "world.list_prefabs",
+    "world.get_prefab",
+    "world.remove_prefab",
     "world.list_resources",
     "world.get_resources",
     "world.insert_resources",

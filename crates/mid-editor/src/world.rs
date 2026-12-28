@@ -20,6 +20,7 @@ use mid_ecs::{
 };
 use mid_math::{Affine3, Quat, Vec3};
 use mid_name::{Name, WorldNames};
+use mid_prefab::{Prefab, PrefabError, Spawned};
 use mid_reflect::{TypeRegistry, Value};
 
 use crate::components::{registry, Bob, BoxShape, CapsuleShape, PhysicsBody, Rgba, SphereShape};
@@ -346,6 +347,8 @@ impl EditorWorld {
     /// play mode.
     pub fn demo(count: usize) -> Self {
         let mut app = App::new();
+        // What prefabs are captured and spawned with.
+        app.world.set_type_registry(registry());
         app.add_plugin(TransformPlugin);
         app.add_systems(Update, bob);
         // The two components of the demo scene that the inspector can switch
@@ -675,6 +678,62 @@ impl EditorWorld {
         self.refresh();
         self.reveal(entity);
         entity
+    }
+
+    /// `entity` and everything under it as a prefab called `name`, and how
+    /// many of their components the registry does not know and so were left
+    /// out.
+    ///
+    /// # Errors
+    /// As [`Prefab::capture`].
+    pub fn capture_prefab(
+        &self,
+        entity: Entity,
+        name: &str,
+    ) -> Result<(Prefab, usize), PrefabError> {
+        let captured = Prefab::capture(&self.app.world, entity, name)?;
+        let left_out = captured.unregistered.iter().map(|(_, n)| n).sum();
+        Ok((captured.prefab, left_out))
+    }
+
+    /// Places a copy of `prefab` at the top level and gives it rows. Its root
+    /// goes at `position`, set aside as [`Self::add`] sets entities aside,
+    /// with the turn and scale the prefab has; if another entity has the
+    /// root's name, the root gets a free one. Placed while playing, it is
+    /// gone again when play ends.
+    ///
+    /// # Errors
+    /// As [`Prefab::spawn`]; the world is not changed.
+    pub fn spawn_prefab(
+        &mut self,
+        prefab: &Prefab,
+        position: [f32; 3],
+    ) -> Result<Spawned, PrefabError> {
+        let spawned = prefab.spawn(&mut self.app.world, None)?;
+        let root = spawned.root;
+        let aside = 1.25 * (self.added % 6) as f32;
+        if let Some(local) = self.app.world.get_static_mut::<LocalTransform>(root) {
+            local.translation = Vec3::new(position[0] + aside, position[1], position[2]);
+        }
+        let world = &self.app.world;
+        let clash = world.name_of(root).and_then(|name| {
+            world
+                .entities()
+                .any(|e| e != root && world.name_of(e) == Some(name))
+                .then(|| self.free_name(crate::prefabs::stem(name)))
+        });
+        if let Some(name) = clash {
+            self.app
+                .world
+                .set_name(root, &name)
+                .expect("the name is not empty and the root was just spawned");
+        }
+        self.added = self.added.wrapping_add(1);
+        self.rebuild_all = true;
+        self.physics_stale = true;
+        self.refresh();
+        self.reveal(root);
+        Ok(spawned)
     }
 
     /// `base`, or `base.001` and so on: the first that no entity is called.

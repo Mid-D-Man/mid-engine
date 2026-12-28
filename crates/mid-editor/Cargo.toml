@@ -24,10 +24,14 @@ mid-app     = { path = "../mid-app" }
 mid-reflect = { path = "../mid-reflect", features = ["math"] }
 # The name an entity shows in the hierarchy and the inspector (docs/mid-name.md).
 mid-name    = { path = "../mid-name", version = "0.0.1" }
+# The editor keeps and places prefabs (docs/mid-editor.md, "prefabs.rs").
+mid-prefab  = { path = "../mid-prefab", version = "0.0.1" }
 
 [features]
 # Forces mid-math's scalar vector backend, which is the one 32-bit ARM uses.
 force-scalar = ["mid-math/force-scalar"]
+# Lets the editor read .mdix prefab files; without it, it writes them and reads only JSON ones. Pulls in DixScript 1.0.0, which needs rustc 1.85.
+mdix = ["mid-prefab/dixscript"]
 
 [lints]
 workspace = true

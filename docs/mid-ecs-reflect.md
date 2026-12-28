@@ -431,6 +431,29 @@ tree it was copied from; a dead source or parent changing nothing; a world with 
 unregistered components counted; components a registry does not know in the destination; the
 reported text with two skipped parts.
 
+## Describing a subtree and spawning from a description
+
+What a prefab is made from (`docs/mid-prefab.md`). Both are in `reflect_clone.rs` and use the same
+gathering and placing as cloning.
+
+- `World::describe_subtree(plan, root)` reads an entity and everything below it as
+  `(Entity, DescribedEntity)` pairs, parents first. A `DescribedEntity` holds its components as
+  values, the ones switched off, the parent's index in the set, the required components it does not
+  have (`without`), and a count of components the registry does not know. Handles in the values are
+  still the world's own.
+- `World::spawn_described(plan, set, parent)` makes a set. A handle to another member is
+  `described_handle(index)`; any other handle becomes `Entity::dead()`. A parent index outside the
+  set makes that entity a root.
+- `described_handle(index)` has an even generation. A world only hands out odd ones, so it is never
+  a real entity's handle.
+- What is given is written as written, pulling nothing in. Then what the given components and the
+  parent link require, and the entity lacks, is filled with defaults, except what `without` names.
+- `EntitySchema::visit_named` with a `HandleVisitor` shows a caller every handle in a component's
+  value and lets it write something else there. `mid-prefab` writes node ids that way.
+
+Tests: in `reflect_clone.rs`, run with `--features reflect`. Without that feature they are not
+compiled and a run passes without them.
+
 ## Not built yet
 
 - **`take` and per-component `copy`.** Removing a component and returning its value, and copying
@@ -557,6 +580,16 @@ Sandbox, Linux x86_64, rustc 1.97.x. No CI run yet.
   cargo's own totals for `mid-ecs` here; the totals in this document are cargo's.
 
 ## Fixes and Problems
+
+### A placeholder handle could be a real entity
+The first `described_handle` used generation 1, which is what a world gives the first entity in
+each slot. A value holding a handle to such an entity could then be read as a handle to a member of
+the set. The generation is now 2, which no world issues.
+
+### A required component was left out when its given value could not be written
+`spawn_described` did not list a required type for filling if the set gave a value for it. When that
+value was refused, the entity ended up without the component. Every required type is now listed, and
+filling skips what the entity already holds. Found by a surviving mutant.
 
 ### The bridge's dependency was gated out of wasm32
 The first delivery added `mid-reflect` to `crates/mid-ecs/Cargo.toml` just above

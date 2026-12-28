@@ -13,7 +13,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::OnceLock;
 
 use mid_editor::input::Phase;
-use mid_editor::{Editor, PaintItem, TextMeasure};
+use mid_editor::{Editor, HostRequest, PaintItem, TextMeasure};
 
 /// The CPU paint backend, bundled so that a host links one Rust static library. The `pub use` is what makes rustc link the crate, and
 /// with it the `mid_cpu_*` functions it exports, into this crate's static library. Nothing here wraps them.
@@ -42,10 +42,35 @@ impl TextMeasure for CMeasure {
     }
 }
 
-/// An editor and the count of panics caught while using it.
+/// An editor, the count of panics caught while using it, and the text of the
+/// last request the host took.
 pub struct MidEditor {
     editor: Editor,
     panics: u32,
+    /// The file name and the text, each with a NUL after it.
+    request: (Vec<u8>, Vec<u8>),
+}
+
+/// The kinds of [`MidRequest`], as the header names them.
+pub const MID_REQUEST_WRITE: i32 = 1;
+/// See [`MID_REQUEST_WRITE`].
+pub const MID_REQUEST_REMOVE: i32 = 2;
+/// See [`MID_REQUEST_WRITE`].
+pub const MID_REQUEST_COPY: i32 = 3;
+
+/// One thing the editor asks of its host. See `mid_editor.h`.
+#[repr(C)]
+pub struct MidRequest {
+    /// A `MID_REQUEST_*` value.
+    pub kind: i32,
+    /// The file's name; empty for a copy.
+    pub file: *const c_char,
+    /// Its length in bytes.
+    pub file_len: usize,
+    /// The text; empty for a removal.
+    pub text: *const c_char,
+    /// Its length in bytes.
+    pub text_len: usize,
 }
 
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
@@ -87,7 +112,11 @@ pub unsafe extern "C" fn mid_editor_new(
     };
     guard(std::ptr::null_mut(), || {
         let editor = Editor::new(width, height, Box::new(CMeasure { f, user }));
-        Box::into_raw(Box::new(MidEditor { editor, panics: 0 }))
+        Box::into_raw(Box::new(MidEditor {
+            editor,
+            panics: 0,
+            request: (Vec::new(), Vec::new()),
+        }))
     })
 }
 
@@ -249,6 +278,79 @@ pub unsafe extern "C" fn mid_editor_log(editor: *mut MidEditor, utf8: *const c_c
         let line: String = s.chars().take(200).collect();
         with_editor(editor, |e| e.log(line));
     }
+}
+
+/// Takes the oldest thing the editor wants done: 1 and `out` filled in, or 0.
+///
+/// # Safety
+/// `editor` must be NULL or a live pointer from `mid_editor_new`; `out` must be
+/// NULL or valid for a write.
+#[no_mangle]
+pub unsafe extern "C" fn mid_editor_next_request(
+    editor: *mut MidEditor,
+    out: *mut MidRequest,
+) -> i32 {
+    // With nowhere to put it, the request stays where it is.
+    if out.is_null() {
+        return 0;
+    }
+    let mut next = None;
+    with_editor(editor, |e| next = e.next_request());
+    let Some(request) = next else {
+        return 0;
+    };
+    // SAFETY: see the contract above.
+    let Some(handle) = (unsafe { editor.as_mut() }) else {
+        return 0;
+    };
+    let (kind, file, text) = match request {
+        HostRequest::Write { file, text } => (MID_REQUEST_WRITE, file, text),
+        HostRequest::Remove { file } => (MID_REQUEST_REMOVE, file, String::new()),
+        HostRequest::Copy { text } => (MID_REQUEST_COPY, String::new(), text),
+    };
+    let (file_len, text_len) = (file.len(), text.len());
+    let nul = |s: String| {
+        let mut bytes = s.into_bytes();
+        bytes.push(0);
+        bytes
+    };
+    handle.request = (nul(file), nul(text));
+    // SAFETY: `out` is valid for a write.
+    unsafe {
+        out.write(MidRequest {
+            kind,
+            file: handle.request.0.as_ptr().cast(),
+            file_len,
+            text: handle.request.1.as_ptr().cast(),
+            text_len,
+        });
+    }
+    1
+}
+
+/// Hands the editor a prefab file the host holds: 1 if it was read, 0 if not.
+///
+/// # Safety
+/// `editor` must be NULL or live; `file` and `text` must each be NULL or point
+/// to that many readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mid_editor_load_prefab(
+    editor: *mut MidEditor,
+    file: *const c_char,
+    file_len: usize,
+    text: *const c_char,
+    text_len: usize,
+) -> i32 {
+    let Some(file) = host_text(file, file_len) else {
+        return 0;
+    };
+    let mut read = false;
+    with_editor(editor, |e| match host_text(text, text_len) {
+        Some(text) => read = e.load_prefab(file, text),
+        // Not read, or not UTF-8: it is there all the same.
+        None => e.leave_prefab_file(file),
+    });
+    i32::from(read)
 }
 
 /// The number of panics caught since the editor was created.

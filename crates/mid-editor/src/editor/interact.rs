@@ -11,7 +11,7 @@ use mid_ui::{
     UiEvent,
 };
 
-use super::{Action, Editor, Widget, KNOB};
+use super::{Editor, Widget, KNOB};
 use crate::inspect::Number;
 
 /// How many UI units a finger travels for a number to change by one.
@@ -110,10 +110,10 @@ impl Editor {
             return;
         }
         if let Some(button) = self.hot.dialog().and_then(|d| d.on_event(kind)) {
-            if button == 1 {
-                self.perform(Action::ResetScene);
-            } else {
-                self.confirm = false;
+            if let Some(ask) = self.confirm.take() {
+                if button == 1 {
+                    self.perform(ask.action());
+                }
             }
             return;
         }

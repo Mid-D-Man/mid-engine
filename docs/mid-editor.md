@@ -49,9 +49,13 @@ Set `run_tests` to `off` to go straight to the APK.
 - A tab strip and a panel: **Hierarchy** (the world's entity tree, children indented under their
   parent; tap a row to select; drag up or down in the panel to scroll), **Inspector** (the selected
   entity's name and number, then each of its components and their fields, read through reflection,
-  and a **Disable** or **Enable** button; drag to scroll), **Project** (placeholder), **Console** (frame time, the time the core itself
+  and a **Disable** or **Enable** button; drag to scroll), **Project** (the widgets the editor is built with, and the prefabs), **Console** (frame time, the time the core itself
   spent, paint item count, screen size, the last touch, the log, and chips that change the scene to
   12, 200, 1000 or 5000 cubes).
+- **Prefabs** (2026-12-27, `docs/mid-prefab.md`). **Make prefab** in the hierarchy's add menu keeps
+  the selected entity and everything below it, named after it, and shows the Project tab's **PREFABS**
+  list. A tap on a row places a copy in front of the camera; **Copy** puts its `.mdix` text on the
+  clipboard; **Delete** asks first, then removes the prefab and its file. Placed copies stay.
 - **Play** runs the world's systems, which make the cubes bob and turn, and children move with
   their parent; **Edit** puts the world back as it was and holds still.
 - **Disable** (gap 6, 2026-12-11) hides the selected cube and everything below it from the viewport and
@@ -292,6 +296,35 @@ parent, spawned entities going while despawned ones return, the derived transfor
 and no others, a revived entity drawn where it was, roots despawned one after the other and a
 snapshot taken in another order, roots listed by slot, `new_id_of`, and a component that cannot be
 remapped for a live and for a revived entity.
+
+### `prefabs.rs`
+
+**What it does:** `Shelf`, the editor's prefabs and the file each is kept in, and the queue of
+`HostRequest`s (write a file, remove a file, copy text).
+
+**Decisions:**
+- The editor core does no I/O. The host does the files and the clipboard, so another host changes
+  nothing here.
+- The shelf is not part of the world, so resetting the scene or leaving play keeps the prefabs.
+- Files are `<name>.prefab.mdix`. Characters a file system may refuse are replaced, and names are
+  compared without regard to case.
+- A file that could not be read is never written over. A second file with a taken prefab name is left
+  alone too.
+
+**Tests:** in the file, and `tests/prefabs.rs`.
+
+### `editor/prefab_view.rs`
+
+**What it does:** the editor's side of prefabs: making, placing, copying, deleting, the list on the
+Project tab, and the calls a host makes (`load_prefab`, `leave_prefab_file`, `next_request`).
+
+**Decisions:**
+- Its own file, to keep changes to `editor.rs` small.
+
+**Tests:** `tests/prefabs.rs` taps the screens.
+
+`spawn_prefab` places a copy where new entities go, gives its root a free name if another entity has
+it, and rebuilds the physics bodies, so that a copy placed during play falls like any other.
 
 ### `inspect.rs`
 
@@ -563,6 +596,27 @@ each paint path. The self-test fails if the backend's own scene does not hash to
 a CPU session fell back to the GPU path, drew fewer than 50 frames with the backend or met a render
 error, an unknown kind or a bad shape, or if a GPU session touched the backend.
 
+### `apps/editor-android/prefab_files.h`
+
+**What it does:** where the prefab files are, reading them at start, writing and removing them, and
+the clipboard.
+
+**Decisions:**
+- Android: `<internal data path>/prefabs`, private to the app, so no permission is needed. Desktop:
+  `EDITOR_PREFABS`, or `./prefabs`.
+- A write goes to a temporary file, is synced and renamed over the old one.
+- POSIX calls, not `fopen`, which raylib wraps on Android.
+- raylib has no clipboard on Android, so the text goes through `ClipboardManager` by JNI.
+
+**Limits:**
+- Uninstalling the app deletes the prefabs. The APK is signed with a debug key that the workflow
+  keeps in the GitHub Actions cache, and GitHub removes a cache that is not used for seven days. The
+  next APK then has a new signature and cannot be installed over the old one without uninstalling.
+  A key kept in a repository secret would avoid this; not done.
+- Not run on a phone yet.
+
+**Tests:** the host self-test, on the desktop branch.
+
 ### `apps/editor-android/AndroidManifest.xml`
 
 **What it does:** a `NativeActivity` with `android:hasCode="false"`, library name `main`, portrait,
@@ -602,9 +656,10 @@ backend, needs only phone libraries, and is a 32-bit ARM ELF file) and `package`
 ### `scripts/editor_host_selftest.sh`
 
 **What it does:** builds raylib for the desktop, the Rust library with the CPU backend and the real
-host, runs the scripted session under Xvfb with Mesa's software renderer, and checks that eight
+host, runs the scripted session under Xvfb with Mesa's software renderer, and checks that eleven
 screenshots were written: the initial state, a hierarchy selection, the inspector, the console, 1000
-cubes, the 2D view, play mode and an orbited camera. It runs the session twice, with raylib painting
+cubes, the 2D view, play mode, an orbited camera, and the three prefab screens. It gives each session a
+prefab directory with a good file and a broken one, and fails if the broken one changed. It runs the session twice, with raylib painting
 (`shots/`) and with the CPU backend painting (`shots-cpu/`, `EDITOR_BACKEND=cpu`).
 
 **Decisions:** the screenshots are the review artifact. They show what the host actually drew, which
@@ -789,6 +844,11 @@ and going back, a fixed obstacle and deleting it mid play, switching a body or e
 a child shape; `tests/editor.rs`: Play and Edit by tapping). `cargo check` of the editor library for `armv7-linux-androideabi`
 with `paint-cpu-mdix` passes. The host self-test was not re-run here (no paint change in its scenes). Not run on CI or the phone.
 
+**Prefabs** (2026-12-27, on main `b72935c`, which needed a local fix of a `mid-math` compile error):
+`mid-editor` passes 265 tests with `mdix`, `mid-editor-ffi` 12 with `paint-cpu-mdix`. The host self-test
+passes on both paint paths. The Android branch of the host was only type checked, against a stub of the
+glue header. Not run on CI or the phone.
+
 ## CI and Workflows
 
 - `.github/workflows/editor-android.yml`, run by hand from the Actions tab. Jobs: `rust-tests` (host,
@@ -819,7 +879,9 @@ with `paint-cpu-mdix` passes. The host self-test was not re-run here (no paint c
 - A black band about 70 pixels high above the top bar on the A13 (the camera notch's row is not drawn). Portrait only, because
   raylib 6.0's Android backend ignores a configuration change.
 - Components for something other than cubes.
-- Scenes and project files; the project panel is a placeholder.
+- Scenes and project files.
+- Nested prefabs, variants, overrides, and importing or exporting prefab files other than by the
+  clipboard.
 - Rotation (a patch to raylib's Android backend, or a different native glue).
 - Textures and lighting (the GPU backend step, `docs/roadmap.md`, Decision 12).
 

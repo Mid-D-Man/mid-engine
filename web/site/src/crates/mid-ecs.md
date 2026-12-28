@@ -203,3 +203,11 @@ fn setup(world: &mut World) {
 Register requirements at setup: once entities hold the requiring type, the registration is refused.
 
 **Status:** done. Design write-up: `docs/mid-ecs-required-components.md`.
+
+## Describing and spawning a subtree
+
+`World::describe_subtree` reads an entity and everything below it as values, and
+`World::spawn_described` makes such a set again. [`mid-prefab`](mid-prefab.md) is built on
+them. Both need the `reflect` feature.
+
+**Status:** done. Design write-up: `docs/mid-ecs-reflect.md`.

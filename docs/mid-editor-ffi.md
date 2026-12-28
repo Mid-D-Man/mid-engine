@@ -49,6 +49,11 @@ frame are the same bytes. Besides that, 3 unit tests and `tests/ffi.rs` (5 tests
 input everywhere, the version string, and two checks that read `include/mid_editor.h` against the
 source (every declared function is exported and the reverse; the enum values and the item layout match).
 
+**Prefabs:** `mid_editor_load_prefab` takes in a prefab file the host holds, and
+`mid_editor_next_request` hands out what the editor wants done (write, remove, copy). The strings of a
+`MidRequest` stay valid until the next call of that function or `mid_editor_free`. Reading `.mdix`
+needs the `paint-cpu-mdix` feature; without it only JSON prefab files are read.
+
 ### `include/mid_editor.h`
 
 **What it does:** the hand-written header. It declares the opaque editor type, the phase and paint
@@ -76,6 +81,8 @@ directions, so a function cannot be added on one side and forgotten on the other
   `gnu99`, `c99` and `c11` (gcc; clang is not installed in the sandbox).
 - The real C host drives it through the header in the desktop self-test (`docs/mid-editor.md`).
 - Not verified: the library built for `armv7-linux-androideabi` and linked into `libmain.so`.
+
+- **Prefabs** (2026-12-27, rustc 1.100): 9 tests pass, 12 with `paint-cpu-mdix`.
 
 ## CI and Workflows
 

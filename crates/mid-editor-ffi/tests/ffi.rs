@@ -140,7 +140,119 @@ fn bad_calls_are_ignored_and_null_is_safe_everywhere() {
         assert!(mid_editor_paint_items(null, std::ptr::null_mut()).is_null());
         assert!(mid_editor_paint_text(null, &mut n).is_null());
         assert!(mid_editor_paint_text(null, std::ptr::null_mut()).is_null());
+        assert_eq!(mid_editor_next_request(null, std::ptr::null_mut()), 0);
+        let x = b"x".as_ptr().cast();
+        assert_eq!(mid_editor_load_prefab(null, x, 1, x, 1), 0);
     }
+}
+
+/// Taps the first text that reads `s`.
+fn tap_text(h: *mut MidEditor, s: &str) {
+    let at = find(h, s).unwrap_or_else(|| panic!("no text {s:?}"));
+    let (x, y) = (at.a + 4.0, at.b + at.extra * 0.5);
+    // SAFETY: `h` is live.
+    unsafe {
+        mid_editor_pointer(h, 0, 0, x, y);
+        mid_editor_frame(h, 0.016);
+        mid_editor_pointer(h, 2, 0, x, y);
+        mid_editor_frame(h, 0.016);
+    }
+}
+
+/// Takes one request, copying its strings out.
+fn take(h: *mut MidEditor) -> Option<(i32, String, String)> {
+    let mut out = std::mem::MaybeUninit::<MidRequest>::uninit();
+    // SAFETY: `h` is live and `out` is valid for a write.
+    if unsafe { mid_editor_next_request(h, out.as_mut_ptr()) } == 0 {
+        return None;
+    }
+    // SAFETY: the library filled it in.
+    let r = unsafe { out.assume_init() };
+    let text = |p: *const c_char, n: usize| {
+        // SAFETY: the header promises `n` bytes and a NUL after them.
+        let bytes = unsafe { std::slice::from_raw_parts(p.cast::<u8>(), n + 1) };
+        assert_eq!(bytes[n], 0);
+        String::from_utf8(bytes[..n].to_vec()).unwrap()
+    };
+    Some((r.kind, text(r.file, r.file_len), text(r.text, r.text_len)))
+}
+
+fn load(h: *mut MidEditor, file: &str, text: Option<&[u8]>) -> i32 {
+    let (p, n) = text.map_or((std::ptr::null(), 0), |t| (t.as_ptr().cast(), t.len()));
+    // SAFETY: `h` is live and both strings are readable for their lengths.
+    unsafe { mid_editor_load_prefab(h, file.as_ptr().cast(), file.len(), p, n) }
+}
+
+#[test]
+fn prefab_files_go_out_and_come_back_through_the_c_api() {
+    // SAFETY: `measure` is valid and `user` is NULL.
+    let h = unsafe { mid_editor_new(1080.0, 2408.0, Some(measure), std::ptr::null_mut()) };
+    // SAFETY: `h` is live.
+    unsafe { mid_editor_frame(h, 0.016) };
+    assert_eq!(take(h), None);
+
+    let json = br#"{"name":"Box","nodes":[{"id":"Box","components":[]}]}"#;
+    assert_eq!(load(h, "Box.mdix", Some(json)), 1);
+    assert_eq!(load(h, "Broken.mdix", Some(b"{ no")), 0);
+    assert_eq!(load(h, "Bytes.mdix", Some(&[0xFF, 0xFE])), 0);
+    assert_eq!(load(h, "Big.mdix", None), 0);
+    assert_eq!(take(h), None, "loading asks for nothing");
+
+    tap_text(h, "Cube");
+    tap_text(h, "+");
+    tap_text(h, "Make prefab");
+    // A request is not lost to a NULL `out`.
+    // SAFETY: `h` is live and NULL is allowed.
+    assert_eq!(
+        unsafe { mid_editor_next_request(h, std::ptr::null_mut()) },
+        0
+    );
+    let (kind, file, text) = take(h).expect("a write");
+    assert_eq!(
+        (kind, file.as_str()),
+        (MID_REQUEST_WRITE, "Cube.prefab.mdix")
+    );
+    assert!(
+        text.starts_with("// Brought to u by MidManStudio"),
+        "{text}"
+    );
+    assert_eq!(take(h), None);
+
+    #[cfg(feature = "paint-cpu-mdix")]
+    {
+        // SAFETY: `measure` is valid and `user` is NULL.
+        let again = unsafe { mid_editor_new(1080.0, 2408.0, Some(measure), std::ptr::null_mut()) };
+        assert_eq!(load(again, &file, Some(text.as_bytes())), 1);
+        // SAFETY: `again` is live and not used after.
+        unsafe { mid_editor_free(again) };
+    }
+
+    // Two rows: "Box" and "Cube", each with its buttons; the first is Box's.
+    tap_text(h, "Copy");
+    let (kind, file, text) = take(h).expect("a copy");
+    assert_eq!((kind, file.as_str()), (MID_REQUEST_COPY, ""));
+    assert!(text.contains("name = \"Box\""), "{text}");
+    tap_text(h, "Delete");
+    let dialog = items(h)
+        .into_iter()
+        .rfind(|i| i.kind == KIND_TEXT && text_of(h, i) == "Delete")
+        .expect("the dialog's button");
+    // SAFETY: `h` is live.
+    unsafe {
+        let (x, y) = (dialog.a + 4.0, dialog.b + dialog.extra * 0.5);
+        mid_editor_pointer(h, 0, 0, x, y);
+        mid_editor_frame(h, 0.016);
+        mid_editor_pointer(h, 2, 0, x, y);
+        mid_editor_frame(h, 0.016);
+    }
+    assert_eq!(
+        take(h),
+        Some((MID_REQUEST_REMOVE, "Box.mdix".to_string(), String::new()))
+    );
+    // SAFETY: `h` is live.
+    assert_eq!(unsafe { mid_editor_panic_count(h) }, 0);
+    // SAFETY: `h` is live and not used after.
+    unsafe { mid_editor_free(h) };
 }
 
 #[test]
@@ -218,10 +330,32 @@ fn the_header_agrees_with_the_rust_paint_layout_and_constants() {
         ("MID_PHASE_MOVE", 1),
         ("MID_PHASE_UP", 2),
         ("MID_PHASE_CANCEL", 3),
+        ("MID_REQUEST_WRITE", MID_REQUEST_WRITE),
+        ("MID_REQUEST_REMOVE", MID_REQUEST_REMOVE),
+        ("MID_REQUEST_COPY", MID_REQUEST_COPY),
     ] {
         let line = h.lines().find(|l| l.contains(name)).unwrap();
         assert!(line.contains(&format!("{name} = {value}")), "{name}");
     }
+    let request = [
+        "int32_t kind;",
+        "const char *file;",
+        "size_t file_len;",
+        "const char *text;",
+        "size_t text_len;",
+        "} MidRequest;",
+    ];
+    let mut at = 0;
+    for field in request {
+        let i = h[at..]
+            .find(field)
+            .unwrap_or_else(|| panic!("{field} missing or out of order"));
+        at += i + field.len();
+    }
+    assert_eq!(
+        std::mem::size_of::<MidRequest>(),
+        5 * std::mem::size_of::<usize>()
+    );
     let order = [
         "uint32_t kind;",
         "uint32_t color;",

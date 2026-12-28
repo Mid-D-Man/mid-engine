@@ -166,11 +166,11 @@ impl Quat {
         )
     }
 
-    #[inline]
     /// Construct a rotation quaternion from a 3×3 rotation matrix (Shepperd method).
     #[inline]
     pub fn from_mat3(m: &crate::Mat3) -> Self {
-        m.to_quat()
+        let q = m.to_quat();
+        Self::new(q.x, q.y, q.z, q.w)
     }
 
     /// Construct a quaternion representing a rotation of `angle` radians around `+Z`.

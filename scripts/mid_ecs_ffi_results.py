@@ -108,7 +108,11 @@ def parse_valgrind(path, status):
         text = ''
     m = re.search(r'ERROR SUMMARY:\s+(\d+) errors', text)
     errors = int(m.group(1)) if m else None
+    # Valgrind prints the line with 0 bytes when something else (memory the
+    # program could still reach) makes it print a leak summary at all.
     leaked = re.search(r'definitely lost:\s+([\d,]+) bytes', text)
+    if leaked and leaked.group(1) == '0':
+        leaked = None
     tests = [
         test('valgrind ran and printed an error summary', errors is not None,
              '' if errors is not None else 'no ERROR SUMMARY line in the log'),

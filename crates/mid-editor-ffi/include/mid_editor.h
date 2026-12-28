@@ -10,6 +10,10 @@
  *
  * Threading: a MidEditor is used from one thread. Every function is safe to
  * call with a NULL editor and does nothing.
+ *
+ * The editor does no I/O. It asks its host to keep and delete prefab files and
+ * to set the clipboard (mid_editor_next_request), and the host hands it the
+ * files it holds (mid_editor_load_prefab).
  */
 #ifndef MID_EDITOR_H
 #define MID_EDITOR_H
@@ -88,6 +92,33 @@ void mid_editor_set_version(MidEditor *editor, const char *utf8, size_t len);
 
 /* Adds a line to the console log. */
 void mid_editor_log(MidEditor *editor, const char *utf8, size_t len);
+
+/* Request kinds. */
+enum {
+    MID_REQUEST_WRITE = 1,  /* keep text in the prefab file, replacing what is there */
+    MID_REQUEST_REMOVE = 2, /* delete the prefab file */
+    MID_REQUEST_COPY = 3    /* put text on the clipboard */
+};
+
+/* One thing the editor asks of its host. Both strings are UTF-8 with a NUL after the len bytes. file is a plain name, never a path, and is
+ * empty for a copy; text is empty for a removal. */
+typedef struct MidRequest {
+    int32_t kind;
+    const char *file;
+    size_t file_len;
+    const char *text;
+    size_t text_len;
+} MidRequest;
+
+/* Takes the oldest request the host has not taken: returns 1 and fills *out, or returns 0 (also when out is NULL, and then nothing is taken).
+ * Call it after each frame until it returns 0, and do the requests in order. The strings stay valid until the next call of this function or
+ * mid_editor_free. */
+int32_t mid_editor_next_request(MidEditor *editor, MidRequest *out);
+
+/* Hands the editor a prefab file the host holds; call it for each .mdix file at start. file is its plain name. Returns 1 if it was read and 0 if
+ * not: the console says why, and the editor never writes over that file. For a file the host itself cannot read, pass text = NULL, so that the
+ * editor leaves it alone too. Reading .mdix needs the library built with mdix support; without it only JSON files are read. */
+int32_t mid_editor_load_prefab(MidEditor *editor, const char *file, size_t file_len, const char *text, size_t text_len);
 
 /* How many panics were caught inside the library since the editor was
  * created. Nonzero means something is wrong and the log has the details. */

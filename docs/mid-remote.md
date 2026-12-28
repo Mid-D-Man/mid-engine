@@ -163,6 +163,12 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `world.clone_entity` | `entity`, `subtree?`, `parent?` | `{entity, copies: [{from, to}], skipped: [..]}` |
 | `world.set_disabled` | `entity`, `disabled` | `null`. `disabled` must be a boolean; `-32001` for an entity that is not alive |
 | `world.set_component_enabled` | `entity`, `component`, `enabled` | `{changed: bool}`. `enabled` must be a boolean; `-32001` for an entity that is not alive, `-32004` when the entity lacks the component, `-32005` when the type was not opted in or is one the engine keeps structure for |
+| `world.capture_prefab` | `entity`, `name` | `{prefab, mdix, left_out: [{node, count}]}` |
+| `world.add_prefab` | `prefab` | `{name, replaced}` |
+| `world.spawn_prefab` | `name?`, `prefab?`, `parent?` | `{entity, nodes: [{id, entity}], skipped: [{node, message}]}`. Exactly one of `name` and `prefab` |
+| `world.list_prefabs` | none | `{prefabs: [name]}` |
+| `world.get_prefab` | `name` | `{prefab, mdix}` |
+| `world.remove_prefab` | `name` | `null`. Entities spawned from it stay |
 | `world.resolve_path` | `path` | `{entity}`. `path` is a string or a list of names; `-32010` when nothing is there |
 | `world.entity_path` | `entity` | The names from the root down, as a list, or `null` when the entity or an ancestor has no name |
 | `world.list_resources` | none | Every registered resource name, present or not |
@@ -252,6 +258,10 @@ Notes by method:
   backtracking. `entity_path` of an entity that is not alive is `-32001`. With twin names the path
   `entity_path` gives can lead to a different entity than the one asked about; see "Known limits"
   in `docs/mid-name.md`.
+- **Prefabs** (`docs/mid-prefab.md`) cross the wire as JSON. `get_prefab` and `capture_prefab` also
+  return the `.mdix` text. `.mdix` is never read from a client, because reading it runs its
+  `@IMPORTS`. A missing prefab is `-32004`, an unknown component name `-32002`, a variant or a newer
+  format `-32005`, any other bad prefab `-32006`. Nothing is spawned on an error.
 - **Naming is not a method.** `mid_name::Name` is a registered Sparse Shell component, so
   `world.insert_components`, `world.get_components`, `world.mutate_components`,
   `world.remove_components` and `world.spawn_entity` set, read, change and remove it; an empty name
@@ -424,7 +434,7 @@ apply, and maps the reflection errors to protocol errors.
 
 **What it does:** one file per subject, each exporting a `METHODS` table: `discover.rs`,
 `schema.rs`, `stats.rs`, `query.rs`, `components.rs`, `entities.rs`, `names.rs`, `resources.rs`,
-`watching.rs`, `control.rs` (feature `app`). `mod.rs` lists the tables. Adding a method is adding
+`watching.rs`, `prefabs.rs`, `control.rs` (feature `app`). `mod.rs` lists the tables. Adding a method is adding
 an entry.
 
 **Decisions:**
@@ -447,7 +457,18 @@ an entry.
   `limit` and the values of the returned rows only. `with_path` is added to the finished rows.
 
 **Tests:** `tests/components.rs`, `tests/names.rs`, `tests/resources.rs`, `tests/watching.rs`,
-`tests/serving.rs`, `tests/clone.rs`, `tests/tables.rs`.
+`tests/serving.rs`, `tests/clone.rs`, `tests/tables.rs`, `tests/prefabs.rs`.
+
+#### `methods/mod.rs`
+
+**What it does:** joins each file's `METHODS` into the table that requests are looked up in.
+
+#### `methods/prefabs.rs`
+
+**What it does:** `world.capture_prefab`, `world.add_prefab`, `world.spawn_prefab`,
+`world.list_prefabs`, `world.get_prefab` and `world.remove_prefab`. A prefab crosses the wire in
+its JSON form. `.mdix` text is written here when asked for and never read, so a client cannot make
+the engine run a DixScript `@IMPORTS`.
 
 ### `watch.rs`
 
@@ -571,6 +592,21 @@ leaving (and not with `include_toggled`), and `rpc.discover` listing the method 
 moving no structure, a spawn being added, changed and structure and a despawn structure only, only the
 touched table listed, a disable showing as structure, the checks of `since` (type, negative, above
 4294967295, an unknown key) and names without a registry.
+
+#### `tests/mod.rs`
+
+The shared fixtures: components in both storages, a registration that refuses, an unregistered
+type, two resources and the helpers that send a request and read the answer.
+
+#### `tests/framing.rs`
+
+JSON-RPC itself and `rpc.discover`, including the list of method names a plain build offers. A new
+method has to be added to that list.
+
+#### `tests/prefabs.rs`
+
+The six prefab methods over the wire: what a capture keeps, what a spawn makes and every refusal,
+each leaving the world and the library as they were.
 
 #### `tests/components.rs`
 
@@ -783,8 +819,15 @@ added.
   `docs/mid-ecs-observer-propagation.md`: `observers` always 0. Caught.
 - **Not verified:** `wasm32` and i686, macOS, Windows, Android; no workflow was run.
 
+### Prefabs, 2026-12-27
+
+Sandbox, Linux x86_64, rustc 1.100. 176 tests without features and 186 with `app` pass. No CI run
+yet; `wasm32` and i686 were not run here.
+
 ## CI and Workflows
 
+- `.github/workflows/mid-prefab-test.yml` runs `mid-remote`'s tests again with `mid-prefab`; see
+  `docs/mid-prefab.md`, "CI and Workflows".
 - `.github/workflows/mid-remote-test.yml`: manual dispatch only. Tests `mid-remote` with and
   without `app`, tests `mid-app` and `mid-time`, pipes three requests through the demo host,
   compiles and runs the C program against both libraries and under valgrind, checks

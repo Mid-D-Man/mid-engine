@@ -17,6 +17,8 @@ The operations a client can ask for.
 | `world.clone_entity` | Copy an entity, optionally with everything below it and under a new parent; the answer lists each original and its copy and anything left out |
 | `world.set_disabled` | Disable or enable an entity; queries skip it, and everything below it, unless asked not to |
 | `world.set_component_enabled` | Switch one component of an entity off or on without removing it; queries read it as absent unless `include_toggled` names it |
+| `world.capture_prefab`, `world.add_prefab`, `world.spawn_prefab` | Keep an entity tree as a prefab, take one as JSON, and spawn one |
+| `world.list_prefabs`, `world.get_prefab`, `world.remove_prefab` | The prefabs kept, one of them as JSON and `.mdix`, and forgetting one |
 | `world.resolve_path`, `world.entity_path` | The entity at a path, and the path of an entity |
 | `world.list_resources`, `world.get_resources`, `world.insert_resources`, `world.remove_resources`, `world.mutate_resources` | Resources |
 | `world.get_components+watch`, `world.query+watch`, `world.unwatch` | Change notifications |

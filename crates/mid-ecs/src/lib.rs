@@ -89,8 +89,8 @@ pub use query_data::{
 pub use reflect::{ComponentReflectError, EntityReflection, ReflectComponent};
 #[cfg(feature = "reflect")]
 pub use reflect_clone::{
-    register_map_entities, CloneError, CloneOptions, ClonePlan, CloneReport, EntitySchema,
-    ReflectMapEntities, SkipReason, Skipped,
+    described_handle, register_map_entities, CloneError, CloneOptions, ClonePlan, CloneReport,
+    DescribedEntity, EntitySchema, HandleVisitor, ReflectMapEntities, SkipReason, Skipped,
 };
 #[cfg(feature = "reflect")]
 pub use reflect_query::{QueryError, QueryResponse, QueryRow, ReflectQuery};

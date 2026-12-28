@@ -99,7 +99,7 @@ pub(crate) fn path_not_found(path: &EntityPath) -> RpcError {
 /// Refuses a write that the world would answer with a panic: a world keeps a
 /// component type in one storage for life, and this registration may name the
 /// other one.
-fn storage_matches(world: &World, component: &Component) -> Result<(), RpcError> {
+pub(crate) fn storage_matches(world: &World, component: &Component) -> Result<(), RpcError> {
     let (other, held) = match component.data.storage() {
         Storage::Core => (Storage::Shell, "Sparse Shell"),
         Storage::Shell => (Storage::Core, "Archetype Core"),

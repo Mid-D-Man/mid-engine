@@ -1,0 +1,23 @@
+[package]
+name        = "mid-prefab"
+version     = "0.0.1"
+edition     = "2021"
+description = "Prefabs for Mid Engine: a subtree of entities kept as data, saved as .mdix and spawned (see docs/mid-prefab.md)"
+
+[lib]
+name = "mid_prefab"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+default = []
+# Reading `.mdix` text. Writing it needs no feature and no DixScript.
+dixscript = ["dep:dixscript"]
+
+[dependencies]
+mid-ecs     = { path = "../mid-ecs", version = "0.1", features = ["reflect"] }
+mid-reflect = { path = "../mid-reflect", version = "0.1", features = ["math"] }
+mid-name    = { path = "../mid-name", version = "0.0.1" }
+dixscript   = { version = "1.0.0", default-features = false, optional = true }
+
+[lints]
+workspace = true

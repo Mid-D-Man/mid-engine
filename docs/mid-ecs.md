@@ -2987,6 +2987,13 @@ confirmed able to fail: with one `mid_ecs_world_free` removed from `test.c` it
 exits 99 and reports 832 bytes definitely lost. The static-link flags
 (`-lpthread -ldl -lm`) were confirmed on the sandbox's Linux only.
 
+**A clean run was once read as a leak.** Valgrind prints `definitely lost: 0
+bytes` whenever something else makes it print a leak summary at all, for
+example memory that is still reachable at exit. The script counted the line
+itself as a leak, so such a run had one failed check. It now counts the line
+only when the number is above zero. `mid-prefab-test.yml` uses the same script
+and was where this showed.
+
 #### `benches/ffi_overhead.rs`: FFI call overhead
 
 Workflow `.github/workflows/bench-mid-ecs-ffi.yml`, parser

@@ -85,6 +85,8 @@ pub fn registry() -> TypeRegistry {
     register_component::<CapsuleShape>(&mut registry).expect("editor component names are distinct");
     register_component::<PhysicsBody>(&mut registry).expect("editor component names are distinct");
     register_component::<Bob>(&mut registry).expect("editor component names are distinct");
+    // Where a placed prefab's entities came from.
+    mid_prefab::register(&mut registry).expect("the prefab component is registered once");
     registry
 }
 

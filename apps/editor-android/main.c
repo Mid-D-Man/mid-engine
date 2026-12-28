@@ -7,7 +7,7 @@
  * GPU path) and the CPU backend (crates/mid-paint-cpu-ffi, include/mid_paint_cpu.h)
  * into a texture, shapes and text both when the backend's text self-test passes.
  * Everything the editor does lives in the Rust core
- * (crates/mid-editor) behind include/mid_editor.h.
+ * (crates/mid-editor) behind include/mid_editor.h. What the core asks of its host about prefab files and the clipboard is prefab_files.h.
  *
  * Built two ways: for Android by scripts/build_editor_android.sh (-DPLATFORM_ANDROID
  * -DGRAPHICS_API_OPENGL_ES2), and for a desktop self-test by
@@ -233,6 +233,8 @@ static void host_log(MidEditor *ed, const char *line) {
     fprintf(stderr, "host log: %s\n", line); /* so the CI log shows what the console shows */
 #endif
 }
+
+#include "prefab_files.h"
 
 static size_t paint_count(const MidEditor *ed) {
     size_t n = 0;
@@ -654,6 +656,38 @@ static void tap_label(MidEditor *ed, const char *label) {
     mid_editor_pointer(ed, MID_PHASE_UP, 0, x, y);
 }
 
+/* The one painted last, which is the one on top: a dialog's button over a row's. */
+static void tap_last_label(MidEditor *ed, const char *label) {
+    size_t n = 0, pool_len = 0, i, want = strlen(label);
+    const MidPaintItem *items = mid_editor_paint_items(ed, &n);
+    const char *pool = mid_editor_paint_text(ed, &pool_len);
+    for (i = n; i > 0; i--) {
+        const MidPaintItem *it = &items[i - 1];
+        if (it->kind == MID_PAINT_TEXT && it->text_len == want && (size_t)it->text_start + want <= pool_len &&
+            memcmp(pool + it->text_start, label, want) == 0) {
+            float x = it->a + 4.0f, y = it->b + it->extra * 0.5f;
+            mid_editor_pointer(ed, MID_PHASE_DOWN, 0, x, y);
+            mid_editor_pointer(ed, MID_PHASE_UP, 0, x, y);
+            return;
+        }
+    }
+    fprintf(stderr, "selftest: no text \"%s\" on screen\n", label);
+    g_selftest_failed = 1;
+}
+
+static void expect(int true_, const char *what) {
+    if (!true_) {
+        fprintf(stderr, "selftest: %s\n", what);
+        g_selftest_failed = 1;
+    }
+}
+
+/* Whether the prefab file `name` is there. */
+static int prefab_there(const char *name) {
+    char path[1400];
+    return prefab_path(path, sizeof path, name) && access(path, F_OK) == 0;
+}
+
 static void shot(const char *name) {
     const char *dir = getenv("EDITOR_SHOTS");
     char path[512];
@@ -689,7 +723,33 @@ static int selftest_tick(MidEditor *ed, int frame) {
         break;
     case 88: mid_editor_pointer(ed, MID_PHASE_UP, 0, w * 0.3f + 360.0f, h * 0.2f + 60.0f); break;
     case 95: shot("08_orbited"); break;
-    case 96: return 1;
+    /* Prefabs. The script put Seed.prefab.mdix and a file that is none where the host looks. */
+    case 96: tap_label(ed, "Edit"); break;
+    case 98: tap_label(ed, "Hierarchy"); break;
+    case 100: tap_label(ed, "Cube"); break;
+    case 102: tap_label(ed, "+"); break;
+    case 104: tap_label(ed, "Make prefab"); break;
+    case 108:
+        shot("09_prefabs");
+        expect(prefab_there("Cube.prefab.mdix"), "Make prefab wrote no Cube.prefab.mdix");
+        expect(find_label(ed, "Seed", &w, &h), "the prefab file on disk is not listed");
+        break;
+    case 110: tap_label(ed, "Cube"); break;
+    case 115: shot("10_prefab_placed"); break;
+    case 117: tap_label(ed, "Copy"); break;
+    case 120: {
+        const char *clip = GetClipboardText();
+        expect(clip != NULL && strstr(clip, "name = \"Cube\"") != NULL, "Copy did not put the prefab on the clipboard");
+        break;
+    }
+    case 122: tap_label(ed, "Delete"); break;
+    case 125: shot("11_delete_asks"); break;
+    case 127: tap_last_label(ed, "Delete"); break;
+    case 130:
+        expect(!prefab_there("Cube.prefab.mdix"), "Delete left Cube.prefab.mdix");
+        expect(prefab_there("Seed.prefab.mdix"), "Seed.prefab.mdix is gone");
+        break;
+    case 131: return 1;
     default: break;
     }
     return 0;
@@ -829,6 +889,8 @@ int main(void) {
             host_log(ed, info);
         }
     }
+    prefab_dir_init();
+    prefab_files_load(ed);
 #if defined(EDITOR_SELFTEST)
     {
         const char *want = getenv("EDITOR_BACKEND");
@@ -858,6 +920,7 @@ int main(void) {
 #endif
 #endif
         mid_editor_frame(ed, GetFrameTime());
+        prefab_requests(ed);
         g_stats.items = paint_count(ed);
         if (g_backend == BACKEND_CPU) cpu_paint(ed); /* before the frame is opened, so the render is not inside the draw calls */
 

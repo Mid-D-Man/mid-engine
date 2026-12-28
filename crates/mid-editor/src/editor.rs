@@ -6,6 +6,7 @@
 //! list for one frame.
 
 mod interact;
+mod prefab_view;
 
 use std::any::TypeId;
 use std::time::Instant;
@@ -21,6 +22,7 @@ use crate::hot::Hot;
 use crate::input::{Gesture, Phase, Tracker};
 use crate::inspect::{Row, Toggle};
 use crate::paint::{rgba, PaintList};
+use crate::prefabs::Shelf;
 use crate::stats::Stats;
 use crate::text::{fit, TextMeasure};
 use crate::viewport::{Viewport, SELECTED};
@@ -28,6 +30,7 @@ use crate::world::{NewShape, EditorWorld, HierarchyRow};
 use mid_ecs::Entity;
 
 use interact::{ActiveField, FieldId};
+use prefab_view::ProjectView;
 
 // The look follows the flecs explorer: a near-black window, grey-blue cards with rounded corners and a gap between them, a dark blue
 // selected row, dark input fields with green numbers. The values are sampled from a screenshot of it (docs/mid-editor.md, "The look").
@@ -155,10 +158,55 @@ enum Action {
     ResetScene,
     /// Takes the entity and what is under it out of the world.
     Delete(Entity),
+    /// Keeps the entity and what is under it as a prefab.
+    MakePrefab(Entity),
+    /// Shows the widgets or the prefabs on the project tab.
+    ShowProject(ProjectView),
+    /// Places a copy of the prefab this key stands for.
+    PlacePrefab(u32),
+    /// Copies the prefab's text.
+    CopyPrefab(u32),
+    /// Asks whether to delete the prefab.
+    AskDeletePrefab(u32),
+    /// Deletes the prefab and its file.
+    DeletePrefab(u32),
     /// Switches the entity's component of this type off, or on if it is off:
     /// the checkbox on a component's line in the inspector.
     ToggleComponent(Entity, TypeId),
     SetCount(usize),
+}
+
+/// What a dialog asks before it is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Confirm {
+    ResetScene,
+    DeletePrefab(u32),
+}
+
+impl Confirm {
+    /// What saying yes does.
+    fn action(self) -> Action {
+        match self {
+            Confirm::ResetScene => Action::ResetScene,
+            Confirm::DeletePrefab(key) => Action::DeletePrefab(key),
+        }
+    }
+
+    /// The question, what it costs, and the button that says yes.
+    fn words(self, shelf: &Shelf) -> (String, &'static str, &'static str) {
+        match self {
+            Confirm::ResetScene => (
+                "Reset the scene?".to_string(),
+                "What you added or changed is lost.",
+                "Reset",
+            ),
+            Confirm::DeletePrefab(key) => (
+                format!("Delete {}?", shelf.name_of(key).unwrap_or("the prefab")),
+                "Its file goes. Placed copies stay.",
+                "Delete",
+            ),
+        }
+    }
 }
 
 /// What a node of the hit tree is.
@@ -440,8 +488,14 @@ pub struct Editor {
     speed: Slider,
     /// When the gallery's pretend load began.
     load: Option<f32>,
-    /// Whether the reset dialog is up.
-    confirm: bool,
+    /// What the dialog that is up asks, if one is.
+    confirm: Option<Confirm>,
+    /// The prefabs. Not part of the world: a reset keeps them.
+    shelf: Shelf,
+    /// What the project tab shows.
+    project: ProjectView,
+    /// A prefab whose row is to be scrolled into sight.
+    reveal_prefab: Option<u32>,
     /// The node a finger went down on, and when.
     press: Option<(NodeId, f32)>,
     cmds: Vec<DrawCmd<f32>>,
@@ -490,7 +544,10 @@ impl Editor {
             demo_count: 12,
             speed: Slider::new(1.0, 0.0, 2.0).with_step(0.05),
             load: None,
-            confirm: false,
+            confirm: None,
+            shelf: Shelf::default(),
+            project: ProjectView::Widgets,
+            reveal_prefab: None,
             press: None,
             cmds: Vec::new(),
             gestures: Vec::new(),
@@ -919,11 +976,20 @@ impl Editor {
                     self.log(format!("deleted {name}"));
                 }
             }
+            Action::MakePrefab(e) => self.make_prefab(e),
+            Action::ShowProject(view) => {
+                self.project = view;
+                self.scroll.scroll_to(0.0);
+            }
+            Action::PlacePrefab(key) => self.place_prefab(key),
+            Action::CopyPrefab(key) => self.copy_prefab(key),
+            Action::AskDeletePrefab(key) => self.confirm = Some(Confirm::DeletePrefab(key)),
+            Action::DeletePrefab(key) => self.delete_prefab(key),
             Action::ToggleGrid => self.viewport.hide_grid = !self.viewport.hide_grid,
             Action::RunLoad => self.load = Some(self.time),
-            Action::AskReset => self.confirm = true,
+            Action::AskReset => self.confirm = Some(Confirm::ResetScene),
             Action::ResetScene => {
-                self.confirm = false;
+                self.confirm = None;
                 self.perform(Action::SetCount(self.demo_count));
             }
             Action::SetCount(n) => {
@@ -1367,15 +1433,24 @@ impl Editor {
                     }
                 }
             }
+            Tab::Project if self.project == ProjectView::Prefabs => {
+                let panel = ui.panel(p);
+                prefab_view::chips(&mut ui, inner, self.project);
+                let list = list_from(inner.y + 24.0 * u);
+                listed = true;
+                let at = prefab_view::Place { panel, inner, list };
+                let reveal = self.reveal_prefab.take();
+                prefab_view::paint_list(&mut ui, &self.shelf, &mut self.scroll, reveal, at);
+            }
             Tab::Project => {
                 // Six of these fit the panel over the A13's navigation bar.
                 let (ts, rh) = (15.0 * u, 37.0 * u);
-                ui.text(inner.x, inner.y, 13.0 * u, DIM, "WIDGETS");
+                let panel = ui.panel(p);
+                prefab_view::chips(&mut ui, inner, self.project);
                 let list = list_from(inner.y + 24.0 * u);
                 let rows = LazyRows::new(6, rh, 0.0);
                 self.scroll.set_extent(rows.extent(), list.h);
                 let offset = self.scroll.offset();
-                let panel = ui.panel(p);
                 let under = ui.list(panel, list);
                 listed = true;
                 ui.out.push_clip(list.x, list.y, list.w, list.h);
@@ -1606,6 +1681,7 @@ impl Editor {
                 }
             }
             if let Some(e) = selected {
+                items.push(("Make prefab".to_string(), Action::MakePrefab(e)));
                 items.push((format!("Delete {}", self.world.name_of(e)), Action::Delete(e)));
             }
         } else {
@@ -1619,10 +1695,11 @@ impl Editor {
         );
         let dialog = self
             .confirm
-            .then(|| ((vp.w.max(p.w) - 24.0 * u).min(300.0 * u), 160.0 * u));
+            .map(|_| ((vp.w.max(p.w) - 24.0 * u).min(300.0 * u), 160.0 * u));
         ui.hot.dialog_over(dialog, 40.0 * u, 12.0 * u);
         ui.hot.end();
-        if let Some(d) = ui.hot.dialog() {
+        if let (Some(d), Some(ask)) = (ui.hot.dialog(), self.confirm) {
+            let (title, cost, yes) = ask.words(&self.shelf);
             let frame = ui.hot.rect(d.root);
             let buttons: Vec<Option<Area>> = d.buttons.iter().map(|&n| ui.hot.rect(n)).collect();
             let nodes = d.buttons.clone();
@@ -1634,20 +1711,13 @@ impl Editor {
                     .rect(f.x - u, f.y - u, f.w + 2.0 * u, f.h + 2.0 * u, ACTIVE, r + u);
                 ui.out.rect(f.x, f.y, f.w, f.h, BAR, r);
                 let inside = f.w - 32.0 * u;
-                ui.text_fit(f.x + 16.0 * u, f.y + 18.0 * u, 18.0 * u, TEXT, inside, "Reset the scene?");
-                ui.text_fit(
-                    f.x + 16.0 * u,
-                    f.y + 56.0 * u,
-                    14.0 * u,
-                    DIM,
-                    inside,
-                    "What you added or changed is lost.",
-                );
+                ui.text_fit(f.x + 16.0 * u, f.y + 18.0 * u, 18.0 * u, TEXT, inside, &title);
+                ui.text_fit(f.x + 16.0 * u, f.y + 56.0 * u, 14.0 * u, DIM, inside, cost);
             }
             for ((a, node), (label, fill)) in buttons
                 .into_iter()
                 .zip(nodes)
-                .zip([("Cancel", BUTTON), ("Reset", ACTIVE)])
+                .zip([("Cancel", BUTTON), (yes, ACTIVE)])
             {
                 let Some(a) = a else { continue };
                 let held = ui.press.is_some_and(|(n, _)| n == node);

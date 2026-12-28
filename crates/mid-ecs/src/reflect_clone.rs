@@ -30,6 +30,11 @@
 //! deep. A type that registers [`ReflectMapEntities`] (through
 //! [`register_map_entities`]) is handled by its own [`MapEntities`] instead,
 //! wherever it appears.
+//!
+//! The same two halves work on a set of entities held as values and living in
+//! no world ([`DescribedEntity`]): [`World::describe_subtree`] reads one and
+//! [`World::spawn_described`] makes one. Prefabs (`mid-prefab`) are built on
+//! them.
 
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
@@ -214,18 +219,30 @@ impl EntitySchema {
         value: &mut Value,
         mapper: &mut dyn EntityMapper,
     ) -> Result<(), ReflectError> {
+        self.visit_named(name, value, &mut MapHandles(mapper))
+    }
+
+    /// Like [`Self::map_named`], but `visitor` is given the value at each
+    /// place a handle sits and may put anything there, or read something that
+    /// is not yet a handle. A prefab file writes a node id in those places.
+    ///
+    /// # Errors
+    /// [`ReflectError`] if `value` does not have the shape of the type, or if
+    /// `visitor` returns one. `value` may be partly changed then.
+    pub fn visit_named(
+        &self,
+        name: &str,
+        value: &mut Value,
+        visitor: &mut dyn HandleVisitor,
+    ) -> Result<(), ReflectError> {
         match self.nodes.get(name) {
             None => Ok(()),
-            Some(Node::Entity) => {
-                let entity = Entity::from_value(value)?;
-                *value = mapper.map_entity(entity).to_value();
-                Ok(())
-            }
+            Some(Node::Entity) => visitor.visit(value),
             Some(Node::Custom(custom)) => {
-                *value = custom.map_value(value, mapper)?;
+                *value = custom.map_value(value, visitor.mapper())?;
                 Ok(())
             }
-            Some(Node::Newtype(inner)) => self.map_ty(inner, value, mapper),
+            Some(Node::Newtype(inner)) => self.visit_ty(inner, value, visitor),
             Some(Node::Struct(fields)) => {
                 let Value::Map(entries) = value else {
                     return Err(ReflectError::mismatch(name, value));
@@ -234,7 +251,7 @@ impl EntitySchema {
                     let Some((_, inner)) = entries.iter_mut().find(|(k, _)| k == field) else {
                         return Err(ReflectError::new(ErrorKind::MissingField(field.clone())));
                     };
-                    self.map_ty(ty, inner, mapper)
+                    self.visit_ty(ty, inner, visitor)
                         .map_err(|e| e.at_field(field))?;
                 }
                 Ok(())
@@ -242,24 +259,24 @@ impl EntitySchema {
         }
     }
 
-    fn map_ty(
+    fn visit_ty(
         &self,
         ty: &Ty,
         value: &mut Value,
-        mapper: &mut dyn EntityMapper,
+        visitor: &mut dyn HandleVisitor,
     ) -> Result<(), ReflectError> {
         match ty {
-            Ty::Named(name) => self.map_named(name, value, mapper),
+            Ty::Named(name) => self.visit_named(name, value, visitor),
             Ty::Option(inner) => match value {
                 Value::Null => Ok(()),
-                other => self.map_ty(inner, other, mapper),
+                other => self.visit_ty(inner, other, visitor),
             },
             Ty::List(inner) | Ty::Array(inner, _) => {
                 let Value::List(items) = value else {
                     return Err(ReflectError::mismatch(ty.to_string(), value));
                 };
                 for (i, item) in items.iter_mut().enumerate() {
-                    self.map_ty(inner, item, mapper)
+                    self.visit_ty(inner, item, visitor)
                         .map_err(|e| e.at_index(i))?;
                 }
                 Ok(())
@@ -268,6 +285,36 @@ impl EntitySchema {
             // never reached with a value worth looking at.
             Ty::Bool | Ty::Int { .. } | Ty::Float { .. } | Ty::Str => Ok(()),
         }
+    }
+}
+
+/// What [`EntitySchema::visit_named`] does where a value holds an entity
+/// handle.
+pub trait HandleVisitor {
+    /// `value` sits where a handle does. It may be rewritten to anything.
+    ///
+    /// # Errors
+    /// [`ReflectError`] if what is there cannot be used.
+    fn visit(&mut self, value: &mut Value) -> Result<(), ReflectError>;
+
+    /// What a type that maps its own handles ([`ReflectMapEntities`]) is
+    /// given instead: it names no places, so [`Self::visit`] is not called for
+    /// it.
+    fn mapper(&mut self) -> &mut dyn EntityMapper;
+}
+
+/// [`EntitySchema::map_named`]'s visitor.
+struct MapHandles<'a>(&'a mut dyn EntityMapper);
+
+impl HandleVisitor for MapHandles<'_> {
+    fn visit(&mut self, value: &mut Value) -> Result<(), ReflectError> {
+        let entity = Entity::from_value(value)?;
+        *value = self.0.map_entity(entity).to_value();
+        Ok(())
+    }
+
+    fn mapper(&mut self) -> &mut dyn EntityMapper {
+        self.0
     }
 }
 
@@ -491,6 +538,10 @@ impl ClonePlan {
             .type_registry()
             .map(Self::new)
             .ok_or(CloneError::NoRegistry)
+    }
+
+    fn type_id_of(&self, name: &str) -> Option<TypeId> {
+        self.by_name.get(name).map(|&i| self.components[i].type_id)
     }
 
     /// Where the plan found entity handles.
@@ -753,9 +804,196 @@ fn place(
     CloneReport { map, skipped }
 }
 
+// ── described entities ──────────────────────────────────────────────────────
+
+/// One entity of a set held as values rather than living in a world. The set
+/// is a `Vec` of these; a parent is named by its index in it, and a handle to
+/// another member is [`described_handle`] of that index.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DescribedEntity {
+    /// Each component's registered name and value. `ChildOf`, `Children` and
+    /// `InheritedDisabled` are not here: [`Self::parent`] says it.
+    pub components: Vec<(String, Value)>,
+    /// The names of the components held switched off (`toggle.rs`).
+    pub off: Vec<String>,
+    /// The index of the parent in the set; `None` for a root.
+    pub parent: Option<usize>,
+    /// The registered names of components that something here requires and
+    /// this entity does not hold: spawning does not fill them in.
+    pub without: Vec<String>,
+    /// How many components [`World::describe_subtree`] left out because the
+    /// registry does not know them. Spawning ignores it.
+    pub unregistered: usize,
+}
+
+/// The handle a value in a described set uses for member `index` of that set.
+/// It means nothing in a world: its generation is even, and an entity handle
+/// a world hands out has an odd one, so it is never another entity's.
+#[must_use]
+pub fn described_handle(index: usize) -> Entity {
+    Entity::from_ffi((2 << 32) | index as u64)
+}
+
 // ── World ───────────────────────────────────────────────────────────────────
 
 impl World {
+    /// Reads `root` and everything below it as a set of [`DescribedEntity`],
+    /// parents before their children and children in order, each with the
+    /// entity it was read from. Handles in the values are still this world's.
+    ///
+    /// # Errors
+    /// [`CloneError::SourceNotAlive`] if `root` is not alive.
+    pub fn describe_subtree(
+        &self,
+        plan: &ClonePlan,
+        root: Entity,
+    ) -> Result<Vec<(Entity, DescribedEntity)>, CloneError> {
+        let options = CloneOptions::new().with_subtree();
+        let gathered = gather(self, plan, &[root], &options, &[])?;
+        let index: HashMap<Entity, usize> = gathered
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.source, i))
+            .collect();
+        let parents: HashMap<Entity, usize> = gathered
+            .links
+            .iter()
+            .filter_map(|(child, parent)| Some((*child, *index.get(parent)?)))
+            .collect();
+
+        Ok(gathered
+            .members
+            .into_iter()
+            .map(|member| {
+                let mut held: HashSet<TypeId> = member
+                    .values
+                    .iter()
+                    .filter_map(|(name, _)| plan.type_id_of(name))
+                    .collect();
+                if self.has_static::<ChildOf>(member.source) {
+                    held.insert(TypeId::of::<ChildOf>());
+                }
+                let missing: HashSet<TypeId> = held
+                    .iter()
+                    .flat_map(|&t| self.required_type_ids(t))
+                    .filter(|t| !held.contains(t))
+                    .collect();
+                // In the plan's order, so the same entity reads the same way.
+                let without = plan
+                    .components
+                    .iter()
+                    .filter(|c| missing.contains(&c.type_id))
+                    .map(|c| c.name.clone())
+                    .collect();
+                // Only what is listed can be listed as off.
+                let off = member
+                    .off
+                    .iter()
+                    .filter(|name| member.values.iter().any(|(held, _)| held == *name))
+                    .map(|name| name.to_string())
+                    .collect();
+                let described = DescribedEntity {
+                    components: member
+                        .values
+                        .into_iter()
+                        .map(|(name, value)| (name.to_string(), value))
+                        .collect(),
+                    off,
+                    parent: parents.get(&member.source).copied(),
+                    without,
+                    unregistered: member.unregistered,
+                };
+                (member.source, described)
+            })
+            .collect())
+    }
+
+    /// Makes the entities `set` describes, the roots as children of `parent`
+    /// if one is given. The report's map goes from [`described_handle`] of an
+    /// index to the entity made for it.
+    ///
+    /// A component is inserted as written, pulling nothing in. Then what the
+    /// given components and the parent link require, and the entity does not
+    /// hold, is filled in with defaults, except what it lists in
+    /// [`DescribedEntity::without`]. That covers a required component whose
+    /// given value could not be written. A handle that is not
+    /// [`described_handle`] of a member becomes [`Entity::dead`], and a parent
+    /// index outside the set is ignored.
+    ///
+    /// # Errors
+    /// [`CloneError::ParentNotAlive`]. Nothing changes then. A component that
+    /// cannot be written is left out and listed in the report.
+    pub fn spawn_described(
+        &mut self,
+        plan: &ClonePlan,
+        set: &[DescribedEntity],
+        parent: Option<Entity>,
+    ) -> Result<CloneReport, CloneError> {
+        let options = CloneOptions {
+            subtree: false,
+            parent,
+        };
+        self.check_clone_parent(&options)?;
+
+        let mut members = Vec::with_capacity(set.len());
+        let mut links = Vec::new();
+        let mut roots = Vec::new();
+        for (i, entity) in set.iter().enumerate() {
+            let source = described_handle(i);
+            let child = match entity.parent {
+                Some(p) if p < set.len() => {
+                    links.push((source, described_handle(p)));
+                    true
+                }
+                _ => {
+                    roots.push(source);
+                    parent.is_some()
+                }
+            };
+            let mut given: Vec<TypeId> = entity
+                .components
+                .iter()
+                .filter_map(|(name, _)| plan.type_id_of(name))
+                .collect();
+            if child {
+                given.push(TypeId::of::<ChildOf>());
+            }
+            let without: HashSet<TypeId> = entity
+                .without
+                .iter()
+                .filter_map(|name| plan.type_id_of(name))
+                .collect();
+            // A given type stays listed: if its value cannot be written, it
+            // is filled like any other. One that was written is left alone.
+            let mut required: Vec<(TypeId, bool)> = Vec::new();
+            for &from in &given {
+                for t in self.required_type_ids(from) {
+                    if !without.contains(&t) && !required.iter().any(|(have, _)| *have == t) {
+                        required.push((t, false));
+                    }
+                }
+            }
+            members.push(Member {
+                source,
+                values: entity
+                    .components
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.clone()))
+                    .collect(),
+                off: entity.off.iter().map(String::as_str).collect(),
+                unregistered: 0,
+                required,
+            });
+        }
+        let gathered = Gathered {
+            members,
+            links,
+            roots,
+        };
+        Ok(place(self, plan, gathered, &options, Outside::Dead))
+    }
+
     /// Copies `source` inside this world, with the registry the world holds
     /// ([`World::set_type_registry`]). One entity, no children, no parent,
     /// unless `options` say otherwise. See the module docs for what the copy
@@ -2119,5 +2357,318 @@ mod tests {
         assert!(!dst.has::<Shelf>(c));
         // The original holds it, so the copy does, with its own default.
         assert_eq!(dst.get_static::<HiddenCore>(c).map(|h| h.0), Some(77));
+    }
+
+    // ── describing a subtree and spawning from a description ──────────
+
+    fn described(w: &World, root: Entity) -> Vec<(Entity, DescribedEntity)> {
+        let plan = ClonePlan::new(w.type_registry().unwrap());
+        w.describe_subtree(&plan, root).unwrap()
+    }
+
+    fn spawned(w: &mut World, set: &[DescribedEntity], parent: Option<Entity>) -> CloneReport {
+        let plan = ClonePlan::new(w.type_registry().unwrap());
+        w.spawn_described(&plan, set, parent).unwrap()
+    }
+
+    fn holds(d: &DescribedEntity, name: &str) -> bool {
+        d.components.iter().any(|(n, _)| n == name)
+    }
+
+    #[test]
+    fn a_description_lists_parents_first_with_their_indices() {
+        let mut w = world();
+        let root = with_health(&mut w, 1);
+        let (a, b) = (with_health(&mut w, 2), with_health(&mut w, 3));
+        w.set_parent(a, root).unwrap();
+        w.set_parent(b, a).unwrap();
+        let outside = with_health(&mut w, 9);
+        w.set_parent(root, outside).unwrap();
+
+        let got = described(&w, root);
+        let entities: Vec<Entity> = got.iter().map(|(e, _)| *e).collect();
+        assert_eq!(entities, [root, a, b]);
+        let parents: Vec<Option<usize>> = got.iter().map(|(_, d)| d.parent).collect();
+        assert_eq!(parents, [None, Some(0), Some(1)]);
+        for (_, d) in &got {
+            assert!(holds(d, "test::Health"));
+            assert!(!holds(d, CHILD_OF), "the link is the parent index");
+            assert!(d.off.is_empty() && d.without.is_empty());
+            assert_eq!(d.unregistered, 0);
+        }
+    }
+
+    #[test]
+    fn a_description_counts_what_is_not_registered_and_says_what_was_removed() {
+        let mut w = requiring_world();
+        let a = w.spawn();
+        w.insert_static(a, Target(a));
+        w.insert(a, HiddenShell(1));
+        w.remove_static::<Health>(a);
+        let got = described(&w, a);
+        let d = &got[0].1;
+        assert_eq!(d.without, ["test::Health"]);
+        // `HiddenCore` and `HiddenShell` are held and not registered.
+        assert_eq!(d.unregistered, 2);
+        assert!(holds(d, "test::Shelf") && !holds(d, "test::Health"));
+    }
+
+    #[test]
+    fn a_description_of_what_is_gone_is_an_error() {
+        let mut w = world();
+        let a = w.spawn();
+        w.despawn(a);
+        let plan = ClonePlan::new(w.type_registry().unwrap());
+        assert!(w.describe_subtree(&plan, a).is_err());
+    }
+
+    #[test]
+    fn spawning_fills_what_is_required_unless_the_description_removes_it() {
+        let target = |i| {
+            (
+                "test::Target".to_string(),
+                Target(described_handle(i)).to_value(),
+            )
+        };
+        let mut w = requiring_world();
+        let set = [DescribedEntity {
+            components: vec![target(0)],
+            ..DescribedEntity::default()
+        }];
+        let report = spawned(&mut w, &set, None);
+        let a = report.copy_of(described_handle(0)).unwrap();
+        assert_eq!(w.get_static::<Target>(a), Some(&Target(a)));
+        assert_eq!(w.get_static::<Health>(a), Some(&health(77)));
+        assert_eq!(w.get::<Shelf>(a), Some(&Shelf(Entity::dead())));
+
+        let set = [DescribedEntity {
+            components: vec![target(0)],
+            without: vec!["test::Health".into(), "no::SuchType".into()],
+            ..DescribedEntity::default()
+        }];
+        let report = spawned(&mut w, &set, None);
+        let b = report.copy_of(described_handle(0)).unwrap();
+        assert!(!w.has_static::<Health>(b));
+        assert!(w.has::<Shelf>(b));
+    }
+
+    #[test]
+    fn a_described_handle_is_no_entity_of_any_world() {
+        let mut w = world();
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let made: Vec<Entity> = (0..4).map(|_| w.spawn()).collect();
+            for &e in &made {
+                w.despawn(e);
+            }
+            seen.extend(made);
+        }
+        for i in 0..4 {
+            assert!(!w.is_alive(described_handle(i)));
+            assert!(!seen.contains(&described_handle(i)));
+            assert_ne!(described_handle(i), Entity::dead());
+        }
+    }
+
+    #[test]
+    fn spawned_handles_reach_inside_the_set_and_nowhere_else() {
+        let mut w = world();
+        let before = with_health(&mut w, 5);
+        let parent = w.spawn();
+        let set = [
+            DescribedEntity {
+                components: vec![(
+                    "test::Target".into(),
+                    Target(described_handle(1)).to_value(),
+                )],
+                ..DescribedEntity::default()
+            },
+            DescribedEntity {
+                // The number of a live entity that is not of the set.
+                components: vec![("test::Target".into(), Target(before).to_value())],
+                parent: Some(0),
+                ..DescribedEntity::default()
+            },
+            // A parent that is no index of the set: a root.
+            DescribedEntity {
+                parent: Some(7),
+                ..DescribedEntity::default()
+            },
+        ];
+        let report = spawned(&mut w, &set, Some(parent));
+        let got: Vec<Entity> = (0..3)
+            .map(|i| report.copy_of(described_handle(i)).unwrap())
+            .collect();
+        assert_eq!(w.get_static::<Target>(got[0]), Some(&Target(got[1])));
+        assert_eq!(
+            w.get_static::<Target>(got[1]),
+            Some(&Target(Entity::dead()))
+        );
+        assert_eq!(w.parent(got[1]), Some(got[0]));
+        assert_eq!(w.children(parent), &[got[0], got[2]]);
+    }
+
+    #[test]
+    fn spawning_under_a_dead_parent_changes_nothing() {
+        let mut w = world();
+        let gone = w.spawn();
+        w.despawn(gone);
+        let before = w.entity_count();
+        let plan = ClonePlan::new(w.type_registry().unwrap());
+        let set = [DescribedEntity::default()];
+        assert!(w.spawn_described(&plan, &set, Some(gone)).is_err());
+        assert_eq!(w.entity_count(), before);
+    }
+
+    #[test]
+    fn what_is_described_spawns_back_and_describes_the_same() {
+        let mut w = requiring_world();
+        let root = with_health(&mut w, 1);
+        let kid = w.spawn();
+        w.set_parent(kid, root).unwrap();
+        w.insert_static(kid, HiddenCore(3));
+        w.insert_static(
+            kid,
+            Follow {
+                leader: None,
+                buddies: Vec::new(),
+                speed: 2.5,
+            },
+        );
+        w.register_toggleable::<Follow>().unwrap_or(());
+        let first: Vec<DescribedEntity> = described(&w, root).into_iter().map(|(_, d)| d).collect();
+        let report = spawned(&mut w, &first, None);
+        let copy = report.copy_of(described_handle(0)).unwrap();
+        let mut second: Vec<DescribedEntity> =
+            described(&w, copy).into_iter().map(|(_, d)| d).collect();
+        // What is not registered cannot be carried.
+        assert_eq!((first[1].unregistered, second[1].unregistered), (1, 0));
+        second[1].unregistered = 1;
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn every_handle_is_shown_to_a_visitor_under_its_name() {
+        struct Count(u32, EntityMap);
+        impl HandleVisitor for Count {
+            fn visit(&mut self, _value: &mut Value) -> Result<(), ReflectError> {
+                self.0 += 1;
+                Ok(())
+            }
+            fn mapper(&mut self) -> &mut dyn EntityMapper {
+                &mut self.1
+            }
+        }
+        let schema = EntitySchema::new(&registry());
+        let e = Entity::dead();
+        let mut value = Follow {
+            leader: Some(e),
+            buddies: vec![e, e],
+            speed: 1.0,
+        }
+        .to_value();
+        let before = value.clone();
+        let mut count = Count(0, EntityMap::new(Outside::Dead));
+        schema
+            .visit_named("test::Follow", &mut value, &mut count)
+            .unwrap();
+        assert_eq!(count.0, 3);
+        assert_eq!(
+            value, before,
+            "a visitor that writes nothing changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_required_type_whose_given_value_cannot_be_written_is_filled() {
+        let mut w = requiring_world();
+        let set = [DescribedEntity {
+            components: vec![
+                (
+                    "test::Target".into(),
+                    Target(described_handle(0)).to_value(),
+                ),
+                ("test::Health".into(), Value::Bool(true)),
+            ],
+            ..DescribedEntity::default()
+        }];
+        let report = spawned(&mut w, &set, None);
+        let a = report.copy_of(described_handle(0)).unwrap();
+        assert!(matches!(
+            &report.skipped[..],
+            [Skipped { reason: SkipReason::Failed { component, .. }, .. }]
+                if component == "test::Health"
+        ));
+        assert_eq!(w.get_static::<Health>(a), Some(&health(77)));
+    }
+
+    #[test]
+    fn what_a_parent_link_requires_is_filled_in_a_described_set() {
+        let under = |parent| DescribedEntity {
+            parent: Some(parent),
+            ..DescribedEntity::default()
+        };
+        let set = [
+            DescribedEntity::default(),
+            under(0),
+            DescribedEntity {
+                without: vec!["test::Health".into()],
+                ..under(1)
+            },
+            // One past the end is no member: a root.
+            under(4),
+        ];
+        let mut w = world();
+        w.require_static_with::<ChildOf, Health>(|| health(1))
+            .unwrap();
+        let holds_health = |w: &World, report: &CloneReport| -> Vec<bool> {
+            (0..4)
+                .map(|i| {
+                    let e = report.copy_of(described_handle(i)).unwrap();
+                    w.has_static::<Health>(e)
+                })
+                .collect()
+        };
+
+        let report = spawned(&mut w, &set, None);
+        assert_eq!(holds_health(&w, &report), [false, true, false, false]);
+        let loose = report.copy_of(described_handle(3)).unwrap();
+        assert_eq!(w.parent(loose), None);
+
+        let parent = w.spawn();
+        let report = spawned(&mut w, &set, Some(parent));
+        assert_eq!(holds_health(&w, &report), [true, true, false, true]);
+        let loose = report.copy_of(described_handle(3)).unwrap();
+        assert_eq!(w.parent(loose), Some(parent));
+    }
+
+    #[test]
+    fn a_description_says_what_was_removed_of_what_a_parent_link_requires() {
+        let mut w = world();
+        w.require_static_with::<ChildOf, Health>(|| health(1))
+            .unwrap();
+        let (root, child) = (w.spawn(), w.spawn());
+        w.set_parent(child, root).unwrap();
+        w.remove_static::<Health>(child);
+        let got = described(&w, root);
+        assert!(got[0].1.without.is_empty(), "a root has no link");
+        assert_eq!(got[1].1.without, ["test::Health"]);
+    }
+
+    #[test]
+    fn only_what_a_description_lists_is_listed_as_off() {
+        // Registered for the Sparse Shell and held in the Core: its value is
+        // not found, so it must not be named as off either.
+        let mut r = TypeRegistry::new();
+        register_core_components(&mut r).unwrap();
+        register_shell_component::<Health>(&mut r).unwrap();
+        let mut w = World::new();
+        w.set_type_registry(r);
+        w.register_toggleable::<Health>().unwrap();
+        let a = with_health(&mut w, 1);
+        w.set_component_enabled::<Health>(a, false).unwrap();
+        let got = described(&w, a);
+        assert!(!holds(&got[0].1, "test::Health"));
+        assert!(got[0].1.off.is_empty());
     }
 }

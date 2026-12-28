@@ -9,6 +9,7 @@ mod components;
 mod disabled;
 mod framing;
 mod names;
+mod prefabs;
 mod resources;
 mod serving;
 mod tables;

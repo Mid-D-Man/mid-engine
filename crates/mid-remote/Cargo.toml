@@ -12,6 +12,7 @@ crate-type = ["lib", "cdylib", "staticlib"]
 mid-ecs     = { path = "../mid-ecs", version = "0.1", features = ["reflect"] }
 mid-reflect = { path = "../mid-reflect", version = "0.1", features = ["math"] }
 mid-name    = { path = "../mid-name", version = "0.0.1" }
+mid-prefab  = { path = "../mid-prefab", version = "0.0.1" }
 mid-app     = { path = "../mid-app", version = "0.1", optional = true }
 
 [dev-dependencies]
