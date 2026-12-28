@@ -56,6 +56,7 @@ members = [
     "crates/mid-paint-cpu-ffi",
     "crates/mid-reflect",
     "crates/mid-name",
+    "crates/mid-prefab",
     "crates/mid-remote",
     "crates/mid-editor",
     "crates/mid-editor-ffi",
