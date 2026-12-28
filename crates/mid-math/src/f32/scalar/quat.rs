@@ -167,59 +167,24 @@ impl Quat {
     }
 
     #[inline]
-
-    /// Construct a rotation quaternion from a 3×3 rotation matrix (Shepperd method).
+    /// Extract the rotation as a scaled axis vector (`axis * angle_rad`).
     #[inline]
-    pub fn from_mat3(m: &crate::Mat3) -> Self {
-        m.to_quat()
-    }
-
-    /// Construct a quaternion representing a rotation of `angle` radians around `+Z`.
-    #[inline]
-    pub fn from_rotation_z(angle: f32) -> Self {
-        let (s, c) = math::sin_cos(angle * 0.5);
-        Self::new(0.0, 0.0, s, c)
-    }
-
-    /// Construct a quaternion from a scaled rotation axis (`axis * angle_rad`).
-    #[inline]
-    pub fn from_scaled_axis(v: Vec3) -> Self {
-        let angle = v.length();
-        if angle < EPSILON {
-            Self::IDENTITY
+    pub fn to_scaled_axis(self) -> Vec3 {
+        let q = if self.w < 0.0 { -self } else { self };
+        let v = Vec3::new(q.x, q.y, q.z);
+        let sin_half = v.length();
+        if sin_half < EPSILON {
+            Vec3::ZERO
         } else {
-            Self::from_axis_angle(v / angle, angle)
+            let angle = 2.0 * sin_half.atan2(q.w);
+            v * (angle / sin_half)
         }
     }
 
-    /// Minimal-arc rotation quaternion mapping direction `from` onto direction `to`.
+    /// Rotate `v` by the inverse (conjugate) of this unit quaternion.
     #[inline]
-    pub fn from_rotation_arc(from: Vec3, to: Vec3) -> Self {
-        let r = (from.length_sq() * to.length_sq()).sqrt();
-        if r < EPSILON {
-            return Self::IDENTITY;
-        }
-        let d = from.dot(to);
-        if d <= -r * (1.0 - 1e-6) {
-            let ortho = if from.x.abs() > 0.1 * from.length() {
-                from.cross(Vec3::Y)
-            } else {
-                from.cross(Vec3::X)
-            };
-            let n = ortho.normalize_or_zero();
-            return Self::new(n.x, n.y, n.z, 0.0);
-        }
-        if d >= r * (1.0 - 1e-6) {
-            return Self::IDENTITY;
-        }
-        let c = from.cross(to);
-        Self::new(c.x, c.y, c.z, r + d).normalize()
-    }
-
-    /// Alias for [`Self::rotate`] matching `glam`/`glamx` naming.
-    #[inline]
-    pub fn mul_vec3(self, v: Vec3) -> Vec3 {
-        self.rotate(v)
+    pub fn inverse_transform_vector(self, v: Vec3) -> Vec3 {
+        self.conjugate().rotate(v)
     }
 
     pub fn is_normalized(self) -> bool { (self.length_sq() - 1.0).abs() <= 2e-4 }
@@ -259,11 +224,6 @@ impl Sub for Quat {
 impl Mul<f32> for Quat {
     type Output = Self;
     #[inline] fn mul(self,s:f32)->Self{Self::new(self.x*s,self.y*s,self.z*s,self.w*s)}
-}
-
-impl Mul<Vec3> for Quat {
-    type Output = Vec3;
-    #[inline] fn mul(self, v: Vec3) -> Vec3 { self.rotate(v) }
 }
 
 impl PartialEq for Quat {

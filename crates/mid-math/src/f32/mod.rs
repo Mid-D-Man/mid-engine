@@ -8,12 +8,20 @@ pub mod affine2;
 pub mod affine3;
 pub mod dual_quat;
 pub mod mat4_projection;
+pub mod rot2;
+pub mod pose2;
+pub mod pose3;
+pub mod eigen;
 
 pub use vec2::Vec2;
 pub use mat3::Mat3;
 pub use affine2::Affine2;
 pub use affine3::Affine3;
 pub use dual_quat::DualQuat;
+pub use rot2::Rot2;
+pub use pose2::Pose2;
+pub use pose3::Pose3;
+pub use eigen::{SymmetricEigen2, SymmetricEigen3};
 
 pub(crate) mod scalar;
 

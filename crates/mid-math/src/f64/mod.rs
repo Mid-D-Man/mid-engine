@@ -9,6 +9,10 @@ pub mod dmat4;
 pub mod daffine2;
 pub mod daffine3;
 pub mod ddual_quat;
+pub mod drot2;
+pub mod dpose2;
+pub mod dpose3;
+pub mod deigen;
 
 // ── Always-scalar types (no SIMD variant) ─────────────────────────────────────
 //
@@ -25,6 +29,10 @@ pub use dmat4::DMat4;
 pub use daffine2::DAffine2;
 pub use daffine3::DAffine3;
 pub use ddual_quat::DDualQuat;
+pub use drot2::DRot2;
+pub use dpose2::DPose2;
+pub use dpose3::DPose3;
+pub use deigen::{DSymmetricEigen2, DSymmetricEigen3};
 pub use dvec2::DEPSILON;
 
 // ── Portable SIMD (coresimd) ───────────────────────────────────────────────────

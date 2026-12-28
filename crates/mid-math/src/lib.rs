@@ -138,6 +138,7 @@ pub use f32::Mat3;
 pub use f32::Affine2;
 pub use f32::Affine3;
 pub use f32::DualQuat;
+pub use f32::{Rot2, Pose2, Pose3, SymmetricEigen2, SymmetricEigen3};
 
 // Platform dispatch: SSE2 → NEON → WASM → coresimd → scalar
 //
@@ -194,6 +195,8 @@ pub use f64::{
     DMat2, DMat3, DMat4,
     DAffine2, DAffine3,
     DDualQuat,
+    DRot2, DPose2, DPose3,
+    DSymmetricEigen2, DSymmetricEigen3,
     DEPSILON,
 };
 
