@@ -54,12 +54,14 @@ impl From<Cf32x8> for f32x8  { #[inline(always)] fn from(c: Cf32x8) -> Self { f3
 pub struct CVec3x8 { pub v: [CVec3; 8] }
 impl From<Vec3x8> for CVec3x8 {
     #[inline(always)]
-    fn from(w: Vec3x8) -> Self { Self { v: w.to_array().map(CVec3::from) } }
+    // Vec3x8's lanes are the SSE2 Vec3 on x86, which is not `crate::Vec3`
+    // under `force-scalar`, so the fields are copied by name.
+    fn from(w: Vec3x8) -> Self { Self { v: w.to_array().map(|v| CVec3::new(v.x, v.y, v.z)) } }
 }
 impl From<CVec3x8> for Vec3x8 {
     #[inline(always)]
     fn from(c: CVec3x8) -> Self {
-        let arr: [crate::Vec3; 8] = c.v.map(crate::Vec3::from);
+        let arr = c.v.map(|v| crate::f32::sse2::Vec3::new(v.x, v.y, v.z));
         Vec3x8::from_slice(&arr)
     }
 }
@@ -87,7 +89,7 @@ impl From<CVec3x8> for Vec3x8 {
 // ═══════════════════════════════════════════════════════════════════════════
 
 #[no_mangle] pub extern "C" fn mid_vec3x8_new(v0:CVec3,v1:CVec3,v2:CVec3,v3:CVec3,v4:CVec3,v5:CVec3,v6:CVec3,v7:CVec3)->CVec3x8{CVec3x8{v:[v0,v1,v2,v3,v4,v5,v6,v7]}}
-#[no_mangle] pub extern "C" fn mid_vec3x8_splat(v:CVec3)->CVec3x8{Vec3x8::splat(crate::Vec3::from(v)).into()}
+#[no_mangle] pub extern "C" fn mid_vec3x8_splat(v:CVec3)->CVec3x8{Vec3x8::splat(crate::f32::sse2::Vec3::new(v.x, v.y, v.z)).into()}
 #[no_mangle] pub extern "C" fn mid_vec3x8_add(a:CVec3x8,b:CVec3x8)->CVec3x8{(Vec3x8::from(a)+Vec3x8::from(b)).into()}
 #[no_mangle] pub extern "C" fn mid_vec3x8_sub(a:CVec3x8,b:CVec3x8)->CVec3x8{(Vec3x8::from(a)-Vec3x8::from(b)).into()}
 #[no_mangle] pub extern "C" fn mid_vec3x8_dot(a:CVec3x8,b:CVec3x8)->Cf32x8{Vec3x8::from(a).dot(Vec3x8::from(b)).into()}
