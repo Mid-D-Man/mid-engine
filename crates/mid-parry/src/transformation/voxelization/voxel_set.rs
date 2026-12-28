@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): removed `MatExt` import (inherent `symmetric_eigen` on `mid_math::Mat3`, Math Step 4).
 // Rust port, with modifications, of https://github.com/kmammou/v-hacd/blob/master/src/VHACD_Lib/src/vhacdVolume.cpp
 // By Khaled Mamou
 //
@@ -18,7 +19,7 @@
 
 use super::{FillMode, VoxelizedVolume};
 use crate::bounding_volume::Aabb;
-use crate::math::{ivect_to_vect, MatExt, VectorExt};
+use crate::math::{ivect_to_vect, VectorExt};
 use crate::math::{IVector, Matrix, Real, Vector, DIM};
 use crate::transformation::vhacd::CutPlane;
 use alloc::sync::Arc;

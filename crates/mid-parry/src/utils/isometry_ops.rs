@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): switched 2D `Rot2::to_mat` call to `to_mat2` (Math Step 4).
 use crate::math::{Pose, Vector};
 
 /// Extra operations with isometries.
@@ -18,7 +19,7 @@ impl PoseOps for Pose {
         }
         #[cfg(feature = "dim2")]
         {
-            let rot_matrix = self.rotation.to_mat();
+            let rot_matrix = self.rotation.to_mat2();
             rot_matrix.abs() * v
         }
     }

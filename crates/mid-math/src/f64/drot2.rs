@@ -15,6 +15,12 @@ pub struct DRot2 {
 impl DRot2 {
     pub const IDENTITY: Self = Self { cos: 1.0, sin: 0.0 };
 
+    /// Returns the identity 2D rotation.
+    #[inline]
+    pub const fn identity() -> Self {
+        Self::IDENTITY
+    }
+
     #[inline]
     pub fn from_angle(angle: f64) -> Self {
         let (sin, cos) = angle.sin_cos();
@@ -29,6 +35,27 @@ impl DRot2 {
     #[inline]
     pub fn inverse(self) -> Self {
         Self { cos: self.cos, sin: -self.sin }
+    }
+
+    /// Rotate a 2D vector by this rotation.
+    #[inline]
+    pub fn transform_vector(self, v: DVec2) -> DVec2 {
+        self.mul_vec2(v)
+    }
+
+    /// Rotate a 2D vector by the inverse of this rotation.
+    #[inline]
+    pub fn inverse_transform_vector(self, v: DVec2) -> DVec2 {
+        self.inverse().mul_vec2(v)
+    }
+
+    /// Component-wise linear interpolation (unnormalized).
+    #[inline]
+    pub fn lerp(self, rhs: Self, s: f64) -> Self {
+        Self {
+            cos: self.cos + (rhs.cos - self.cos) * s,
+            sin: self.sin + (rhs.sin - self.sin) * s,
+        }
     }
 
     #[inline]
@@ -47,6 +74,12 @@ impl DRot2 {
     #[inline]
     pub fn to_mat2(self) -> DMat2 {
         DMat2::from_cols(DVec2::new(self.cos, self.sin), DVec2::new(-self.sin, self.cos))
+    }
+
+    /// Build a 2D rotation from the first column of a 2×2 rotation matrix.
+    #[inline]
+    pub fn from_matrix_unchecked(m: DMat2) -> Self {
+        Self { cos: m.x_axis.x, sin: m.x_axis.y }.normalize()
     }
 
     #[inline]

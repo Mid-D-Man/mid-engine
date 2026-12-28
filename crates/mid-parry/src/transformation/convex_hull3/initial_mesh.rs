@@ -1,5 +1,6 @@
+// Modified by Mid Engine (Apache-2.0): removed `MatExt` import and used `eigvec.col(i)` for `mid_math::Mat3` (Math Step 4).
 use super::{ConvexHullError, TriangleFacet};
-use crate::math::{MatExt, Vector2, Vector3};
+use crate::math::{Vector2, Vector3};
 use crate::shape::Triangle;
 use crate::transformation;
 use crate::transformation::convex_hull_utils::support_point_id;
@@ -60,9 +61,9 @@ pub fn try_get_initial_mesh(
     }
 
     let mut eigpairs = [
-        (eigvec.x_axis, eigval[0]),
-        (eigvec.y_axis, eigval[1]),
-        (eigvec.z_axis, eigval[2]),
+        (eigvec.col(0), eigval[0]),
+        (eigvec.col(1), eigval[1]),
+        (eigvec.col(2), eigval[2]),
     ];
 
     /*

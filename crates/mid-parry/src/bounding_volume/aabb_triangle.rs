@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): switched `from_euler` call to `mid_math::{QuatExt, EulerRot}` (Math Step 4).
 use crate::{
     bounding_volume::Aabb,
     math::{Pose, Vector},
@@ -50,7 +51,7 @@ mod test {
 
         let m = Pose::from_parts(
             Vector::new(-0.2, 5.0, 0.2),
-            Rotation::from_euler(glamx::EulerRot::XYZ, 0.0, FRAC_PI_2 as Real, 0.0),
+            <Rotation as mid_math::QuatExt>::from_euler(mid_math::EulerRot::XYZ, 0.0, FRAC_PI_2 as Real, 0.0),
         );
 
         assert_eq!(t.aabb(&m), support_map_aabb(&m, &t));

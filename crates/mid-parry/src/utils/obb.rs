@@ -1,4 +1,5 @@
-use crate::math::{MatExt, Pose, Real, Rotation, Vector, VectorExt, DIM};
+// Modified by Mid Engine (Apache-2.0): removed `MatExt` import (inherent `symmetric_eigen` on `mid_math::Mat3`, Math Step 4).
+use crate::math::{Pose, Real, Rotation, Vector, VectorExt, DIM};
 use crate::shape::Cuboid;
 
 /// Computes an oriented bounding box for the given set of points.

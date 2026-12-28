@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced `glamx::{Vec2, DVec2}` with `mid_math` (Math Step 4).
 //! Axis Aligned Bounding Box.
 
 use crate::bounding_volume::{BoundingSphere, BoundingVolume};
@@ -901,9 +902,9 @@ impl Aabb {
         let tangents = axis.orthonormal_basis();
         let dpos = point - spiral_center;
         #[cfg(feature = "f32")]
-        let spiral_point = glamx::Vec2::new(dpos.dot(tangents[0]), dpos.dot(tangents[1]));
+        let spiral_point = mid_math::Vec2::new(dpos.dot(tangents[0]), dpos.dot(tangents[1]));
         #[cfg(feature = "f64")]
-        let spiral_point = glamx::DVec2::new(dpos.dot(tangents[0]), dpos.dot(tangents[1]));
+        let spiral_point = mid_math::DVec2::new(dpos.dot(tangents[0]), dpos.dot(tangents[1]));
         let mut distance_fn = SpiralPlaneDistance {
             spiral_center,
             tangents,

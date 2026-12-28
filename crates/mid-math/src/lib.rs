@@ -36,6 +36,8 @@ mod features;
 mod const_bits;
 pub mod f32;
 pub mod f64;
+#[cfg(feature = "approx")]
+mod approx_impl;
 // C-ABI exports, ~1,300+ #[no_mangle] extern "C" functions as of this
 // pass -- behind the `ffi` feature (Cargo.toml), off by default. See
 // that feature's own comment for why.

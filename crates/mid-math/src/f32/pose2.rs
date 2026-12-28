@@ -23,6 +23,12 @@ impl Pose2 {
         Self::IDENTITY
     }
 
+    /// Construct a 2D pose from a translation and rotation angle (radians).
+    #[inline]
+    pub fn new(translation: Vec2, angle: f32) -> Self {
+        Self { translation, rotation: Rot2::from_angle(angle) }
+    }
+
     #[inline]
     pub fn from_parts(translation: Vec2, rotation: Rot2) -> Self {
         Self { translation, rotation }
@@ -72,6 +78,12 @@ impl Pose2 {
         self.rotation.inverse().mul_vec2(v)
     }
 
+    /// Computes `self.inverse() * rhs`.
+    #[inline]
+    pub fn inv_mul(&self, rhs: &Self) -> Self {
+        self.inverse().mul_pose(*rhs)
+    }
+
     #[inline]
     pub fn mul_pose(self, rhs: Self) -> Self {
         Self {
@@ -103,10 +115,50 @@ impl Mul<Vec2> for &Pose2 {
     }
 }
 
+impl Mul<&Vec2> for Pose2 {
+    type Output = Vec2;
+    #[inline]
+    fn mul(self, p: &Vec2) -> Vec2 {
+        self.transform_point(*p)
+    }
+}
+
+impl Mul<&Vec2> for &Pose2 {
+    type Output = Vec2;
+    #[inline]
+    fn mul(self, p: &Vec2) -> Vec2 {
+        self.transform_point(*p)
+    }
+}
+
 impl Mul<Pose2> for Pose2 {
     type Output = Pose2;
     #[inline]
     fn mul(self, rhs: Pose2) -> Pose2 {
         self.mul_pose(rhs)
+    }
+}
+
+impl Mul<&Pose2> for Pose2 {
+    type Output = Pose2;
+    #[inline]
+    fn mul(self, rhs: &Pose2) -> Pose2 {
+        self.mul_pose(*rhs)
+    }
+}
+
+impl Mul<Pose2> for &Pose2 {
+    type Output = Pose2;
+    #[inline]
+    fn mul(self, rhs: Pose2) -> Pose2 {
+        self.mul_pose(rhs)
+    }
+}
+
+impl Mul<&Pose2> for &Pose2 {
+    type Output = Pose2;
+    #[inline]
+    fn mul(self, rhs: &Pose2) -> Pose2 {
+        self.mul_pose(*rhs)
     }
 }

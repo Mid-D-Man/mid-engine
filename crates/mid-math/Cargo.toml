@@ -38,6 +38,9 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 # files), `#![no_std]`, and its only dependency is `serde` (optional, off by
 # default) — negligible dependency-tree cost either way.
 mint = { version = "0.5", optional = true, default-features = false }
+# Optional approx trait implementations (AbsDiffEq / RelativeEq) for mid-math
+# vectors, quaternions, matrices, rotations, and poses (used by mid-parry).
+approx = { version = "0.5", optional = true, default-features = false }
 
 [dev-dependencies]
 # Bumped 0.28 -> 0.33 (2026-07-16): 0.28 was ~5 minor releases stale, meaning
@@ -166,6 +169,7 @@ coresimd     = []
 force-scalar = []
 # Enable interoperation with the real mint crate's Vector/Point/Quaternion/Matrix types.
 mint         = ["dep:mint"]
+approx       = ["dep:approx"]
 # Compile ffi/ -- C-ABI #[no_mangle] exports for essentially every type
 # in this crate (well over 1,300 functions as of this pass, counted
 # directly via `pub extern "C" fn` across every ffi/*.rs file -- an

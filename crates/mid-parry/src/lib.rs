@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): removed `pub extern crate glamx;` re-export (Math Step 4).
 /*!
 parry
 ========
@@ -60,7 +61,6 @@ extern crate approx;
 extern crate num_traits as num;
 
 pub extern crate either;
-pub extern crate glamx;
 pub extern crate simba;
 
 #[macro_use]

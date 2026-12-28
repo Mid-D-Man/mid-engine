@@ -24,6 +24,10 @@ impl Quat {
     /// Zero quaternion — not a valid rotation, used for DualQuat dual part.
     pub const ZERO: Self     = Self { x:0.0, y:0.0, z:0.0, w:0.0 };
 
+    /// Returns the identity quaternion.
+    #[inline]
+    pub const fn identity() -> Self { Self::IDENTITY }
+
     #[inline(always)]
     pub fn new(x:f32, y:f32, z:f32, w:f32) -> Self { Self{x,y,z,w} }
 
@@ -233,6 +237,12 @@ impl Quat {
             let angle = 2.0 * sin_half.atan2(q.w);
             v * (angle / sin_half)
         }
+    }
+
+    /// Rotate `v` by this unit quaternion (alias for [`Self::rotate`]).
+    #[inline]
+    pub fn transform_vector(self, v: Vec3) -> Vec3 {
+        self.rotate(v)
     }
 
     /// Rotate `v` by the inverse (conjugate) of this unit quaternion.

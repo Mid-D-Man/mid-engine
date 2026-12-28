@@ -76,6 +76,12 @@ impl Pose3 {
         self.rotation.conjugate().rotate(v)
     }
 
+    /// Computes `self.inverse() * rhs`.
+    #[inline]
+    pub fn inv_mul(&self, rhs: &Self) -> Self {
+        self.inverse().mul_pose(*rhs)
+    }
+
     #[inline]
     pub fn mul_pose(self, rhs: Self) -> Self {
         Self {
@@ -107,10 +113,50 @@ impl Mul<Vec3> for &Pose3 {
     }
 }
 
+impl Mul<&Vec3> for Pose3 {
+    type Output = Vec3;
+    #[inline]
+    fn mul(self, p: &Vec3) -> Vec3 {
+        self.transform_point(*p)
+    }
+}
+
+impl Mul<&Vec3> for &Pose3 {
+    type Output = Vec3;
+    #[inline]
+    fn mul(self, p: &Vec3) -> Vec3 {
+        self.transform_point(*p)
+    }
+}
+
 impl Mul<Pose3> for Pose3 {
     type Output = Pose3;
     #[inline]
     fn mul(self, rhs: Pose3) -> Pose3 {
         self.mul_pose(rhs)
+    }
+}
+
+impl Mul<&Pose3> for Pose3 {
+    type Output = Pose3;
+    #[inline]
+    fn mul(self, rhs: &Pose3) -> Pose3 {
+        self.mul_pose(*rhs)
+    }
+}
+
+impl Mul<Pose3> for &Pose3 {
+    type Output = Pose3;
+    #[inline]
+    fn mul(self, rhs: Pose3) -> Pose3 {
+        self.mul_pose(rhs)
+    }
+}
+
+impl Mul<&Pose3> for &Pose3 {
+    type Output = Pose3;
+    #[inline]
+    fn mul(self, rhs: &Pose3) -> Pose3 {
+        self.mul_pose(*rhs)
     }
 }

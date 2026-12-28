@@ -53,6 +53,10 @@ impl Quat {
     pub const IDENTITY: Self = unsafe { UnionCast { f: [0.0, 0.0, 0.0, 1.0] }.v };
     pub const ZERO: Self     = unsafe { UnionCast { f: [0.0; 4] }.v };
 
+    /// Returns the identity quaternion.
+    #[inline]
+    pub const fn identity() -> Self { Self::IDENTITY }
+
     // ── Constructors ──────────────────────────────────────────────────────────
 
     #[inline(always)]
@@ -317,6 +321,12 @@ impl Quat {
             let angle = 2.0 * sin_half.atan2(q.w);
             v * (angle / sin_half)
         }
+    }
+
+    /// Rotate `v` by this unit quaternion (alias for [`Self::rotate`]).
+    #[inline]
+    pub fn transform_vector(self, v: Vec3) -> Vec3 {
+        self.rotate(v)
     }
 
     /// Rotate `v` by the inverse (conjugate) of this unit quaternion.

@@ -1,12 +1,8 @@
-// Modified by Mid Engine (Apache-2.0): re-export `SymmetricEigen2` from `mid_math_seam` under `std`.
-//! Re-export of `SymmetricEigen2` from `mid_math_seam` (with `glamx` fallback for `no_std`).
+// Modified by Mid Engine (Apache-2.0): re-export `SymmetricEigen2` directly from `mid_math` (Math Step 4).
+//! Re-export of `SymmetricEigen2` from `mid_math`.
 
-#[cfg(all(feature = "f32", feature = "std"))]
-pub use crate::math::mid_math_seam::SymmetricEigen2;
-#[cfg(all(feature = "f32", not(feature = "std")))]
-pub use glamx::SymmetricEigen2;
+#[cfg(feature = "f32")]
+pub use mid_math::SymmetricEigen2;
 
-#[cfg(all(feature = "f64", feature = "std"))]
-pub use crate::math::mid_math_seam::DSymmetricEigen2 as SymmetricEigen2;
-#[cfg(all(feature = "f64", not(feature = "std")))]
-pub use glamx::DSymmetricEigen2 as SymmetricEigen2;
+#[cfg(feature = "f64")]
+pub use mid_math::DSymmetricEigen2 as SymmetricEigen2;

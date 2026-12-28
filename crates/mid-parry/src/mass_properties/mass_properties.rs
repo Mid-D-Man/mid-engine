@@ -1,6 +1,7 @@
+// Modified by Mid Engine (Apache-2.0): removed `MatExt` import and scaled `lhs.cols` directly for `mid_math::Mat3` (Math Step 4).
 use crate::math::{AngVector, AngularInertia, Pose, Real, Rotation, Vector};
 #[cfg(feature = "dim3")]
-use crate::math::{MatExt, Matrix, VectorExt};
+use crate::math::{Matrix, VectorExt};
 use crate::utils;
 use core::ops::{Add, AddAssign, Sub, SubAssign};
 use num::Zero;
@@ -261,9 +262,11 @@ impl MassProperties {
         if self.inv_principal_inertia != Vector::ZERO {
             let mut lhs = Matrix::from_quat(rot * self.principal_inertia_local_frame);
             let rhs = lhs.transpose();
-            lhs.x_axis *= self.inv_principal_inertia.x;
-            lhs.y_axis *= self.inv_principal_inertia.y;
-            lhs.z_axis *= self.inv_principal_inertia.z;
+            for r in 0..3 {
+                lhs.cols[0][r] *= self.inv_principal_inertia.x;
+                lhs.cols[1][r] *= self.inv_principal_inertia.y;
+                lhs.cols[2][r] *= self.inv_principal_inertia.z;
+            }
             let inertia = lhs * rhs;
             AngularInertia::from_sdp_matrix(inertia)
         } else {

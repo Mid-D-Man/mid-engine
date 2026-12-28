@@ -15,6 +15,12 @@ pub struct Rot2 {
 impl Rot2 {
     pub const IDENTITY: Self = Self { cos: 1.0, sin: 0.0 };
 
+    /// Returns the identity 2D rotation.
+    #[inline]
+    pub const fn identity() -> Self {
+        Self::IDENTITY
+    }
+
     #[inline]
     pub fn from_angle(angle: f32) -> Self {
         let (sin, cos) = angle.sin_cos();
@@ -29,6 +35,27 @@ impl Rot2 {
     #[inline]
     pub fn inverse(self) -> Self {
         Self { cos: self.cos, sin: -self.sin }
+    }
+
+    /// Rotate a 2D vector by this rotation.
+    #[inline]
+    pub fn transform_vector(self, v: Vec2) -> Vec2 {
+        self.mul_vec2(v)
+    }
+
+    /// Rotate a 2D vector by the inverse of this rotation.
+    #[inline]
+    pub fn inverse_transform_vector(self, v: Vec2) -> Vec2 {
+        self.inverse().mul_vec2(v)
+    }
+
+    /// Component-wise linear interpolation (unnormalized).
+    #[inline]
+    pub fn lerp(self, rhs: Self, s: f32) -> Self {
+        Self {
+            cos: self.cos + (rhs.cos - self.cos) * s,
+            sin: self.sin + (rhs.sin - self.sin) * s,
+        }
     }
 
     #[inline]

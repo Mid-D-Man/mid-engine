@@ -1,5 +1,5 @@
-// Modified by Mid Engine (Apache-2.0): expose `mid_math_seam` under `std` for incremental `glamx` -> `mid-math` migration.
-//! Math types and utilities for parry, wrapping glam types.
+// Modified by Mid Engine (Apache-2.0): switched math re-exports from `glamx` to `mid_math` (Math Step 4).
+//! Math types and utilities for mid-parry, backed by `mid-math`.
 
 #[cfg(feature = "std")]
 pub mod mid_math_seam;
@@ -25,22 +25,22 @@ pub use vector_ext::*;
 // Re-export SIMD types from parent module
 pub use crate::simd::*;
 
-// Re-export types from glamx based on precision
+// Re-export math types from mid-math based on precision
 #[cfg(feature = "f64")]
-pub use glamx::{
-    DPose2 as Pose2, DPose3 as Pose3, DRot2 as Rot2, DRot3 as Rot3,
-    DSymmetricEigen2 as SymmetricEigen2, DSymmetricEigen3 as SymmetricEigen3, MatExt,
+pub use mid_math::{
+    DPose2 as Pose2, DPose3 as Pose3, DQuat as Rot3, DRot2 as Rot2,
+    DSymmetricEigen2 as SymmetricEigen2, DSymmetricEigen3 as SymmetricEigen3,
 };
 #[cfg(feature = "f32")]
-pub use glamx::{MatExt, Pose2, Pose3, Rot2, Rot3, SymmetricEigen2, SymmetricEigen3};
+pub use mid_math::{Pose2, Pose3, Quat as Rot3, Rot2, SymmetricEigen2, SymmetricEigen3};
 
-// Re-export glam types used directly
+// Re-export vector and matrix types from mid-math
 #[cfg(feature = "f64")]
-pub use glamx::{
+pub use mid_math::{
     DMat2 as Mat2, DMat3 as Mat3, DVec2 as Vec2, DVec3 as Vec3, DVec3 as Vec3A, DVec4 as Vec4,
 };
 #[cfg(feature = "f32")]
-pub use glamx::{Mat2, Mat3, Vec2, Vec3, Vec3A, Vec4};
+pub use mid_math::{Mat2, Mat3, Vec2, Vec3, Vec3 as Vec3A, Vec4};
 
 /// The default tolerance used for geometric operations.
 pub const DEFAULT_EPSILON: Real = Real::EPSILON;
@@ -63,7 +63,7 @@ pub const TWO_DIM: usize = DIM * 2;
 mod dim3_types {
     use super::*;
     #[cfg(feature = "f64")]
-    use glamx::{DMat3, DVec3};
+    use mid_math::{DMat3, DVec3};
 
     /// The vector type.
     #[cfg(feature = "f32")]
@@ -74,10 +74,10 @@ mod dim3_types {
 
     /// The integer vector type.
     #[cfg(feature = "f32")]
-    pub type IVector = glamx::IVec3;
+    pub type IVector = mid_math::IVec3;
     /// The integer vector type.
     #[cfg(feature = "f64")]
-    pub type IVector = glamx::I64Vec3;
+    pub type IVector = mid_math::I64Vec3;
 
     /// The angular vector type.
     #[cfg(feature = "f32")]
@@ -138,7 +138,7 @@ mod dim3_types {
     pub type SymmetricEigen = SymmetricEigen3;
     /// The result of eigendecomposition of a symmetric matrix.
     #[cfg(feature = "f64")]
-    pub type SymmetricEigen = glamx::DSymmetricEigen3;
+    pub type SymmetricEigen = mid_math::DSymmetricEigen3;
 }
 
 #[cfg(feature = "dim3")]
@@ -150,7 +150,7 @@ pub use dim3_types::*;
 mod dim2_types {
     use super::*;
     #[cfg(feature = "f64")]
-    use glamx::{DMat2, DVec2, DVec3};
+    use mid_math::{DMat2, DVec2, DVec3};
 
     /// The vector type.
     #[cfg(feature = "f32")]
@@ -161,10 +161,10 @@ mod dim2_types {
 
     /// The integer vector type.
     #[cfg(feature = "f32")]
-    pub type IVector = glamx::IVec2;
+    pub type IVector = mid_math::IVec2;
     /// The integer vector type.
     #[cfg(feature = "f64")]
-    pub type IVector = glamx::I64Vec2;
+    pub type IVector = mid_math::I64Vec2;
 
     /// The angular vector type (scalar for 2D).
     pub type AngVector = Real;
@@ -213,7 +213,7 @@ mod dim2_types {
     pub type SymmetricEigen = SymmetricEigen2;
     /// The result of eigendecomposition of a symmetric matrix.
     #[cfg(feature = "f64")]
-    pub type SymmetricEigen = glamx::DSymmetricEigen2;
+    pub type SymmetricEigen = mid_math::DSymmetricEigen2;
 }
 
 #[cfg(feature = "dim2")]

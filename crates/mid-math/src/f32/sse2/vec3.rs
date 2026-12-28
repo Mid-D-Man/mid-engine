@@ -162,6 +162,9 @@ impl Vec3 {
     #[inline] pub fn max(self, rhs: Self) -> Self { Self(unsafe { _mm_max_ps(self.0, rhs.0) }) }
     #[inline] pub fn clamp(self, lo: Self, hi: Self) -> Self { self.max(lo).min(hi) }
     #[inline] pub fn abs(self) -> Self { Self(unsafe { m128_abs(self.0) }) }
+    #[inline(always)] pub fn floor(self) -> Self { Self::new(self.x.floor(), self.y.floor(), self.z.floor()) }
+    #[inline(always)] pub fn ceil(self)  -> Self { Self::new(self.x.ceil(),  self.y.ceil(),  self.z.ceil()) }
+    #[inline(always)] pub fn round(self) -> Self { Self::new(self.x.round(), self.y.round(), self.z.round()) }
     /// Minimum of lanes `x`, `y`, `z` (padding lane 3 is ignored so this is
     /// safe on `BvhNodeSimd` values transmuted from `mid_parry::partitioning::BvhNode`).
     #[inline(always)] pub fn min_element(self) -> f32 { self.x.min(self.y).min(self.z) }
