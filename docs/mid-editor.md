@@ -44,8 +44,9 @@ Set `run_tests` to `off` to go straight to the APK.
   window with a gap between them, in the colors of the flecs explorer ("The look", under `editor.rs`), and a status bar runs along
   the bottom: a tag with the entity count, the version, and a tag saying whether the editor is editing or playing.
 - The viewport. 3D: a perspective grid and twelve colored wireframe cubes; one finger orbits, two
-  fingers zoom and pan, a tap selects a cube (yellow outline). 2D: a top-down orthographic view of
-  the same scene. Frame statistics sit in the corner.
+  fingers zoom and pan, a tap selects a cube (yellow outline). 2D: an orthographic view of the same
+  scene along one axis, from the top to begin with. The axis gizmo in the top right corner shows which
+  way the view faces and changes it. Frame statistics sit in the corner.
 - A tab strip and a panel: **Hierarchy** (the world's entity tree, children indented under their
   parent; tap a row to select; drag up or down in the panel to scroll), **Inspector** (the selected
   entity's name and number, then each of its components and their fields, read through reflection,
@@ -163,7 +164,12 @@ All proposals, for the maintainer to confirm or change.
   The Unity half (scene and game views, play controls, component foldouts) points the same way:
   folds, editing and a rail are the next steps for the panels, and they wait for `mid-ui` to have
   text, events and widgets (roadmap U1 to U3) rather than being hand-drawn here.
-- **2D is a top-down orthographic view of the ground plane.** There are no 2D nodes yet.
+- **The world is right handed with y up** (x right, y up, z towards the viewer from the front). This is what `mid-geom`,
+  `mid-physics`'s gravity and `look_at_rh` assume, and what Godot and Bevy use; Unity has the same x and y with z the other way
+  round (left handed). It is not a setting.
+- **Which plane the 2D view shows is a setting of the view** (2026-12-28), changed on the gizmo: top (x and z, the default),
+  front (x and y, what Unity, Godot and Bevy mean by 2D) and the other four. Nothing outside the viewport depends on it. Whether
+  front should become the default is open. There are no 2D nodes yet.
 - **No Gradle, no Java.** `android:hasCode="false"`, a `NativeActivity`, and the APK assembled with
   `aapt`, `zipalign` and `apksigner`.
 
@@ -411,7 +417,9 @@ value alone. A field whose entity dies is forgotten.
 ### `camera.rs`
 
 **What it does:** the cameras. `Orbit` (yaw, pitch, distance, target) turns, zooms and pans along the
-ground. `Ortho` is the top-down 2D camera. `Perspective` projects a world point or line to the screen,
+ground. `Ortho` is the 2D camera, which looks along an axis; `axis_view` gives the screen's right and up for each of the six
+ends, and a 3D camera snapped with `Orbit::look_from` agrees with it. A view straight up or down stops 0.001 rad short of the
+pole, where the camera still knows which way is up. `Perspective` projects a world point or line to the screen,
 cutting a line at the near plane. `Area` is a screen rectangle.
 
 **Decisions:** the view matrix comes from `mid-math`'s `Mat4::look_at_rh` and `transform_point`.
@@ -426,7 +434,12 @@ cutting a line at the near plane. `Area` is a screen rectangle.
 boxes and the selection into a paint list; `pick` finds the nearest box under a touch and returns
 its `Entity`; `drag` and `pinch` move the active camera. It reads `Drawable`s from the world, so a
 box is drawn with its full composed transform (scale and turn included); the 2D view draws each box
-as an axis-aligned rectangle of its world extents.
+as an axis-aligned rectangle of its world extents, and a capsule seen from the side with round ends.
+
+**The axis gizmo** (2026-12-28, after the one in `mxross-canvas`): `mid_ui::AxisGizmo` places a ball for each end of each axis as
+the camera sees them; solid unless behind the middle, a ring then. A tap on a ball looks from that end, again from the other
+(`Viewport::look_from`); in 3D a drag on it turns the camera. The editor paints it in the viewport's corner and takes its touches,
+so nothing behind it is picked.
 
 **Decisions:**
 - Cubes behind the camera, past 300 units or off screen are skipped, and a cube smaller than a few
@@ -848,6 +861,10 @@ with `paint-cpu-mdix` passes. The host self-test was not re-run here (no paint c
 `mid-editor` passes 265 tests with `mdix`, `mid-editor-ffi` 12 with `paint-cpu-mdix`. The host self-test
 passes on both paint paths. The Android branch of the host was only type checked, against a stub of the
 glue header. Not run on CI or the phone.
+
+**Axis gizmo** (2026-12-28, on main `8b7456a`, beside the prefab work): `mid-editor`, `mid-ui`, `mid-editor-ffi` and
+`mid-paint-cpu` pass, 609 tests; all seven golden scenes re-pinned because the gizmo is in every viewport, the 2D one identical
+under wasm32 in node. Not run on CI or the phone, and the host self-test was not re-run here.
 
 ## CI and Workflows
 

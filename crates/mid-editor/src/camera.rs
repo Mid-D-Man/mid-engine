@@ -5,6 +5,35 @@
 //! The viewport cameras and their projection onto the screen.
 
 use mid_math::f32::{Mat4, Vec3};
+use mid_ui::GizmoAxis;
+
+/// Screen right, screen up and the viewing direction, as unit vectors of the
+/// world.
+pub type Basis = ([f32; 3], [f32; 3], [f32; 3]);
+
+/// The basis of a camera looking from the end `from` of an axis. The world is
+/// right handed with y up: from the front (+z), x is right and z comes towards
+/// the viewer; from the top (+y), z runs down the screen.
+pub fn axis_view(from: GizmoAxis) -> Basis {
+    const X: [f32; 3] = [1.0, 0.0, 0.0];
+    const Y: [f32; 3] = [0.0, 1.0, 0.0];
+    const Z: [f32; 3] = [0.0, 0.0, 1.0];
+    const NX: [f32; 3] = [-1.0, 0.0, 0.0];
+    const NY: [f32; 3] = [0.0, -1.0, 0.0];
+    const NZ: [f32; 3] = [0.0, 0.0, -1.0];
+    match from {
+        GizmoAxis::PosX => (NZ, Y, NX),
+        GizmoAxis::NegX => (Z, Y, X),
+        GizmoAxis::PosY => (X, NZ, NY),
+        GizmoAxis::NegY => (X, Z, Y),
+        GizmoAxis::PosZ => (X, Y, NZ),
+        GizmoAxis::NegZ => (NX, Y, Z),
+    }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
 
 /// A screen rectangle in pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -49,6 +78,9 @@ pub const FOV_Y: f32 = 1.0;
 /// Nearest distance drawn.
 pub const NEAR: f32 = 0.1;
 const PITCH_LIMIT: f32 = 1.5;
+/// The pitch of a view straight down or up: a hair short, where the camera
+/// still knows which way is up.
+const PITCH_POLE: f32 = std::f32::consts::FRAC_PI_2 - 0.001;
 
 impl Default for Orbit {
     fn default() -> Self {
@@ -73,6 +105,31 @@ impl Orbit {
     }
 
     /// Turns the camera by a drag of `dx`, `dy` pixels.
+    /// Which way the screen's right, up and the view itself point.
+    pub fn basis(&self) -> Basis {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        // From the yaw and pitch, so that it holds straight down too.
+        let right = [cy, 0.0, -sy];
+        let up = [-sp * sy, cp, -sp * cy];
+        let forward = [-cp * sy, -sp, -cp * cy];
+        (right, up, forward)
+    }
+
+    /// Turns to look at the target from the end `from` of an axis.
+    pub fn look_from(&mut self, from: GizmoAxis) {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        (self.yaw, self.pitch) = match from {
+            GizmoAxis::PosZ => (0.0, 0.0),
+            GizmoAxis::NegZ => (PI, 0.0),
+            GizmoAxis::PosX => (FRAC_PI_2, 0.0),
+            GizmoAxis::NegX => (-FRAC_PI_2, 0.0),
+            GizmoAxis::PosY => (0.0, PITCH_POLE),
+            GizmoAxis::NegY => (0.0, -PITCH_POLE),
+        };
+    }
+
+    /// One finger moved: turns around the target.
     pub fn orbit(&mut self, dx: f32, dy: f32) {
         self.yaw -= dx * 0.006;
         self.pitch = (self.pitch + dy * 0.006).clamp(-PITCH_LIMIT, PITCH_LIMIT);
@@ -96,20 +153,24 @@ impl Orbit {
     }
 }
 
-/// A top-down orthographic camera over the ground plane (x to the right, z down).
+/// An orthographic camera looking along one axis. It starts looking down at
+/// the ground (x to the right, z down the screen).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ortho {
-    /// The ground point at the center of the screen.
-    pub center: [f32; 2],
+    /// The world point at the center of the screen.
+    pub center: [f32; 3],
     /// Pixels per world unit.
     pub scale: f32,
+    /// The end of the axis it looks from.
+    pub from: GizmoAxis,
 }
 
 impl Default for Ortho {
     fn default() -> Self {
         Self {
-            center: [0.0, 0.0],
+            center: [0.0, 0.0, 0.0],
             scale: 40.0,
+            from: GizmoAxis::PosY,
         }
     }
 }
@@ -124,16 +185,24 @@ impl Ortho {
 
     /// Slides the view by a drag of `dx`, `dy` pixels, the scene following the fingers.
     pub fn pan(&mut self, dx: f32, dy: f32) {
-        self.center[0] -= dx / self.scale;
-        self.center[1] -= dy / self.scale;
+        let (right, up, _) = axis_view(self.from);
+        for i in 0..3 {
+            self.center[i] += (up[i] * dy - right[i] * dx) / self.scale;
+        }
     }
 
-    /// A ground point to a screen point.
+    /// A world point to a screen point.
     pub fn project(&self, area: Area, p: [f32; 3]) -> [f32; 2] {
+        let (right, up, _) = axis_view(self.from);
+        let d = [
+            p[0] - self.center[0],
+            p[1] - self.center[1],
+            p[2] - self.center[2],
+        ];
         let c = area.center();
         [
-            c[0] + (p[0] - self.center[0]) * self.scale,
-            c[1] + (p[2] - self.center[1]) * self.scale,
+            c[0] + dot(d, right) * self.scale,
+            c[1] - dot(d, up) * self.scale,
         ]
     }
 }
@@ -381,13 +450,64 @@ mod tests {
         assert_eq!(c.project(AREA, [0.0, 0.0, 0.0]), [200.0, 250.0]);
         assert_eq!(c.project(AREA, [1.0, 9.0, 2.0]), [240.0, 330.0]);
         c.pan(40.0, 0.0);
-        assert_eq!(c.center, [-1.0, 0.0]);
+        assert_eq!(c.center, [-1.0, 0.0, 0.0]);
         c.zoom(2.0);
         assert_eq!(c.scale, 80.0);
         c.zoom(1.0e9);
         assert_eq!(c.scale, 600.0);
         c.zoom(f32::NAN);
         assert_eq!(c.scale, 600.0);
+    }
+
+    #[test]
+    fn a_snapped_orbit_and_the_axis_views_agree() {
+        let near = |a: [f32; 3], b: [f32; 3]| (0..3).all(|i| (a[i] - b[i]).abs() < 2e-3);
+        for from in GizmoAxis::ALL {
+            let mut o = Orbit::default();
+            o.look_from(from);
+            let (r, u, f) = o.basis();
+            let (wr, wu, wf) = axis_view(from);
+            assert!(
+                near(r, wr) && near(u, wu) && near(f, wf),
+                "{from:?} {r:?} {u:?} {f:?}"
+            );
+            // The eye is out along the axis, and the camera agrees with the
+            // projection about which way is right and up.
+            let eye = o.eye();
+            let out: [f32; 3] = from.direction();
+            assert!(dot(eye, out) > o.dist * 0.99, "{from:?} {eye:?}");
+            let cam = Perspective::new(&o, AREA);
+            let (mid, _) = cam.project(o.target).unwrap();
+            let (at_right, _) = cam.project(wr).unwrap();
+            let (at_up, _) = cam.project(wu).unwrap();
+            assert!(
+                at_right[0] > mid[0] + 1.0 && (at_right[1] - mid[1]).abs() < 1.0,
+                "{from:?}"
+            );
+            assert!(
+                at_up[1] < mid[1] - 1.0 && (at_up[0] - mid[0]).abs() < 1.0,
+                "{from:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_ortho_view_puts_its_right_to_the_right_and_its_up_up() {
+        for from in GizmoAxis::ALL {
+            let mut c = Ortho {
+                from,
+                ..Ortho::default()
+            };
+            let (r, u, _) = axis_view(from);
+            let mid = c.project(AREA, [0.0; 3]);
+            assert_eq!(c.project(AREA, r), [mid[0] + 40.0, mid[1]], "{from:?}");
+            assert_eq!(c.project(AREA, u), [mid[0], mid[1] - 40.0], "{from:?}");
+            // The scene follows the finger whichever way it looks.
+            c.pan(8.0, -12.0);
+            let moved = c.project(AREA, [0.0; 3]);
+            assert!((moved[0] - mid[0] - 8.0).abs() < 1e-4, "{from:?}");
+            assert!((moved[1] - mid[1] + 12.0).abs() < 1e-4, "{from:?}");
+        }
     }
 
     #[test]

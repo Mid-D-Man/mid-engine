@@ -1742,3 +1742,78 @@ fn an_added_sphere_falls_when_play_is_tapped_and_returns_on_edit() {
     tap_text(&mut e, "Edit");
     assert_eq!(e.world().position_of(id).unwrap(), start);
 }
+
+// ── the axis gizmo ───────────────────────────────────────────────────────────
+
+/// Taps the middle of the gizmo ball labelled `label`.
+fn tap_ball(e: &mut Editor, label: &str) {
+    let (x, y, size) = find_text(e, label).unwrap_or_else(|| panic!("no ball {label}"));
+    // The label is centred on its ball.
+    let w = label.len() as f32 * size * 0.5;
+    tap(e, x + w * 0.5, y + size * 0.5);
+}
+
+fn view_direction(e: &Editor) -> [f32; 3] {
+    e.viewport().view_basis().2
+}
+
+#[test]
+fn the_gizmo_shows_all_six_ends_in_the_corner_of_the_view() {
+    let e = editor(W, H);
+    let vp = e.areas().viewport;
+    for label in ["X", "-X", "Y", "-Y", "Z", "-Z"] {
+        let (x, y, size) = find_text(&e, label).unwrap_or_else(|| panic!("{label}"));
+        assert!(x > vp.x + vp.w * 0.6 && y < vp.y + vp.h * 0.4, "{label} at {x},{y}");
+        assert!(x + size <= vp.x + vp.w && y >= vp.y, "{label}");
+    }
+}
+
+#[test]
+fn a_tap_on_a_ball_looks_from_that_end_and_again_from_the_other() {
+    let mut e = editor(W, H);
+    tap_ball(&mut e, "Y");
+    assert!(view_direction(&e)[1] < -0.999, "{:?}", view_direction(&e));
+    assert_eq!(e.selected(), None, "nothing under the gizmo was picked");
+    tap_ball(&mut e, "-Y");
+    assert!(view_direction(&e)[1] > 0.999, "the same place: the other end");
+    tap_ball(&mut e, "X");
+    assert!(view_direction(&e)[0] < -0.999);
+    tap_text(&mut e, "Console");
+    assert!(texts(&e).iter().any(|s| s == "view from X"));
+}
+
+#[test]
+fn dragging_the_gizmo_turns_the_camera() {
+    let mut e = editor(W, H);
+    let (x, y, size) = find_text(&e, "Z").unwrap();
+    let before = view_direction(&e);
+    drag(&mut e, (x, y + size * 0.5), (x - 150.0, y + 40.0));
+    assert_ne!(view_direction(&e), before);
+    assert_eq!(e.selected(), None);
+}
+
+#[test]
+fn in_the_2d_view_the_gizmo_chooses_the_plane() {
+    let mut e = editor(W, H);
+    tap_text(&mut e, "2D");
+    assert!(texts(&e).iter().any(|s| s == "Edit | 2D top | 12 cubes"));
+    tap_ball(&mut e, "Z");
+    assert!(
+        texts(&e).iter().any(|s| s == "Edit | 2D front | 12 cubes"),
+        "{:?}",
+        texts(&e)
+    );
+    // Seen from the front, y is up: a raised cube is drawn higher.
+    let id = e.world().find("Cube").unwrap();
+    let at = e.world().position_of(id).unwrap();
+    let area = e.areas().viewport;
+    let low = e.viewport().ortho.project(area, at);
+    let high = e.viewport().ortho.project(area, [at[0], at[1] + 2.0, at[2]]);
+    assert!(high[1] < low[1] - 1.0 && (high[0] - low[0]).abs() < 1e-3);
+    // Back in 3D, the camera is where it was left.
+    let ortho = e.viewport().ortho;
+    tap_text(&mut e, "3D");
+    assert!(view_direction(&e)[1] < 0.0 && view_direction(&e)[2] < 0.0);
+    tap_text(&mut e, "2D");
+    assert_eq!(e.viewport().ortho, ortho);
+}

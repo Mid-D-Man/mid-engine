@@ -339,6 +339,15 @@ block of a bar for work of unknown length, always inside the track.
 **What it does:** a modal dialog: a scrim, a frame in the middle and a row of equal buttons at its foot. Unlike a menu, a tap
 outside does nothing; only a button answers. Built like `Menu`.
 
+### `gizmo.rs`
+
+**What it does:** the orientation gizmo's geometry: `AxisGizmo::balls` places a ball for each end of the three world axes from the
+camera's right, up and forward vectors, farthest first; `hit` says which a tap is for, the nearest within a slop, and the one in
+front of two in one place. It owns no nodes and paints nothing; the caller declares one node over it. `Axis` is exported as
+`GizmoAxis`, since `scroll::Axis` has the plain name.
+
+**Tests:** `tests/gizmo.rs`, 5 tests.
+
 ### `menu.rs`
 
 **What it does:** a dropdown. `Menu::open` adds a scrim over the screen and a frame of rows placed beside an anchor, on top of

@@ -7,11 +7,11 @@
 
 use mid_ecs::Entity;
 use mid_ui::{
-    Axis, EventKind, MenuEvent, NodeId, NumberField, Rect, ScrollState, ScrollTuning, TextEvent,
-    UiEvent,
+    Axis, EventKind, MenuEvent, NodeId, NumberField, Point, Rect, ScrollState, ScrollTuning,
+    TextEvent, UiEvent,
 };
 
-use super::{Editor, Widget, KNOB};
+use super::{area_of, gizmo_in, Editor, Widget, GIZMO_SLOP, KNOB};
 use crate::inspect::Number;
 
 /// How many UI units a finger travels for a number to change by one.
@@ -65,6 +65,17 @@ impl Editor {
                 EventKind::Activated { node } if self.hot.key_of(node) == Some(&Widget::Speed) => {
                     self.slide(node, &kind, at.0);
                 }
+                EventKind::Activated { node } if self.hot.key_of(node) == Some(&Widget::Gizmo) => {
+                    self.aim(at);
+                }
+                // A drag on the gizmo turns the camera, as one in the view does.
+                EventKind::Drag { node, delta, .. }
+                    if self.hot.key_of(node) == Some(&Widget::Gizmo) =>
+                {
+                    if !self.viewport.mode2d {
+                        self.viewport.orbit.orbit(delta.x, delta.y);
+                    }
+                }
                 EventKind::Activated { node } => {
                     self.last_touch = format!("tap {:.0},{:.0}", at.0, at.1);
                     self.activated(node, &kind, &mut events);
@@ -86,6 +97,19 @@ impl Editor {
         }
         events.clear();
         self.events = events;
+    }
+
+    /// A tap on the axis gizmo: looks from the end of the ball under it.
+    fn aim(&mut self, at: (f32, f32)) {
+        let vp = area_of(&self.tree, self.ids.viewport);
+        let gizmo = gizmo_in(vp, self.unit);
+        let (right, up, forward) = self.viewport.view_basis();
+        let balls = gizmo.balls(right, up, forward);
+        let slop = GIZMO_SLOP * self.unit;
+        if let Some(axis) = gizmo.hit(&balls, Point::new(at.0, at.1), slop) {
+            let now = self.viewport.look_from(axis);
+            self.log(format!("view from {}", now.label()));
+        }
     }
 
     /// A tap or a drag on the speed slider.

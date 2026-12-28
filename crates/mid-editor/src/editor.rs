@@ -12,8 +12,8 @@ use std::any::TypeId;
 use std::time::Instant;
 
 use mid_ui::{
-    draw, layout, progress_fill, progress_sweep, Caps, Color32, DrawCmd, Flow, Insets, Key,
-    LazyRows, NodeId, NumberField, Point, PointerEvent, PointerPhase, Rect, ScrollState, Size,
+    draw, layout, progress_fill, progress_sweep, AxisGizmo, Caps, Color32, DrawCmd, Flow,
+    GizmoAxis, Insets, Key, LazyRows, NodeId, NumberField, Point, PointerEvent, PointerPhase, Rect, ScrollState, Size,
     Sizing, Slider, Style, Tree, UiEvent, UiState,
 };
 
@@ -84,6 +84,18 @@ const MENU_PAD: f32 = 6.0;
 /// How long the gallery's pretend load takes, and how long its busy bar takes
 /// to cross, in seconds.
 const LOAD_SECONDS: f64 = 2.0;
+/// The axis gizmo, in UI units: the square it is touched in, how far a ball
+/// sits from the middle, a ball's radius and how far past it a tap counts.
+const GIZMO_SIDE: f32 = 96.0;
+const GIZMO_REACH: f32 = 32.0;
+const GIZMO_BALL: f32 = 11.0;
+const GIZMO_SLOP: f32 = 6.0;
+/// The colors of the x, y and z balls.
+const GIZMO_COLORS: [u32; 3] = [
+    rgba(226, 78, 78, 255),
+    rgba(96, 200, 96, 255),
+    rgba(86, 140, 230, 255),
+];
 /// The slider's knob across, in UI units.
 const KNOB: f32 = 20.0;
 const SWEEP_SECONDS: f64 = 1.4;
@@ -222,6 +234,8 @@ enum Widget {
     Field(FieldId),
     /// The play speed slider of the gallery.
     Speed,
+    /// The axis gizmo in the corner of the viewport.
+    Gizmo,
 }
 
 /// Where the regions of the screen are, in pixels.
@@ -1138,6 +1152,50 @@ impl Editor {
             u,
             &mut self.paint,
         );
+        // The axis gizmo, in the top right corner, over the scene.
+        let gizmo = gizmo_in(vp, u);
+        let side = GIZMO_SIDE * u;
+        self.hot.put(
+            Widget::Gizmo,
+            None,
+            Area {
+                x: gizmo.center.x - side * 0.5,
+                y: gizmo.center.y - side * 0.5,
+                w: side,
+                h: side,
+            },
+            Caps::PRESS | Caps::DRAG_X | Caps::DRAG_Y,
+            false,
+        );
+        let (right, up, forward) = self.viewport.view_basis();
+        for b in gizmo.balls(right, up, forward) {
+            let color = GIZMO_COLORS[b.axis.index()];
+            let (cx, cy, r) = (b.center.x, b.center.y, gizmo.ball);
+            // Solid unless it is behind the middle; then only a ring.
+            let solid = b.depth <= 1.0e-3;
+            if solid {
+                self.paint
+                    .rect(cx - r, cy - r, 2.0 * r, 2.0 * r, color, r);
+            } else {
+                let at = |i: usize| {
+                    let a = i as f32 / 16.0 * std::f32::consts::TAU;
+                    (cx + r * a.cos(), cy + r * a.sin())
+                };
+                for i in 0..16 {
+                    let (p, q) = (at(i), at(i + 1));
+                    self.paint.line(p.0, p.1, q.0, q.1, 1.5 * u, color);
+                }
+            }
+            let (label, size) = (b.axis.label(), 11.0 * u);
+            let w = self.measure.width(label, size);
+            self.paint.text(
+                cx - w * 0.5,
+                cy - size * 0.5,
+                size,
+                if solid { TEXT } else { color },
+                label,
+            );
+        }
         let hud = format!(
             "{:.0} fps  {:.1} ms  core {:.1} ms",
             self.stats.fps(),
@@ -1147,7 +1205,18 @@ impl Editor {
         let view = format!(
             "{:?} | {} | {} cubes",
             self.mode,
-            if self.viewport.mode2d { "2D" } else { "3D" },
+            if self.viewport.mode2d {
+                match self.viewport.ortho.from {
+                    GizmoAxis::PosY => "2D top",
+                    GizmoAxis::NegY => "2D bottom",
+                    GizmoAxis::PosZ => "2D front",
+                    GizmoAxis::NegZ => "2D back",
+                    GizmoAxis::PosX => "2D right",
+                    GizmoAxis::NegX => "2D left",
+                }
+            } else {
+                "3D"
+            },
             self.world.box_count()
         );
         let measure: &dyn TextMeasure = &*self.measure;
@@ -1821,6 +1890,16 @@ impl Editor {
         events.clear();
         self.ui.prune(self.hot.tree(), &mut events);
         self.on_ui(events, (0.0, 0.0));
+    }
+}
+
+/// The axis gizmo of a viewport.
+fn gizmo_in(vp: Area, unit: f32) -> AxisGizmo<f32> {
+    let from_corner = (GIZMO_SIDE * 0.5 + 4.0) * unit;
+    AxisGizmo {
+        center: Point::new(vp.x + vp.w - from_corner, vp.y + from_corner),
+        reach: GIZMO_REACH * unit,
+        ball: GIZMO_BALL * unit,
     }
 }
 

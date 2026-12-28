@@ -5,7 +5,7 @@
 //! The scene viewport: a 3D orbit view and a top-down 2D view, both drawn as
 //! lines and rectangles projected on the CPU.
 
-use crate::camera::{Area, Orbit, Ortho, Perspective};
+use crate::camera::{axis_view, Area, Basis, Orbit, Ortho, Perspective};
 use crate::paint::{rgba, PaintList};
 use mid_ecs::Entity;
 
@@ -13,12 +13,16 @@ use crate::scene::EDGES;
 use crate::world::{Drawable, Kind};
 use mid_geom::{Capsule, Ray3, Sphere, AABB};
 use mid_math::Vec3;
+use mid_ui::GizmoAxis;
 
 const GRID_HALF: i32 = 10;
 const FAR: f32 = 300.0;
 const MINOR: u32 = rgba(255, 255, 255, 30);
 const AXIS_X: u32 = rgba(229, 115, 115, 200);
 const AXIS_Z: u32 = rgba(100, 181, 246, 200);
+const AXIS_Y: u32 = rgba(129, 199, 132, 200);
+/// The grid line along each axis.
+const AXIS_LINE: [u32; 3] = [AXIS_X, AXIS_Y, AXIS_Z];
 /// The color of the selection outline.
 pub const SELECTED: u32 = rgba(255, 213, 79, 255);
 
@@ -88,6 +92,50 @@ fn outline(kind: Kind, sides: usize, mut segment: impl FnMut(Vec3, Vec3)) {
     }
 }
 
+/// Which world axis a unit vector along one of them runs on.
+fn axis_of(v: [f32; 3]) -> usize {
+    if v[0] != 0.0 {
+        0
+    } else if v[1] != 0.0 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Half the width and height on screen of a box of half sizes `ext` seen
+/// along an axis.
+fn footprint(ext: [f32; 3], right: [f32; 3], up: [f32; 3]) -> (f32, f32) {
+    let over = |v: [f32; 3]| ext[0] * v[0].abs() + ext[1] * v[1].abs() + ext[2] * v[2].abs();
+    (over(right), over(up))
+}
+
+/// The outline of a rectangle of half sizes `r` about `c` with its corners as
+/// round as they can be: a circle when the sides are alike, else two round
+/// ends and two straight edges.
+fn stadium(c: [f32; 2], r: [f32; 2], mut segment: impl FnMut([f32; 2], [f32; 2])) {
+    const PIECES: usize = 6;
+    let k = r[0].min(r[1]);
+    let (dx, dy) = (r[0] - k, r[1] - k);
+    let mut points = Vec::with_capacity(4 * (PIECES + 1));
+    // A quarter circle at each corner, going round.
+    for (n, (sx, sy)) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+        .into_iter()
+        .enumerate()
+    {
+        for i in 0..=PIECES {
+            let a = (n as f32 + i as f32 / PIECES as f32) * std::f32::consts::FRAC_PI_2;
+            points.push([c[0] + sx * dx + k * a.cos(), c[1] + sy * dy + k * a.sin()]);
+        }
+    }
+    for i in 0..points.len() {
+        let (p, q) = (points[i], points[(i + 1) % points.len()]);
+        if (p[0] - q[0]).abs() > 0.01 || (p[1] - q[1]).abs() > 0.01 {
+            segment(p, q);
+        }
+    }
+}
+
 /// How far from `eye` the ray towards `towards` meets the shape, if it does.
 /// The ray is taken into the shape's own space, so a turned or stretched shape
 /// is hit exactly.
@@ -136,6 +184,31 @@ pub struct Viewport {
 }
 
 impl Viewport {
+    /// Which way the screen's right, up and the view itself point now.
+    pub fn view_basis(&self) -> Basis {
+        if self.mode2d {
+            axis_view(self.ortho.from)
+        } else {
+            self.orbit.basis()
+        }
+    }
+
+    /// Turns to look from the end `from` of an axis: the 3D camera swings
+    /// there, the 2D view changes the plane it shows. Asked for the end it is
+    /// looking from already, it goes to the other one.
+    pub fn look_from(&mut self, from: GizmoAxis) -> GizmoAxis {
+        let (_, _, forward) = self.view_basis();
+        let out: [f32; 3] = from.direction();
+        let there = forward[0] * out[0] + forward[1] * out[1] + forward[2] * out[2] < -0.999;
+        let from = if there { from.opposite() } else { from };
+        if self.mode2d {
+            self.ortho.from = from;
+        } else {
+            self.orbit.look_from(from);
+        }
+        from
+    }
+
     /// One finger moved: turns the 3D camera, or slides the 2D view.
     pub fn drag(&mut self, dx: f32, dy: f32, area_h: f32) {
         if self.mode2d {
@@ -268,42 +341,30 @@ impl Viewport {
     ) {
         let cam = &self.ortho;
         let step = if cam.scale >= 12.0 { 1.0 } else { 5.0 };
-        let (hw, hh) = (area.w * 0.5 / cam.scale, area.h * 0.5 / cam.scale);
-        let (x0, x1) = ((cam.center[0] - hw) / step, (cam.center[0] + hw) / step);
-        let (z0, z1) = ((cam.center[1] - hh) / step, (cam.center[1] + hh) / step);
-        let mut i = x0.floor() as i32;
-        while !self.hide_grid && (i as f32) <= x1.ceil() && i - (x0.floor() as i32) < 400 {
-            let w = i as f32 * step;
-            let top = cam.project(area, [w, 0.0, cam.center[1] - hh]);
-            let bottom = cam.project(area, [w, 0.0, cam.center[1] + hh]);
-            out.line(
-                top[0],
-                top[1],
-                bottom[0],
-                bottom[1],
-                lw,
-                if i == 0 { AXIS_Z } else { MINOR },
-            );
-            i += 1;
-        }
-        let mut j = z0.floor() as i32;
-        while !self.hide_grid && (j as f32) <= z1.ceil() && j - (z0.floor() as i32) < 400 {
-            let w = j as f32 * step;
-            let left = cam.project(area, [cam.center[0] - hw, 0.0, w]);
-            let right = cam.project(area, [cam.center[0] + hw, 0.0, w]);
-            out.line(
-                left[0],
-                left[1],
-                right[0],
-                right[1],
-                lw,
-                if j == 0 { AXIS_X } else { MINOR },
-            );
-            j += 1;
+        let (right, up, _) = axis_view(cam.from);
+        // The world axes that run across and up the screen.
+        let (across, upward) = (axis_of(right), axis_of(up));
+        let half = [area.w * 0.5 / cam.scale, area.h * 0.5 / cam.scale];
+        for (runs, at, reach) in [(upward, across, half), (across, upward, [half[1], half[0]])] {
+            if self.hide_grid {
+                break;
+            }
+            let from = ((cam.center[at] - reach[0]) / step).floor() as i32;
+            let to = ((cam.center[at] + reach[0]) / step).ceil() as i32;
+            for i in from..=to.min(from.saturating_add(399)) {
+                let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
+                (a[at], b[at]) = (i as f32 * step, i as f32 * step);
+                (a[runs], b[runs]) = (cam.center[runs] - reach[1], cam.center[runs] + reach[1]);
+                let (a, b) = (cam.project(area, a), cam.project(area, b));
+                // The line through the origin is the axis it runs along.
+                let color = if i == 0 { AXIS_LINE[runs] } else { MINOR };
+                out.line(a[0], a[1], b[0], b[1], lw, color);
+            }
         }
         for e in drawables {
             let c = cam.project(area, e.center());
-            let (rx, rz) = (e.ext[0] * cam.scale, e.ext[2] * cam.scale);
+            let (rx, rz) = footprint(e.ext, right, up);
+            let (rx, rz) = (rx * cam.scale, rz * cam.scale);
             if c[0] + rx < area.x
                 || c[0] - rx > area.x + area.w
                 || c[1] + rz < area.y
@@ -320,16 +381,13 @@ impl Viewport {
             let edge = if sel { SELECTED } else { e.color };
             let w = if sel { lw * 2.0 } else { lw };
             if e.kind != Kind::Box {
-                // Seen from above, both round shapes are round.
-                out.rect(c[0] - rx, c[1] - rz, rx * 2.0, rz * 2.0, fill, rx.min(rz));
-                let at = |i: usize| {
-                    let a = i as f32 / 24.0 * std::f32::consts::TAU;
-                    [c[0] + rx * a.cos(), c[1] + rz * a.sin()]
-                };
-                for i in 0..24 {
-                    let (p, q) = (at(i), at(i + 1));
-                    out.line(p[0], p[1], q[0], q[1], w, edge);
-                }
+                // A circle where the two sides are alike; a capsule seen from
+                // the side has straight edges between its two round ends.
+                let k = rx.min(rz);
+                out.rect(c[0] - rx, c[1] - rz, rx * 2.0, rz * 2.0, fill, k);
+                stadium(c, [rx, rz], |p, q| {
+                    out.line(p[0], p[1], q[0], q[1], w, edge)
+                });
                 continue;
             }
             out.rect(c[0] - rx, c[1] - rz, rx * 2.0, rz * 2.0, fill, 0.0);
@@ -353,12 +411,11 @@ impl Viewport {
     ) -> Option<Entity> {
         let mut best: Option<(Entity, f32)> = None;
         if self.mode2d {
+            let (right, up, _) = axis_view(self.ortho.from);
             for e in drawables {
                 let c = self.ortho.project(area, e.center());
-                let (rx, rz) = (
-                    e.ext[0] * self.ortho.scale + slop,
-                    e.ext[2] * self.ortho.scale + slop,
-                );
+                let (rx, rz) = footprint(e.ext, right, up);
+                let (rx, rz) = (rx * self.ortho.scale + slop, rz * self.ortho.scale + slop);
                 if (x - c[0]).abs() <= rx && (y - c[1]).abs() <= rz {
                     let d = (x - c[0]).powi(2) + (y - c[1]).powi(2);
                     if is_better(best, d) {
@@ -587,6 +644,41 @@ mod tests {
     }
 
     #[test]
+    fn looking_from_an_axis_turns_the_camera_or_changes_the_plane() {
+        let mut v = Viewport::default();
+        assert_eq!(v.look_from(GizmoAxis::PosX), GizmoAxis::PosX);
+        assert!(v.view_basis().2[0] < -0.999);
+        assert_eq!(
+            v.look_from(GizmoAxis::PosX),
+            GizmoAxis::NegX,
+            "the other end"
+        );
+        assert!(v.view_basis().2[0] > 0.999);
+        assert_eq!(v.ortho, Ortho::default(), "the 2D view is its own");
+        v.mode2d = true;
+        assert_eq!(v.ortho.from, GizmoAxis::PosY, "it starts from above");
+        assert_eq!(v.look_from(GizmoAxis::PosZ), GizmoAxis::PosZ);
+        assert_eq!(v.view_basis(), axis_view(GizmoAxis::PosZ));
+    }
+
+    #[test]
+    fn seen_from_the_front_height_is_up_the_screen_and_is_picked_there() {
+        let mut v = Viewport {
+            mode2d: true,
+            ..Viewport::default()
+        };
+        v.ortho.from = GizmoAxis::PosZ;
+        let mut boxes = cubes(1);
+        let low = boxes[0].center();
+        let mut high = boxes[0];
+        high.xf = Affine3::from_translation(Vec3::new(low[0], low[1] + 3.0, low[2]));
+        boxes[0] = high;
+        let at = v.ortho.project(AREA, high.center());
+        assert!(at[1] < v.ortho.project(AREA, low)[1] - 100.0);
+        assert_eq!(v.pick(&boxes, AREA, at[0], at[1], 1.0), Some(high.entity));
+    }
+
+    #[test]
     fn dragging_orbits_in_3d_and_pans_in_2d() {
         let mut v = Viewport::default();
         let yaw = v.orbit.yaw;
@@ -595,7 +687,7 @@ mod tests {
         assert_eq!(v.ortho, Ortho::default());
         v.mode2d = true;
         v.drag(40.0, 0.0, 400.0);
-        assert_ne!(v.ortho.center, [0.0, 0.0]);
+        assert_ne!(v.ortho.center, [0.0, 0.0, 0.0]);
     }
 
     #[test]
