@@ -181,8 +181,8 @@ pub enum TopologyError {
     },
 }
 
-impl core::fmt::Display for TopologyError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for TopologyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::BadTriangle(tri) => {
                 write!(f, "the triangle {tri} has at least two identical vertices.")
@@ -302,8 +302,8 @@ pub enum TriMeshBuilderError {
     TopologyError(TopologyError),
 }
 
-impl core::fmt::Display for TriMeshBuilderError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for TriMeshBuilderError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyIndices => {
                 f.write_str("A triangle mesh must contain at least one triangle.")

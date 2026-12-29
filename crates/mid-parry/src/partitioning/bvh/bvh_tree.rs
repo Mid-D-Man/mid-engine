@@ -275,9 +275,9 @@ pub struct BvhNodeWide {
 }
 
 #[cfg(all(feature = "dim3", feature = "f32"))]
-const _: () = assert!(core::mem::align_of::<BvhNodeWide>() == 64);
+const _: () = assert!(align_of::<BvhNodeWide>() == 64);
 #[cfg(all(feature = "dim3", feature = "f32"))]
-const _: () = assert!(core::mem::size_of::<BvhNodeWide>() == 128);
+const _: () = assert!(size_of::<BvhNodeWide>() == 128);
 
 impl BvhNodeWide {
     /// Creates a new `BvhNodeWide` with both children zeroed out.
