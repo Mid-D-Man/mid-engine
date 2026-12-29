@@ -1,8 +1,7 @@
-// Modified by Mid Engine (Apache-2.0): replaced is_multiple_of (Rust 1.87) with `% == 0` for Rust 1.75 MSRV.
+// Modified by Mid Engine (Apache-2.0): replaced is_multiple_of (Rust 1.87) with `% == 0` for Rust 1.75 MSRV. Replaced `ordered-float` with `total_cmp` (Deps Step 1).
 use super::{Bvh, BvhWorkspace};
 use crate::math::Real;
 use core::cmp::Ordering;
-use ordered_float::OrderedFloat;
 
 #[cfg(not(feature = "std"))]
 use crate::math::ComplexField; // For `round` and `sqrt` in no-std+alloc builds.
@@ -395,7 +394,7 @@ impl Bvh {
         }
 
         workspace.queue.push(BvhOptimizationHeapEntry {
-            score: OrderedFloat(Real::MAX),
+            score: Real::MAX,
             id: 0,
         });
 
@@ -415,7 +414,7 @@ impl Bvh {
                 let left_score = children.left.volume() * children.left.leaf_count() as Real
                     + children.right.volume() * children.right.leaf_count() as Real;
                 workspace.queue.push(BvhOptimizationHeapEntry {
-                    score: OrderedFloat(left_score),
+                    score: left_score,
                     id: left.children,
                 });
             }
@@ -427,7 +426,7 @@ impl Bvh {
                 let right_score = children.left.volume() * children.left.leaf_count() as Real
                     + children.right.volume() * children.right.leaf_count() as Real;
                 workspace.queue.push(BvhOptimizationHeapEntry {
-                    score: OrderedFloat(right_score),
+                    score: right_score,
                     id: right.children,
                 });
             }
@@ -554,7 +553,7 @@ struct OptimizationConfig {
 
 #[derive(Copy, Clone, Debug)]
 pub struct BvhOptimizationHeapEntry {
-    score: OrderedFloat<Real>,
+    score: Real,
     id: u32,
 }
 
@@ -566,13 +565,13 @@ impl PartialOrd for BvhOptimizationHeapEntry {
 
 impl Ord for BvhOptimizationHeapEntry {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.score.cmp(&other.score)
+        self.score.total_cmp(&other.score)
     }
 }
 
 impl PartialEq for BvhOptimizationHeapEntry {
     fn eq(&self, other: &Self) -> bool {
-        self.score == other.score
+        self.cmp(other) == Ordering::Equal
     }
 }
 

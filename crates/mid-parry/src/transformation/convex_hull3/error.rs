@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced `thiserror` with core Display/Error (Deps Step 1).
 /// Errors that can occur during convex hull computation.
 ///
 /// When computing the convex hull of a set of points using [`convex_hull`] or [`try_convex_hull`],
@@ -57,7 +58,7 @@
 ///
 /// [`convex_hull`]: crate::transformation::convex_hull
 /// [`try_convex_hull`]: crate::transformation::try_convex_hull
-#[derive(thiserror::Error, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum ConvexHullError {
     /// An internal error occurred during convex hull computation.
     ///
@@ -80,7 +81,6 @@ pub enum ConvexHullError {
     /// }
     /// # }
     /// ```
-    #[error("Internal error: {0}")]
     InternalError(&'static str),
 
     /// The algorithm could not find a valid support point.
@@ -122,7 +122,6 @@ pub enum ConvexHullError {
     //    /// assert!(try_convex_hull(&fixed_points).is_ok());
     //    /// # }
     //    /// ```
-    #[error("Input points are either invalid (NaN) or are almost coplanar.")]
     MissingSupportPoint,
 
     /// Not enough points were provided to compute a convex hull.
@@ -154,14 +153,12 @@ pub enum ConvexHullError {
     /// }
     /// # }
     /// ```
-    #[error("Less than 3 points were given to the convex-hull algorithm.")]
     IncompleteInput,
 
     /// Internal error: reached an unreachable code path.
     ///
     /// This should never happen and indicates a serious bug in the implementation.
     /// If you encounter this, please report it with your input data.
-    #[error("Internal error: unreachable code path")]
     Unreachable,
 
     /// A triangle in the hull was not properly constructed.
@@ -170,7 +167,6 @@ pub enum ConvexHullError {
     /// maintain the correct half-edge topology during hull construction.
     ///
     /// This is likely caused by numerical precision issues or edge cases in the input geometry.
-    #[error("Detected unfinished triangle")]
     UnfinishedTriangle,
 
     /// Detected a T-junction in the hull topology.
@@ -198,7 +194,6 @@ pub enum ConvexHullError {
     /// }
     /// # }
     /// ```
-    #[error("Detected t-junction for triangle {0}, edge: ({1}, {2})")]
     TJunction(usize, u32, u32),
 
     /// The input contains duplicate points at the same location.
@@ -243,6 +238,27 @@ pub enum ConvexHullError {
     /// assert!(try_convex_hull(&unique_points).is_ok());
     /// # }
     /// ```
-    #[error("Detected duplicate points {0} and {1}")]
     DuplicatePoints(usize, usize),
 }
+
+impl core::fmt::Display for ConvexHullError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InternalError(msg) => write!(f, "Internal error: {msg}"),
+            Self::MissingSupportPoint => {
+                f.write_str("Input points are either invalid (NaN) or are almost coplanar.")
+            }
+            Self::IncompleteInput => {
+                f.write_str("Less than 3 points were given to the convex-hull algorithm.")
+            }
+            Self::Unreachable => f.write_str("Internal error: unreachable code path"),
+            Self::UnfinishedTriangle => f.write_str("Detected unfinished triangle"),
+            Self::TJunction(tri, e0, e1) => {
+                write!(f, "Detected t-junction for triangle {tri}, edge: ({e0}, {e1})")
+            }
+            Self::DuplicatePoints(a, b) => write!(f, "Detected duplicate points {a} and {b}"),
+        }
+    }
+}
+
+impl core::error::Error for ConvexHullError {}

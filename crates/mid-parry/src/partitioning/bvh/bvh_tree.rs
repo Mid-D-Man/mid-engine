@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): replaced unsafe `BvhNode` -> `&BvhNodeSimd` transmute with by-value copy and updated `BvhNodeWide` size assertion for 16-byte `mid_math::Vec3` (Math Step 5).
+// Modified by Mid Engine (Apache-2.0): replaced unsafe `BvhNode` -> `&BvhNodeSimd` transmute with by-value copy and updated `BvhNodeWide` size assertion for 16-byte `mid_math::Vec3` (Math Step 5). Replaced `static_assertions` with native const asserts (Deps Step 1).
 use super::bvh_optimize::BvhIncrementalOptimizationState;
 use super::BvhOptimizationHeapEntry;
 use crate::bounding_volume::{Aabb, BoundingVolume};
@@ -274,11 +274,10 @@ pub struct BvhNodeWide {
     pub(super) right: BvhNode,
 }
 
-// NOTE: if this assertion fails with a weird "0 - 1 would overflow" error, it means the equality doesn’t hold.
 #[cfg(all(feature = "dim3", feature = "f32"))]
-static_assertions::const_assert_eq!(align_of::<BvhNodeWide>(), 64);
+const _: () = assert!(core::mem::align_of::<BvhNodeWide>() == 64);
 #[cfg(all(feature = "dim3", feature = "f32"))]
-static_assertions::assert_eq_size!(BvhNodeWide, [u8; 128]);
+const _: () = assert!(core::mem::size_of::<BvhNodeWide>() == 128);
 
 impl BvhNodeWide {
     /// Creates a new `BvhNodeWide` with both children zeroed out.

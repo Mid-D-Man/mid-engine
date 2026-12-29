@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced `thiserror` with core Display/Error and `ena` with local `UnionFind` (Deps Step 1).
 use crate::bounding_volume::Aabb;
 #[cfg(feature = "dim3")]
 use crate::math::VectorExt;
@@ -37,7 +38,7 @@ use crate::query::details::NormalConstraints;
 /// - Triangles have degenerate geometry (duplicate vertices)
 ///
 /// [`TriMeshFlags::HALF_EDGE_TOPOLOGY`]: crate::shape::TriMeshFlags::HALF_EDGE_TOPOLOGY
-#[derive(thiserror::Error, Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TopologyError {
     /// A triangle has two or three identical vertices (degenerate triangle).
     ///
@@ -97,7 +98,6 @@ pub enum TopologyError {
     ///     .expect("Bad triangles removed");
     /// # }
     /// ```
-    #[error("the triangle {0} has at least two identical vertices.")]
     BadTriangle(u32),
 
     /// Two adjacent triangles have opposite orientations (inconsistent winding).
@@ -171,7 +171,6 @@ pub enum TopologyError {
     /// - Incorrectly constructed mesh from modeling software
     /// - Manual mesh construction with inconsistent winding
     /// - Merging separate meshes with different conventions
-    #[error("the triangles {triangle1} and {triangle2} sharing the edge {edge:?} have opposite orientations.")]
     BadAdjacentTrianglesOrientation {
         /// The first triangle, with an orientation opposite to the second triangle.
         triangle1: u32,
@@ -181,6 +180,26 @@ pub enum TopologyError {
         edge: (u32, u32),
     },
 }
+
+impl core::fmt::Display for TopologyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::BadTriangle(tri) => {
+                write!(f, "the triangle {tri} has at least two identical vertices.")
+            }
+            Self::BadAdjacentTrianglesOrientation {
+                triangle1,
+                triangle2,
+                edge,
+            } => write!(
+                f,
+                "the triangles {triangle1} and {triangle2} sharing the edge {edge:?} have opposite orientations."
+            ),
+        }
+    }
+}
+
+impl core::error::Error for TopologyError {}
 
 /// Errors that occur when creating a triangle mesh.
 ///
@@ -213,7 +232,7 @@ pub enum TopologyError {
 /// [`TriMesh`]: crate::shape::TriMesh
 /// [`TriMesh::new`]: crate::shape::TriMesh::new
 /// [`TriMesh::with_flags`]: crate::shape::TriMesh::with_flags
-#[derive(thiserror::Error, Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TriMeshBuilderError {
     /// The index buffer is empty (no triangles provided).
     ///
@@ -243,7 +262,6 @@ pub enum TriMeshBuilderError {
     /// assert!(TriMesh::new(vertices, indices).is_ok());
     /// # }
     /// ```
-    #[error("A triangle mesh must contain at least one triangle.")]
     EmptyIndices,
 
     /// The mesh topology is invalid.
@@ -281,8 +299,27 @@ pub enum TriMeshBuilderError {
     /// ```
     ///
     /// [`TriMeshFlags::HALF_EDGE_TOPOLOGY`]: crate::shape::TriMeshFlags::HALF_EDGE_TOPOLOGY
-    #[error("Topology Error: {0}")]
     TopologyError(TopologyError),
+}
+
+impl core::fmt::Display for TriMeshBuilderError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::EmptyIndices => {
+                f.write_str("A triangle mesh must contain at least one triangle.")
+            }
+            Self::TopologyError(err) => write!(f, "Topology Error: {err}"),
+        }
+    }
+}
+
+impl core::error::Error for TriMeshBuilderError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::EmptyIndices => None,
+            Self::TopologyError(err) => Some(err),
+        }
+    }
 }
 
 /// The set of pseudo-normals of a triangle mesh.
@@ -1606,37 +1643,64 @@ impl TriMesh {
 
     // NOTE: this is private because that calculation is controlled by TriMeshFlags::CONNECTED_COMPONENTS
     // TODO: we should remove the CONNECTED_COMPONENTS flags and just have this be a free function.
-    // TODO: this should be no_std compatible once ena is or once we have an alternative for it.
     #[cfg(feature = "std")]
     fn compute_connected_components(&mut self) {
-        use ena::unify::{InPlaceUnificationTable, UnifyKey};
+        struct UnionFind {
+            parent: Vec<u32>,
+            rank: Vec<u8>,
+        }
 
-        #[derive(Copy, Clone, Debug, Hash, PartialEq, Eq)]
-        struct IntKey(u32);
+        impl UnionFind {
+            fn new() -> Self {
+                Self {
+                    parent: Vec::new(),
+                    rank: Vec::new(),
+                }
+            }
 
-        impl UnifyKey for IntKey {
-            type Value = ();
-            fn index(&self) -> u32 {
-                self.0
+            fn new_key(&mut self) -> u32 {
+                let id = self.parent.len() as u32;
+                self.parent.push(id);
+                self.rank.push(0);
+                id
             }
-            fn from_index(u: u32) -> IntKey {
-                IntKey(u)
+
+            fn find(&mut self, mut x: u32) -> u32 {
+                while self.parent[x as usize] != x {
+                    let p = self.parent[x as usize];
+                    self.parent[x as usize] = self.parent[p as usize];
+                    x = p;
+                }
+                x
             }
-            fn tag() -> &'static str {
-                "IntKey"
+
+            fn union(&mut self, a: u32, b: u32) {
+                let ra = self.find(a);
+                let rb = self.find(b);
+                if ra == rb {
+                    return;
+                }
+                match self.rank[ra as usize].cmp(&self.rank[rb as usize]) {
+                    core::cmp::Ordering::Less => self.parent[ra as usize] = rb,
+                    core::cmp::Ordering::Greater => self.parent[rb as usize] = ra,
+                    core::cmp::Ordering::Equal => {
+                        self.parent[rb as usize] = ra;
+                        self.rank[ra as usize] = self.rank[ra as usize].saturating_add(1);
+                    }
+                }
             }
         }
 
-        let mut ufind: InPlaceUnificationTable<IntKey> = InPlaceUnificationTable::new();
+        let mut ufind = UnionFind::new();
         let mut face_colors = vec![u32::MAX; self.indices.len()];
         let mut ranges = vec![0];
         let mut vertex_to_range = vec![u32::MAX; self.vertices.len()];
         let mut grouped_faces = vec![u32::MAX; self.indices.len()];
-        let mut vertex_to_key = vec![IntKey(u32::MAX); self.vertices.len()];
+        let mut vertex_to_key = vec![u32::MAX; self.vertices.len()];
 
-        let mut vertex_key = |id: u32, ufind: &mut InPlaceUnificationTable<IntKey>| {
-            if vertex_to_key[id as usize].0 == u32::MAX {
-                let new_key = ufind.new_key(());
+        let mut vertex_key = |id: u32, ufind: &mut UnionFind| {
+            if vertex_to_key[id as usize] == u32::MAX {
+                let new_key = ufind.new_key();
                 vertex_to_key[id as usize] = new_key;
                 new_key
             } else {
@@ -1661,7 +1725,7 @@ impl TriMesh {
                 ufind.find(vertex_to_key[idx[2] as usize])
             );
 
-            let group_index = ufind.find(vertex_to_key[idx[0] as usize]).0 as usize;
+            let group_index = ufind.find(vertex_to_key[idx[0] as usize]) as usize;
 
             if vertex_to_range[group_index] == u32::MAX {
                 // Additional range

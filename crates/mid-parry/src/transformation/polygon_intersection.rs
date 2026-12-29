@@ -1,6 +1,6 @@
+// Modified by Mid Engine (Apache-2.0): replaced `ordered-float` and `thiserror` with core APIs (Deps Step 1).
 use crate::math::Vector2;
 use alloc::{vec, vec::Vec};
-use ordered_float::OrderedFloat;
 
 use crate::math::Real;
 use crate::shape::{SegmentPointLocation, Triangle, TriangleOrientation};
@@ -673,7 +673,7 @@ fn advance(a: usize, aa: &mut usize, n: usize) -> usize {
 /// Error type for polygon intersection operations.
 ///
 /// This error can occur when computing intersections of non-convex polygons.
-#[derive(thiserror::Error, Debug)]
+#[derive(Debug)]
 pub enum PolygonsIntersectionError {
     /// An infinite loop was detected during intersection computation.
     ///
@@ -681,9 +681,20 @@ pub enum PolygonsIntersectionError {
     /// - Self-intersecting polygons
     /// - Polygons with duplicate or degenerate edges
     /// - Polygons with inconsistent winding order
-    #[error("Infinite loop detected; input polygons are ill-formed.")]
     InfiniteLoop,
 }
+
+impl core::fmt::Display for PolygonsIntersectionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InfiniteLoop => {
+                f.write_str("Infinite loop detected; input polygons are ill-formed.")
+            }
+        }
+    }
+}
+
+impl core::error::Error for PolygonsIntersectionError {}
 
 /// Computes the intersection points of two possibly non-convex polygons.
 ///
@@ -1123,16 +1134,22 @@ fn compute_sorted_edge_intersections(
 
     // Sort the intersections.
     for inters in inter1.values_mut() {
-        inters.sort_by_key(|a| {
-            let edge = [a.edges[0], (a.edges[0] + 1) % poly1.len()];
-            OrderedFloat(a.locs[0].centered_bcoords(edge))
+        inters.sort_by(|a, b| {
+            let edge_a = [a.edges[0], (a.edges[0] + 1) % poly1.len()];
+            let edge_b = [b.edges[0], (b.edges[0] + 1) % poly1.len()];
+            a.locs[0]
+                .centered_bcoords(edge_a)
+                .total_cmp(&b.locs[0].centered_bcoords(edge_b))
         });
     }
 
     for inters in inter2.values_mut() {
-        inters.sort_by_key(|a| {
-            let edge = [a.edges[1], (a.edges[1] + 1) % poly2.len()];
-            OrderedFloat(a.locs[1].centered_bcoords(edge))
+        inters.sort_by(|a, b| {
+            let edge_a = [a.edges[1], (a.edges[1] + 1) % poly2.len()];
+            let edge_b = [b.edges[1], (b.edges[1] + 1) % poly2.len()];
+            a.locs[1]
+                .centered_bcoords(edge_a)
+                .total_cmp(&b.locs[1].centered_bcoords(edge_b))
         });
     }
 

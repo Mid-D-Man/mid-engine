@@ -1,7 +1,7 @@
-#![allow(clippy::multiple_bound_locations)] // for impl_downcast
+// Modified by Mid Engine (Apache-2.0): replaced `downcast-rs` with `core::any::Any` (Deps Step 1).
 
 use alloc::boxed::Box;
-use downcast_rs::{impl_downcast, DowncastSync};
+use core::any::Any;
 
 use crate::query::contact_manifolds::{
     CompositeShapeCompositeShapeContactManifoldsWorkspace,
@@ -114,7 +114,7 @@ impl WorkspaceData for UnknownContactManifoldsWorkspace {
 }
 
 /// Data from a [`ContactManifoldsWorkspace`].
-pub trait WorkspaceData: DowncastSync {
+pub trait WorkspaceData: Any + Send + Sync {
     /// Gets the underlying workspace as an enum.
     fn as_typed_workspace_data(&self) -> TypedWorkspaceData<'_>;
 
@@ -122,7 +122,25 @@ pub trait WorkspaceData: DowncastSync {
     fn clone_dyn(&self) -> Box<dyn WorkspaceData>;
 }
 
-impl_downcast!(sync WorkspaceData);
+impl dyn WorkspaceData {
+    /// Returns `true` if the value is of type `T`.
+    #[inline]
+    pub fn is<T: WorkspaceData>(&self) -> bool {
+        (self as &dyn Any).is::<T>()
+    }
+
+    /// Returns a reference to the value if it is of type `T`, or `None` if it isn't.
+    #[inline]
+    pub fn downcast_ref<T: WorkspaceData>(&self) -> Option<&T> {
+        (self as &dyn Any).downcast_ref()
+    }
+
+    /// Returns a mutable reference to the value if it is of type `T`, or `None` if it isn't.
+    #[inline]
+    pub fn downcast_mut<T: WorkspaceData>(&mut self) -> Option<&mut T> {
+        (self as &mut dyn Any).downcast_mut()
+    }
+}
 
 // Note we have this newtype because it simplifies the serialization/deserialization code.
 /// A serializable workspace used by some contact-manifolds computation algorithms.

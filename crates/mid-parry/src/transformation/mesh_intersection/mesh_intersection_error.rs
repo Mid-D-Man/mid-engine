@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced `thiserror` with core Display/Error (Deps Step 1).
 use crate::shape::TriMeshBuilderError;
 
 #[cfg(doc)]
@@ -76,7 +77,7 @@ use crate::shape::{TriMesh, TriMeshFlags};
 ///
 /// [`intersect_meshes`]: crate::transformation::intersect_meshes
 /// [`TriMeshFlags::ORIENTED`]: crate::shape::TriMeshFlags::ORIENTED
-#[derive(thiserror::Error, Debug, Copy, Clone, Eq, PartialEq)]
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum MeshIntersectionError {
     /// One or both meshes are missing topology information.
     ///
@@ -118,7 +119,6 @@ pub enum MeshIntersectionError {
     /// mesh.set_flags(TriMeshFlags::ORIENTED).unwrap();
     /// # }
     /// ```
-    #[error("at least one of the meshes is missing its topology information. Ensure that the `TriMeshFlags::ORIENTED` flag is enabled on both meshes.")]
     MissingTopology,
 
     /// One or both meshes are missing pseudo-normal information.
@@ -141,7 +141,6 @@ pub enum MeshIntersectionError {
     ///
     /// Use the same solution as [`MissingTopology`](Self::MissingTopology) - create your
     /// meshes with [`TriMeshFlags::ORIENTED`].
-    #[error("at least one of the meshes is missing its pseudo-normals. Ensure that the `TriMeshFlags::ORIENTED` flag is enabled on both meshes.")]
     MissingPseudoNormals,
 
     /// Internal failure while computing the intersection between two triangles.
@@ -161,7 +160,6 @@ pub enum MeshIntersectionError {
     ///
     /// [`TriMeshFlags::DELETE_DEGENERATE_TRIANGLES`]: crate::shape::TriMeshFlags::DELETE_DEGENERATE_TRIANGLES
     /// [`intersect_meshes_with_tolerances`]: crate::transformation::intersect_meshes_with_tolerances
-    #[error("internal failure while intersecting two triangles")]
     TriTriError,
 
     /// Internal failure while merging vertices from triangle intersections.
@@ -179,7 +177,6 @@ pub enum MeshIntersectionError {
     /// - Check for and remove nearly-degenerate triangles
     ///
     /// [`intersect_meshes_with_tolerances`]: crate::transformation::intersect_meshes_with_tolerances
-    #[error("internal failure while merging faces resulting from intersections")]
     DuplicateVertices,
 
     /// Internal failure while triangulating an intersection face.
@@ -193,7 +190,6 @@ pub enum MeshIntersectionError {
     ///
     /// This often happens with grazing intersections or when meshes have very
     /// different triangle sizes at the intersection boundary.
-    #[error("internal failure while triangulating an intersection face")]
     TriangulationError,
 
     /// The resulting intersection mesh could not be constructed.
@@ -206,8 +202,29 @@ pub enum MeshIntersectionError {
     /// - Topology violations in the computed intersection
     ///
     /// See [`TriMeshBuilderError`] for details on the specific failure.
-    #[error("TriMeshBuilderError: {0}")]
     TriMeshBuilderError(TriMeshBuilderError),
+}
+
+impl core::fmt::Display for MeshIntersectionError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::MissingTopology => f.write_str("at least one of the meshes is missing its topology information. Ensure that the `TriMeshFlags::ORIENTED` flag is enabled on both meshes."),
+            Self::MissingPseudoNormals => f.write_str("at least one of the meshes is missing its pseudo-normals. Ensure that the `TriMeshFlags::ORIENTED` flag is enabled on both meshes."),
+            Self::TriTriError => f.write_str("internal failure while intersecting two triangles"),
+            Self::DuplicateVertices => f.write_str("internal failure while merging faces resulting from intersections"),
+            Self::TriangulationError => f.write_str("internal failure while triangulating an intersection face"),
+            Self::TriMeshBuilderError(err) => write!(f, "TriMeshBuilderError: {err}"),
+        }
+    }
+}
+
+impl core::error::Error for MeshIntersectionError {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match self {
+            Self::TriMeshBuilderError(err) => Some(err),
+            _ => None,
+        }
+    }
 }
 
 impl From<TriMeshBuilderError> for MeshIntersectionError {

@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced `num-derive` with manual `num::FromPrimitive` for `ShapeType` (Deps Step 1).
 use crate::bounding_volume::{Aabb, BoundingSphere, BoundingVolume};
 use crate::mass_properties::MassProperties;
 use crate::math::{Pose, Real, RealField, Vector};
@@ -25,9 +26,8 @@ use crate::shape::{ConvexPolyhedron, RoundConvexPolyhedron, Voxels};
 #[cfg(feature = "alloc")]
 use crate::shape::{ConvexPolygon, RoundConvexPolygon, Voxels};
 use num::Zero;
-use num_derive::FromPrimitive;
 
-#[derive(Copy, Clone, Debug, FromPrimitive, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 /// Enum representing the type of a shape.
 pub enum ShapeType {
     /// A ball shape.
@@ -87,6 +87,48 @@ pub enum ShapeType {
     RoundConvexPolygon,
     /// A custom user-defined shape.
     Custom,
+}
+
+impl num::FromPrimitive for ShapeType {
+    fn from_i64(n: i64) -> Option<Self> {
+        Self::from_u64(u64::try_from(n).ok()?)
+    }
+
+    fn from_u64(n: u64) -> Option<Self> {
+        match n {
+            x if x == Self::Ball as u64 => Some(Self::Ball),
+            x if x == Self::Cuboid as u64 => Some(Self::Cuboid),
+            x if x == Self::Capsule as u64 => Some(Self::Capsule),
+            x if x == Self::Segment as u64 => Some(Self::Segment),
+            x if x == Self::Triangle as u64 => Some(Self::Triangle),
+            x if x == Self::Voxels as u64 => Some(Self::Voxels),
+            x if x == Self::TriMesh as u64 => Some(Self::TriMesh),
+            x if x == Self::Polyline as u64 => Some(Self::Polyline),
+            x if x == Self::HalfSpace as u64 => Some(Self::HalfSpace),
+            x if x == Self::HeightField as u64 => Some(Self::HeightField),
+            x if x == Self::Compound as u64 => Some(Self::Compound),
+            #[cfg(feature = "dim2")]
+            x if x == Self::ConvexPolygon as u64 => Some(Self::ConvexPolygon),
+            #[cfg(feature = "dim3")]
+            x if x == Self::ConvexPolyhedron as u64 => Some(Self::ConvexPolyhedron),
+            #[cfg(feature = "dim3")]
+            x if x == Self::Cylinder as u64 => Some(Self::Cylinder),
+            #[cfg(feature = "dim3")]
+            x if x == Self::Cone as u64 => Some(Self::Cone),
+            x if x == Self::RoundCuboid as u64 => Some(Self::RoundCuboid),
+            x if x == Self::RoundTriangle as u64 => Some(Self::RoundTriangle),
+            #[cfg(feature = "dim3")]
+            x if x == Self::RoundCylinder as u64 => Some(Self::RoundCylinder),
+            #[cfg(feature = "dim3")]
+            x if x == Self::RoundCone as u64 => Some(Self::RoundCone),
+            #[cfg(feature = "dim3")]
+            x if x == Self::RoundConvexPolyhedron as u64 => Some(Self::RoundConvexPolyhedron),
+            #[cfg(feature = "dim2")]
+            x if x == Self::RoundConvexPolygon as u64 => Some(Self::RoundConvexPolygon),
+            x if x == Self::Custom as u64 => Some(Self::Custom),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Copy, Clone)]
