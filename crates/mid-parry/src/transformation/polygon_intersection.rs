@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): replaced `ordered-float` and `thiserror` with core APIs (Deps Step 1).
+// Modified by Mid Engine (Apache-2.0): replaced `ordered-float` and `thiserror` with core APIs (Deps Step 1). Replaced `log::*` with crate-local no-op log macros (Deps Step 3).
 use crate::math::Vector2;
 use alloc::{vec, vec::Vec};
 
@@ -968,7 +968,7 @@ pub fn polygons_intersection(
                             TriangleOrientation::Clockwise => 0,
                             TriangleOrientation::CounterClockwise => 1,
                             TriangleOrientation::Degenerate => {
-                                log::debug!("Unhandled edge-edge overlap case.");
+                                log_debug!("Unhandled edge-edge overlap case.");
                                 0
                             }
                         }
@@ -1124,7 +1124,7 @@ fn compute_sorted_edge_intersections(
                 }
                 SegmentsIntersection::Segment { .. } => {
                     // TODO
-                    log::debug!(
+                    log_debug!(
                         "Collinear segment-segment intersections not properly handled yet."
                     );
                 }

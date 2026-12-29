@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Replaced `log::*` with crate-local no-op log macros (Deps Step 3).
 //! Three-dimensional penetration depth queries using the Expanding Polytope Algorithm.
 //!
 //! This module provides the 3D-specific implementation of EPA, which works with
@@ -139,7 +140,7 @@ impl Face {
             2
         } else {
             if self.pts[2] != id {
-                log::debug!(
+                log_debug!(
                     "Hit unexpected state in EPA: found index {}, expected: {}.",
                     self.pts[2],
                     id
@@ -544,7 +545,7 @@ impl EPA {
                 // Related issues:
                 // https://github.com/dimforge/parry/issues/253
                 // https://github.com/dimforge/parry/issues/246
-                log::debug!("Hit unexpected state in EPA: failed to project the origin on the initial simplex.");
+                log_debug!("Hit unexpected state in EPA: failed to project the origin on the initial simplex.");
                 return None;
             }
         } else {

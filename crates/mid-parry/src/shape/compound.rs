@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): replaced Option::is_none_or (Rust 1.82) with map_or for Rust 1.75 MSRV.
+// Modified by Mid Engine (Apache-2.0): replaced Option::is_none_or (Rust 1.82) with map_or for Rust 1.75 MSRV. Replaced `bitflags::bitflags!` with `mid_bitflags!` (Deps Step 3).
 //!
 //! Shape composed from the union of primitives.
 //!
@@ -29,7 +29,7 @@ use alloc::vec::Vec;
 /// Controls how a [`Compound`] is loaded.
 pub struct CompoundFlags(u8);
 
-bitflags::bitflags! {
+mid_bitflags! {
     impl CompoundFlags: u8 {
         /// If set, the edges (2D) or faces (3D) where two parts meet are treated as interior to
         /// the union, and contact normals are clamped to the surviving outline. This removes the

@@ -416,6 +416,24 @@ impl<T, const N: usize> MidVec<T, N> {
         }
     }
 
+    /// Retains only the elements specified by the predicate.
+    ///
+    /// Elements for which `f` returns `false` are removed in place while
+    /// preserving the relative order of retained elements.
+    pub fn retain<F>(&mut self, mut f: F)
+    where
+        F: FnMut(&T) -> bool,
+    {
+        let mut i = 0;
+        while i < self.len_val() {
+            if f(&self.as_slice()[i]) {
+                i += 1;
+            } else {
+                let _ = self.remove(i);
+            }
+        }
+    }
+
     pub fn truncate(&mut self, new_len: usize) {
         let len = self.len_val();
         if new_len >= len {

@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Replaced `bitflags::bitflags!` with `mid_bitflags!` (Deps Step 3).
 use core::ops::Range;
 // TODO: Replace nalgebra Array2 with a custom Vec-based storage for heightfield data
 #[cfg(feature = "alloc")]
@@ -19,7 +20,7 @@ use crate::math::ComplexField;
 /// The status of the cell of a heightfield.
 pub struct HeightFieldCellStatus(u8);
 
-bitflags::bitflags! {
+mid_bitflags! {
     impl HeightFieldCellStatus: u8 {
         /// If this bit is set, the concerned heightfield cell is subdivided using a Z pattern.
         const ZIGZAG_SUBDIVISION = 0b00000001;
@@ -42,7 +43,7 @@ bitflags::bitflags! {
 /// Flags controlling the behavior of some operations involving heightfields.
 pub struct HeightFieldFlags(u8);
 
-bitflags::bitflags! {
+mid_bitflags! {
     impl HeightFieldFlags: u8 {
         /// If set, a special treatment will be applied to contact manifold calculation to eliminate
         /// or fix contacts normals that could lead to incorrect bumps in physics simulation (especially

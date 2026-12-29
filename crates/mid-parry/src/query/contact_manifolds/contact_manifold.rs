@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Replaced `arrayvec::ArrayVec` with `mid_math::MidVec` (Deps Step 3).
 use crate::math::{Pose, Real, Vector};
 use crate::shape::PackedFeatureId;
 #[cfg(feature = "dim3")]
@@ -476,7 +477,8 @@ pub struct ContactManifold<ManifoldData, ContactData> {
     // And for 2D use an ArrayVec since there will never be more than 2 contacts anyways.
     /// The contacts points.
     #[cfg(feature = "dim2")]
-    pub points: arrayvec::ArrayVec<TrackedContact<ContactData>, 2>,
+    #[cfg_attr(feature = "serde-serialize", serde(with = "mid_vec_serde"))]
+    pub points: mid_math::MidVec<TrackedContact<ContactData>, 2>,
     /// The contacts points.
     #[cfg(feature = "dim3")]
     pub points: Vec<TrackedContact<ContactData>>,
@@ -568,7 +570,7 @@ impl<ManifoldData, ContactData: Default + Copy> ContactManifold<ManifoldData, Co
     pub fn with_data(subshape1: u32, subshape2: u32, data: ManifoldData) -> Self {
         Self {
             #[cfg(feature = "dim2")]
-            points: arrayvec::ArrayVec::new(),
+            points: mid_math::MidVec::new(),
             #[cfg(feature = "dim3")]
             points: Vec::new(),
             local_n1: Vector::ZERO,
@@ -911,5 +913,26 @@ impl<ManifoldData, ContactData: Default + Copy> ContactManifold<ManifoldData, Co
         }
 
         Some(deepest)
+    }
+}
+
+#[cfg(all(feature = "dim2", feature = "serde-serialize"))]
+mod mid_vec_serde {
+    use alloc::vec::Vec;
+    use mid_math::MidVec;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, const N: usize, S: Serializer>(
+        vec: &MidVec<T, N>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        vec.as_slice().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, const N: usize, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<MidVec<T, N>, D::Error> {
+        let items = Vec::<T>::deserialize(deserializer)?;
+        Ok(MidVec::from_vec_or_inline(items))
     }
 }

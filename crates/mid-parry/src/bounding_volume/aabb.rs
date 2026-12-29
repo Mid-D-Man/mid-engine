@@ -1,11 +1,11 @@
-// Modified by Mid Engine (Apache-2.0): replaced `glamx::{Vec2, DVec2}` with `mid_math` (Math Step 4).
+// Modified by Mid Engine (Apache-2.0): replaced `glamx::{Vec2, DVec2}` with `mid_math` (Math Step 4). Replaced `arrayvec::ArrayVec` with `mid_math::MidVec` (Deps Step 3).
 //! Axis Aligned Bounding Box.
 
 use crate::bounding_volume::{BoundingSphere, BoundingVolume};
 use crate::math::{Pose, Real, Vector, VectorExt, DIM, TWO_DIM};
 use crate::shape::{Cuboid, SupportMap};
 use crate::utils::PoseOps;
-use arrayvec::ArrayVec;
+use mid_math::MidVec;
 use num::Bounded;
 
 use crate::query::{Ray, RayCast};
@@ -604,7 +604,7 @@ impl Aabb {
     ///
     /// Removing another `Aabb` from `self` will result in zero, one, or up to 4 (in 2D) or 8 (in 3D)
     /// new smaller Aabbs.
-    pub fn difference(&self, rhs: &Aabb) -> ArrayVec<Self, TWO_DIM> {
+    pub fn difference(&self, rhs: &Aabb) -> MidVec<Self, TWO_DIM> {
         self.difference_with_cut_sequence(rhs).0
     }
 
@@ -629,9 +629,9 @@ impl Aabb {
     pub fn difference_with_cut_sequence(
         &self,
         rhs: &Aabb,
-    ) -> (ArrayVec<Self, TWO_DIM>, ArrayVec<(i8, Real), TWO_DIM>) {
-        let mut result = ArrayVec::new();
-        let mut cut_sequence = ArrayVec::new();
+    ) -> (MidVec<Self, TWO_DIM>, MidVec<(i8, Real), TWO_DIM>) {
+        let mut result = MidVec::new();
+        let mut cut_sequence = MidVec::new();
 
         // NOTE: special case when the boxes are disjoint.
         //       This isn’t exactly the same as `!self.intersects(rhs)`

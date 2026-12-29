@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Replaced `bitflags::bitflags!` with `mid_bitflags!` (Deps Step 3).
 use crate::bounding_volume::Aabb;
 use crate::math::{Pose, Vector};
 use crate::partitioning::{Bvh, BvhBuildStrategy};
@@ -22,7 +23,7 @@ use crate::query::details::NormalConstraints;
 /// Controls how a [`Polyline`] is loaded.
 pub struct PolylineFlags(u8);
 
-bitflags::bitflags! {
+mid_bitflags! {
     impl PolylineFlags: u8 {
         /// If set, the polyline is treated as one-sided: a pseudo-normal is computed at every
         /// vertex and contact normals are clamped to the outward side, the *right* of each

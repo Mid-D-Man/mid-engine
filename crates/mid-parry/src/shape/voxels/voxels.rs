@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Replaced `bitflags::bitflags!` with `mid_bitflags!` (Deps Step 3).
 use super::{
     VoxelIndex, EMPTY_FACE_MASK, FACES_TO_FEATURE_MASKS, FACES_TO_OCTANT_MASKS,
     FACES_TO_VOXEL_TYPES, INTERIOR_FACE_MASK,
@@ -78,7 +79,7 @@ pub enum VoxelType {
 /// The status of the cell of an heightfield.
 pub struct AxisMask(u8);
 
-bitflags::bitflags! {
+mid_bitflags! {
     /// Flags for identifying signed directions along coordinate axes, or faces of a voxel.
     impl AxisMask: u8 {
         /// The direction or face along the `+x` coordinate axis.

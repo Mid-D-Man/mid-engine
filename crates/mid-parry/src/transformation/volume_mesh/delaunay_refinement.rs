@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Replaced `log::*` with crate-local no-op log macros (Deps Step 3).
 //! Triangulation of the interior of a closed polyline, by Delaunay refinement (Ruppert's and
 //! Chew's algorithms, as implemented by `spade`).
 
@@ -79,7 +80,7 @@ pub fn triangulate(
     );
 
     if !refinement.refinement_complete {
-        log::warn!(
+        log_warn!(
             "volume_mesh: the refinement ran out of vertices after {budget}; some elements are \
              badly shaped. Try a larger cell size or a smaller minimum angle."
         );

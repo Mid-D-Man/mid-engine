@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Replaced `log::*` with crate-local no-op log macros (Deps Step 3).
 use crate::math::{Real, RealField, Vector};
 use crate::query::{
     self, ClosestPoints, NonlinearRigidMotion, QueryDispatcher, ShapeCastHit, ShapeCastStatus,
@@ -200,7 +201,7 @@ where
             ClosestPoints::Disjoint => {
                 // TODO: this case should be unreachable and needs some debugging
                 //       see: https://github.com/dimforge/parry/issues/176
-                log::debug!(
+                log_debug!(
                     "Closest points not found despite setting the max distance to infinity."
                 );
                 result.status = ShapeCastStatus::Failed;

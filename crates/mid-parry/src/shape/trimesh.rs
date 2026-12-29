@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): replaced `thiserror` with core Display/Error and `ena` with local `UnionFind` (Deps Step 1).
+// Modified by Mid Engine (Apache-2.0): replaced `thiserror` with core Display/Error and `ena` with local `UnionFind` (Deps Step 1). Replaced `bitflags::bitflags!` with `mid_bitflags!` (Deps Step 3).
 use crate::bounding_volume::Aabb;
 #[cfg(feature = "dim3")]
 use crate::math::VectorExt;
@@ -499,7 +499,7 @@ pub struct TriMeshTopology {
 /// Controls how a [`TriMesh`] should be loaded.
 pub struct TriMeshFlags(u16);
 
-bitflags::bitflags! {
+mid_bitflags! {
     impl TriMeshFlags: u16 {
         /// If set, the half-edge topology of the trimesh will be computed if possible.
         const HALF_EDGE_TOPOLOGY = 1;
