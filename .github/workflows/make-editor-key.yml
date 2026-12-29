@@ -1,0 +1,91 @@
+# .github/workflows/make-editor-key.yml
+# ONE-TIME setup. Stores the key that signs the Mid Engine editor APK as two repository secrets (EDITOR_KEYSTORE_B64 and
+# EDITOR_KEYSTORE_PASSWORD), which "Editor Android APK" uses from then on. See docs/mid-editor.md, ".github/workflows/make-editor-key.yml".
+#
+# Needs ONE secret you create first, because GitHub's built-in token is not allowed to write secrets:
+#   SECRETS_ADMIN_PAT  a fine-grained personal access token for THIS repository only, Repository permissions -> Secrets: Read and write.
+# Delete the token and that secret after this workflow has run.
+#
+# source=cached keeps the key pair the installed app was signed with (no uninstall). It is under a new random password in the secret.
+name: Make editor signing key
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "cached = keep the installed app's key. new = fresh key (uninstall the app once; its prefabs are lost)"
+        type: choice
+        default: "cached"
+        options: ["cached", "new"]
+      replace_secrets:
+        description: "yes = overwrite signing secrets that already exist"
+        type: choice
+        default: "no"
+        options: ["no", "yes"]
+
+permissions:
+  contents: read
+
+jobs:
+  make-key:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The same path and key as the "Restore the debug key" step of editor-android.yml, or the cache is not found.
+      - name: Restore the key the editor has been signed with
+        id: cached
+        if: inputs.source == 'cached'
+        uses: actions/cache/restore@v4
+        with:
+          path: build/editor-android/debug.keystore
+          key: mid-editor-debug-keystore-v1
+
+      - name: Store the key as repository secrets
+        env:
+          GH_TOKEN: ${{ secrets.SECRETS_ADMIN_PAT }}
+          REPO: ${{ github.repository }}
+          SOURCE: ${{ inputs.source }}
+          REPLACE: ${{ inputs.replace_secrets }}
+          CACHE_HIT: ${{ steps.cached.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          die() { echo "::error::$*"; exit 1; }
+
+          [ -n "${GH_TOKEN:-}" ] || die "Add the repository secret SECRETS_ADMIN_PAT first (fine-grained token, this repository only, Secrets: Read and write)."
+
+          existing="$(gh secret list --repo "$REPO")"
+          if grep -qE '^EDITOR_KEYSTORE_(B64|PASSWORD)([[:space:]]|$)' <<<"$existing" && [ "$REPLACE" != "yes" ]; then
+            die "Signing secrets already exist. Nothing was changed. Run again with replace_secrets=yes to overwrite them."
+          fi
+
+          alias=mideditordebug
+          old=build/editor-android/debug.keystore
+          new="$(mktemp -d)/editor.p12"
+          NEW_PASS="$(openssl rand -hex 24)"
+          export NEW_PASS
+          echo "::add-mask::$NEW_PASS"
+
+          if [ "$SOURCE" = "cached" ]; then
+            [ "$CACHE_HIT" = "true" ] && [ -f "$old" ] || die "The cached key is gone. Nothing was changed. source=new makes a fresh one, but then the installed app must be uninstalled once and its prefabs are lost, so copy them out first."
+            OLD_PASS=android keytool -importkeystore -noprompt \
+              -srckeystore "$old" -srcstorepass:env OLD_PASS -srcalias "$alias" -srckeypass:env OLD_PASS \
+              -destkeystore "$new" -deststoretype PKCS12 -deststorepass:env NEW_PASS -destkeypass:env NEW_PASS
+          else
+            keytool -genkeypair -keystore "$new" -storetype PKCS12 -storepass:env NEW_PASS -keypass:env NEW_PASS \
+              -alias "$alias" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Mid Editor"
+          fi
+
+          # Values go in on stdin, never on a command line.
+          printf '%s' "$NEW_PASS" | gh secret set EDITOR_KEYSTORE_PASSWORD --repo "$REPO"
+          base64 -w0 "$new" | gh secret set EDITOR_KEYSTORE_B64 --repo "$REPO"
+
+          # The certificate is public. Printed the way apksigner prints it, so the two can be compared.
+          cert="$(keytool -exportcert -keystore "$new" -storepass:env NEW_PASS -alias "$alias" | sha256sum | cut -d' ' -f1)"
+          rm -f "$new"
+          echo "Stored EDITOR_KEYSTORE_B64 and EDITOR_KEYSTORE_PASSWORD."
+          echo "Signing certificate SHA-256: $cert"
+          {
+            echo "### Editor signing key stored (source: $SOURCE)"
+            echo "Signing certificate SHA-256: \`$cert\`"
+            echo "Every later **Editor Android APK** run shows the same one. Now delete the SECRETS_ADMIN_PAT secret and its token."
+          } >> "$GITHUB_STEP_SUMMARY"
