@@ -37,14 +37,22 @@ impl Pose3 {
         Self { translation, rotation: Quat::IDENTITY }
     }
 
+    /// Construct a pure-rotation pose from a scaled axis (`axis * angle_rad`), matching `glamx::Pose3::rotation`.
     #[inline]
-    pub fn rotation(&self) -> Quat {
-        self.rotation
+    pub fn rotation(scaled_axis: Vec3) -> Self {
+        Self { translation: Vec3::ZERO, rotation: Quat::from_scaled_axis(scaled_axis) }
     }
 
+    /// Construct a pure-rotation pose from a quaternion.
     #[inline]
-    pub fn translation(&self) -> Vec3 {
-        self.translation
+    pub fn from_rotation(rotation: Quat) -> Self {
+        Self { translation: Vec3::ZERO, rotation }
+    }
+
+    /// Construct a pure-translation pose from `(x, y, z)`, matching `glamx::Pose3::translation`.
+    #[inline]
+    pub fn translation(x: f32, y: f32, z: f32) -> Self {
+        Self { translation: Vec3::new(x, y, z), rotation: Quat::IDENTITY }
     }
 
     #[inline]

@@ -441,3 +441,62 @@ pub(crate) fn quat_from_rotation_axes(x_axis: Vec3, y_axis: Vec3, z_axis: Vec3) 
         }
     }
             }
+
+// ── Reference operator impls (glam parity) ────────────────────────────────────
+
+impl core::ops::Neg for &Quat {
+    type Output = Quat;
+    #[inline(always)] fn neg(self) -> Quat { -(*self) }
+}
+impl core::ops::Add<&Quat> for Quat {
+    type Output = Quat;
+    #[inline(always)] fn add(self, r: &Quat) -> Quat { self + *r }
+}
+impl core::ops::Add<Quat> for &Quat {
+    type Output = Quat;
+    #[inline(always)] fn add(self, r: Quat) -> Quat { *self + r }
+}
+impl core::ops::Add<&Quat> for &Quat {
+    type Output = Quat;
+    #[inline(always)] fn add(self, r: &Quat) -> Quat { *self + *r }
+}
+impl core::ops::Sub<&Quat> for Quat {
+    type Output = Quat;
+    #[inline(always)] fn sub(self, r: &Quat) -> Quat { self - *r }
+}
+impl core::ops::Sub<Quat> for &Quat {
+    type Output = Quat;
+    #[inline(always)] fn sub(self, r: Quat) -> Quat { *self - r }
+}
+impl core::ops::Sub<&Quat> for &Quat {
+    type Output = Quat;
+    #[inline(always)] fn sub(self, r: &Quat) -> Quat { *self - *r }
+}
+impl core::ops::Mul<&Quat> for Quat {
+    type Output = Quat;
+    #[inline(always)] fn mul(self, r: &Quat) -> Quat { self * *r }
+}
+impl core::ops::Mul<Quat> for &Quat {
+    type Output = Quat;
+    #[inline(always)] fn mul(self, r: Quat) -> Quat { *self * r }
+}
+impl core::ops::Mul<&Quat> for &Quat {
+    type Output = Quat;
+    #[inline(always)] fn mul(self, r: &Quat) -> Quat { *self * *r }
+}
+impl core::ops::Mul<f32> for &Quat {
+    type Output = Quat;
+    #[inline(always)] fn mul(self, s: f32) -> Quat { *self * s }
+}
+impl core::ops::Mul<&Vec3> for Quat {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, v: &Vec3) -> Vec3 { self * *v }
+}
+impl core::ops::Mul<Vec3> for &Quat {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, v: Vec3) -> Vec3 { *self * v }
+}
+impl core::ops::Mul<&Vec3> for &Quat {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, v: &Vec3) -> Vec3 { *self * *v }
+}

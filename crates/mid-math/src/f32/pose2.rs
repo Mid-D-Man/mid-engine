@@ -39,14 +39,22 @@ impl Pose2 {
         Self { translation, rotation: Rot2::IDENTITY }
     }
 
+    /// Construct a pure-rotation pose from an angle (radians), matching `glamx::Pose2::rotation`.
     #[inline]
-    pub fn rotation(&self) -> Rot2 {
-        self.rotation
+    pub fn rotation(angle: f32) -> Self {
+        Self { translation: Vec2::ZERO, rotation: Rot2::from_angle(angle) }
     }
 
+    /// Construct a pure-rotation pose from a [`Rot2`].
     #[inline]
-    pub fn translation(&self) -> Vec2 {
-        self.translation
+    pub fn from_rotation(rotation: Rot2) -> Self {
+        Self { translation: Vec2::ZERO, rotation }
+    }
+
+    /// Construct a pure-translation pose from `(x, y)`, matching `glamx::Pose2::translation`.
+    #[inline]
+    pub fn translation(x: f32, y: f32) -> Self {
+        Self { translation: Vec2::new(x, y), rotation: Rot2::IDENTITY }
     }
 
     #[inline]

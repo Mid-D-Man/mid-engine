@@ -39,14 +39,22 @@ impl DPose2 {
         Self { translation, rotation: DRot2::IDENTITY }
     }
 
+    /// Construct a pure-rotation pose from an angle (radians), matching `glamx::DPose2::rotation`.
     #[inline]
-    pub fn rotation(&self) -> DRot2 {
-        self.rotation
+    pub fn rotation(angle: f64) -> Self {
+        Self { translation: DVec2::ZERO, rotation: DRot2::from_angle(angle) }
     }
 
+    /// Construct a pure-rotation pose from a [`DRot2`].
     #[inline]
-    pub fn translation(&self) -> DVec2 {
-        self.translation
+    pub fn from_rotation(rotation: DRot2) -> Self {
+        Self { translation: DVec2::ZERO, rotation }
+    }
+
+    /// Construct a pure-translation pose from `(x, y)`, matching `glamx::DPose2::translation`.
+    #[inline]
+    pub fn translation(x: f64, y: f64) -> Self {
+        Self { translation: DVec2::new(x, y), rotation: DRot2::IDENTITY }
     }
 
     #[inline]

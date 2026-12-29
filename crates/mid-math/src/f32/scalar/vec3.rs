@@ -535,3 +535,87 @@ impl AsMut<[f32; 3]> for Vec3 {
     }
 }
 
+// ── Reference operator impls & Sum (glam parity) ─────────────────────────────
+
+impl core::iter::Sum for Vec3 {
+    #[inline]
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::ZERO, |acc, x| acc + x)
+    }
+}
+
+impl<'a> core::iter::Sum<&'a Vec3> for Vec3 {
+    #[inline]
+    fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
+        iter.fold(Self::ZERO, |acc, x| acc + *x)
+    }
+}
+
+impl core::ops::Neg for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn neg(self) -> Vec3 { -(*self) }
+}
+
+impl core::ops::Add<&Vec3> for Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn add(self, r: &Vec3) -> Vec3 { self + *r }
+}
+impl core::ops::Add<Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn add(self, r: Vec3) -> Vec3 { *self + r }
+}
+impl core::ops::Add<&Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn add(self, r: &Vec3) -> Vec3 { *self + *r }
+}
+
+impl core::ops::Sub<&Vec3> for Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn sub(self, r: &Vec3) -> Vec3 { self - *r }
+}
+impl core::ops::Sub<Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn sub(self, r: Vec3) -> Vec3 { *self - r }
+}
+impl core::ops::Sub<&Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn sub(self, r: &Vec3) -> Vec3 { *self - *r }
+}
+
+impl core::ops::Mul<&Vec3> for Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, r: &Vec3) -> Vec3 { self * *r }
+}
+impl core::ops::Mul<Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, r: Vec3) -> Vec3 { *self * r }
+}
+impl core::ops::Mul<&Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, r: &Vec3) -> Vec3 { *self * *r }
+}
+impl core::ops::Mul<f32> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, s: f32) -> Vec3 { *self * s }
+}
+impl core::ops::Mul<&Vec3> for f32 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, v: &Vec3) -> Vec3 { self * *v }
+}
+
+impl core::ops::Div<&Vec3> for Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn div(self, r: &Vec3) -> Vec3 { self / *r }
+}
+impl core::ops::Div<Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn div(self, r: Vec3) -> Vec3 { *self / r }
+}
+impl core::ops::Div<&Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn div(self, r: &Vec3) -> Vec3 { *self / *r }
+}
+impl core::ops::Div<f32> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn div(self, s: f32) -> Vec3 { *self / s }
+}

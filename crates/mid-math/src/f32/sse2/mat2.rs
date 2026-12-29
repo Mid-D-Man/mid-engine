@@ -69,6 +69,38 @@ impl Mat2 {
     }
 
     #[inline]
+    /// Returns the matrix columns as a 2×2 column-major array.
+    #[inline]
+    pub fn to_cols_array_2d(self) -> [[f32; 2]; 2] {
+        [[self.x_axis.x, self.x_axis.y], [self.y_axis.x, self.y_axis.y]]
+    }
+
+    /// Returns column `index` (`0` or `1`).
+    #[inline]
+    pub fn col(&self, index: usize) -> Vec2 {
+        match index {
+            0 => self.x_axis,
+            1 => self.y_axis,
+            _ => panic!("Mat2 column index {index} out of bounds"),
+        }
+    }
+
+    /// Returns row `index` (`0` or `1`).
+    #[inline]
+    pub fn row(&self, index: usize) -> Vec2 {
+        match index {
+            0 => Vec2::new(self.x_axis.x, self.y_axis.x),
+            1 => Vec2::new(self.x_axis.y, self.y_axis.y),
+            _ => panic!("Mat2 row index {index} out of bounds"),
+        }
+    }
+
+    /// Alias for [`Self::inverse`] matching `Mat3::try_inverse` / `glamx`.
+    #[inline]
+    pub fn try_inverse(self) -> Option<Self> {
+        self.inverse()
+    }
+
     pub fn from_cols_array_2d(m: &[[f32; 2]; 2]) -> Self {
         Self::from_cols(Vec2::from(m[0]), Vec2::from(m[1]))
     }
@@ -316,3 +348,62 @@ impl From<Mat2> for [[f32; 2]; 2] {
     #[inline]
     fn from(m: Mat2) -> Self { [m.x_axis.to_array(), m.y_axis.to_array()] }
              }
+
+// ── Reference operator impls (glam parity) ────────────────────────────────────
+
+impl core::ops::Mul<&Mat2> for Mat2 {
+    type Output = Mat2;
+    #[inline(always)] fn mul(self, r: &Mat2) -> Mat2 { self * *r }
+}
+impl core::ops::Mul<Mat2> for &Mat2 {
+    type Output = Mat2;
+    #[inline(always)] fn mul(self, r: Mat2) -> Mat2 { *self * r }
+}
+impl core::ops::Mul<&Mat2> for &Mat2 {
+    type Output = Mat2;
+    #[inline(always)] fn mul(self, r: &Mat2) -> Mat2 { *self * *r }
+}
+impl core::ops::Mul<&Vec2> for Mat2 {
+    type Output = Vec2;
+    #[inline(always)] fn mul(self, v: &Vec2) -> Vec2 { self * *v }
+}
+impl core::ops::Mul<Vec2> for &Mat2 {
+    type Output = Vec2;
+    #[inline(always)] fn mul(self, v: Vec2) -> Vec2 { *self * v }
+}
+impl core::ops::Mul<&Vec2> for &Mat2 {
+    type Output = Vec2;
+    #[inline(always)] fn mul(self, v: &Vec2) -> Vec2 { *self * *v }
+}
+impl core::ops::Mul<f32> for &Mat2 {
+    type Output = Mat2;
+    #[inline(always)] fn mul(self, s: f32) -> Mat2 { *self * s }
+}
+impl core::ops::Mul<&Mat2> for f32 {
+    type Output = Mat2;
+    #[inline(always)] fn mul(self, m: &Mat2) -> Mat2 { self * *m }
+}
+impl core::ops::Add<&Mat2> for Mat2 {
+    type Output = Mat2;
+    #[inline(always)] fn add(self, r: &Mat2) -> Mat2 { self + *r }
+}
+impl core::ops::Add<Mat2> for &Mat2 {
+    type Output = Mat2;
+    #[inline(always)] fn add(self, r: Mat2) -> Mat2 { *self + r }
+}
+impl core::ops::Add<&Mat2> for &Mat2 {
+    type Output = Mat2;
+    #[inline(always)] fn add(self, r: &Mat2) -> Mat2 { *self + *r }
+}
+impl core::ops::Sub<&Mat2> for Mat2 {
+    type Output = Mat2;
+    #[inline(always)] fn sub(self, r: &Mat2) -> Mat2 { self - *r }
+}
+impl core::ops::Sub<Mat2> for &Mat2 {
+    type Output = Mat2;
+    #[inline(always)] fn sub(self, r: Mat2) -> Mat2 { *self - r }
+}
+impl core::ops::Sub<&Mat2> for &Mat2 {
+    type Output = Mat2;
+    #[inline(always)] fn sub(self, r: &Mat2) -> Mat2 { *self - *r }
+}

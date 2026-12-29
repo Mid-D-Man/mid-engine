@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): replaced `glamx::Vec3A` with `mid_math::Vec3` in `BvhNodeSimd`.
+// Modified by Mid Engine (Apache-2.0): replaced unsafe `BvhNode` -> `&BvhNodeSimd` transmute with by-value copy and updated `BvhNodeWide` size assertion for 16-byte `mid_math::Vec3` (Math Step 5).
 use super::bvh_optimize::BvhIncrementalOptimizationState;
 use super::BvhOptimizationHeapEntry;
 use crate::bounding_volume::{Aabb, BoundingVolume};
@@ -278,7 +278,7 @@ pub struct BvhNodeWide {
 #[cfg(all(feature = "dim3", feature = "f32"))]
 static_assertions::const_assert_eq!(align_of::<BvhNodeWide>(), 64);
 #[cfg(all(feature = "dim3", feature = "f32"))]
-static_assertions::assert_eq_size!(BvhNodeWide, [u8; 64]);
+static_assertions::assert_eq_size!(BvhNodeWide, [u8; 128]);
 
 impl BvhNodeWide {
     /// Creates a new `BvhNodeWide` with both children zeroed out.
@@ -406,11 +406,6 @@ pub(super) struct BvhNodeSimd {
     maxs: mid_math::Vec3,
 }
 
-// SAFETY: compile-time assertions to ensure we can transmute between `BvhNode` and `BvhNodeSimd`.
-#[cfg(all(feature = "dim3", feature = "f32"))]
-static_assertions::assert_eq_align!(BvhNode, BvhNodeSimd);
-#[cfg(all(feature = "dim3", feature = "f32"))]
-static_assertions::assert_eq_size!(BvhNode, BvhNodeSimd);
 
 /// A single node (internal or leaf) of a BVH.
 ///
@@ -610,10 +605,11 @@ impl BvhNode {
 
     #[inline(always)]
     #[cfg(all(feature = "dim3", feature = "f32"))]
-    pub(super) fn as_simd(&self) -> &BvhNodeSimd {
-        // SAFETY: BvhNode is declared with the alignment
-        //         and size of two SimdReal.
-        unsafe { core::mem::transmute(self) }
+    pub(super) fn as_simd(&self) -> BvhNodeSimd {
+        BvhNodeSimd {
+            mins: self.mins,
+            maxs: self.maxs,
+        }
     }
 
     #[inline(always)]

@@ -549,3 +549,62 @@ impl From<[[f32;3];3]> for Mat3 { fn from(m: [[f32;3];3]) -> Self { Self::from_c
 impl From<Mat3> for [[f32;3];3] { fn from(m: Mat3) -> Self { m.to_cols_array_2d() } }
 impl From<[f32;9]> for Mat3 { fn from(m: [f32;9]) -> Self { Self::from_cols_array(&m) } }
 impl From<Mat3> for [f32;9] { fn from(m: Mat3) -> Self { m.to_cols_array() } }
+
+// ── Reference operator impls (glam parity) ────────────────────────────────────
+
+impl core::ops::Mul<&Mat3> for Mat3 {
+    type Output = Mat3;
+    #[inline(always)] fn mul(self, r: &Mat3) -> Mat3 { self * *r }
+}
+impl core::ops::Mul<Mat3> for &Mat3 {
+    type Output = Mat3;
+    #[inline(always)] fn mul(self, r: Mat3) -> Mat3 { *self * r }
+}
+impl core::ops::Mul<&Mat3> for &Mat3 {
+    type Output = Mat3;
+    #[inline(always)] fn mul(self, r: &Mat3) -> Mat3 { *self * *r }
+}
+impl core::ops::Mul<&Vec3> for Mat3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, v: &Vec3) -> Vec3 { self * *v }
+}
+impl core::ops::Mul<Vec3> for &Mat3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, v: Vec3) -> Vec3 { *self * v }
+}
+impl core::ops::Mul<&Vec3> for &Mat3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, v: &Vec3) -> Vec3 { *self * *v }
+}
+impl core::ops::Mul<f32> for &Mat3 {
+    type Output = Mat3;
+    #[inline(always)] fn mul(self, s: f32) -> Mat3 { *self * s }
+}
+impl core::ops::Mul<&Mat3> for f32 {
+    type Output = Mat3;
+    #[inline(always)] fn mul(self, m: &Mat3) -> Mat3 { self * *m }
+}
+impl core::ops::Add<&Mat3> for Mat3 {
+    type Output = Mat3;
+    #[inline(always)] fn add(self, r: &Mat3) -> Mat3 { self + *r }
+}
+impl core::ops::Add<Mat3> for &Mat3 {
+    type Output = Mat3;
+    #[inline(always)] fn add(self, r: Mat3) -> Mat3 { *self + r }
+}
+impl core::ops::Add<&Mat3> for &Mat3 {
+    type Output = Mat3;
+    #[inline(always)] fn add(self, r: &Mat3) -> Mat3 { *self + *r }
+}
+impl core::ops::Sub<&Mat3> for Mat3 {
+    type Output = Mat3;
+    #[inline(always)] fn sub(self, r: &Mat3) -> Mat3 { self - *r }
+}
+impl core::ops::Sub<Mat3> for &Mat3 {
+    type Output = Mat3;
+    #[inline(always)] fn sub(self, r: Mat3) -> Mat3 { *self - r }
+}
+impl core::ops::Sub<&Mat3> for &Mat3 {
+    type Output = Mat3;
+    #[inline(always)] fn sub(self, r: &Mat3) -> Mat3 { *self - *r }
+}

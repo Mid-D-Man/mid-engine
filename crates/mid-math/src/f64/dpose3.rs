@@ -32,14 +32,16 @@ impl DPose3 {
         Self { translation, rotation: DQuat::IDENTITY }
     }
 
+    /// Construct a pure-rotation pose from a double-precision quaternion.
     #[inline]
-    pub fn rotation(&self) -> DQuat {
-        self.rotation
+    pub fn from_rotation(rotation: DQuat) -> Self {
+        Self { translation: DVec3::ZERO, rotation }
     }
 
+    /// Construct a pure-translation pose from `(x, y, z)`, matching `glamx::DPose3::translation`.
     #[inline]
-    pub fn translation(&self) -> DVec3 {
-        self.translation
+    pub fn translation(x: f64, y: f64, z: f64) -> Self {
+        Self { translation: DVec3::new(x, y, z), rotation: DQuat::IDENTITY }
     }
 
     #[inline]

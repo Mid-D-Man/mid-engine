@@ -142,6 +142,31 @@ impl Vec3 {
 
     #[inline] pub fn normalize_or(self, fallback: Self) -> Self { self.try_normalize().unwrap_or(fallback) }
     #[inline] pub fn normalize_or_zero(self) -> Self { self.normalize_or(Self::ZERO) }
+    /// Normalizes `self` and returns `(normalized, length)`.
+    /// Returns `(Self::ZERO, 0.0)` if the length is below `EPSILON`.
+    #[inline]
+    pub fn normalize_and_length(self) -> (Self, f32) {
+        let l = self.length();
+        if l < EPSILON { (Self::ZERO, 0.0) } else { (self / l, l) }
+    }
+    /// Index (0-2) of the minimum component.
+    #[inline]
+    pub fn min_position(self) -> usize {
+        if self.x <= self.y && self.x <= self.z { 0 } else if self.y <= self.z { 1 } else { 2 }
+    }
+    /// Index (0-2) of the maximum component.
+    #[inline]
+    pub fn max_position(self) -> usize {
+        if self.x >= self.y && self.x >= self.z { 0 } else if self.y >= self.z { 1 } else { 2 }
+    }
+    #[inline(always)] pub fn signum(self) -> Self { Self::new(self.x.signum(), self.y.signum(), self.z.signum()) }
+    #[inline]
+    pub fn sin_cos(self) -> (Self, Self) {
+        let (sx, cx) = self.x.sin_cos();
+        let (sy, cy) = self.y.sin_cos();
+        let (sz, cz) = self.z.sin_cos();
+        (Self::new(sx, sy, sz), Self::new(cx, cy, cz))
+    }
     #[inline] pub fn is_normalized(self) -> bool { (self.length_sq() - 1.0).abs() <= 2e-4 }
 
     #[inline]
@@ -400,3 +425,87 @@ impl AsMut<[f32; 3]> for Vec3 {
     }
 }
 
+// ── Reference operator impls & Sum (glam parity) ─────────────────────────────
+
+impl core::iter::Sum for Vec3 {
+    #[inline]
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::ZERO, |acc, x| acc + x)
+    }
+}
+
+impl<'a> core::iter::Sum<&'a Vec3> for Vec3 {
+    #[inline]
+    fn sum<I: Iterator<Item = &'a Self>>(iter: I) -> Self {
+        iter.fold(Self::ZERO, |acc, x| acc + *x)
+    }
+}
+
+impl core::ops::Neg for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn neg(self) -> Vec3 { -(*self) }
+}
+
+impl core::ops::Add<&Vec3> for Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn add(self, r: &Vec3) -> Vec3 { self + *r }
+}
+impl core::ops::Add<Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn add(self, r: Vec3) -> Vec3 { *self + r }
+}
+impl core::ops::Add<&Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn add(self, r: &Vec3) -> Vec3 { *self + *r }
+}
+
+impl core::ops::Sub<&Vec3> for Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn sub(self, r: &Vec3) -> Vec3 { self - *r }
+}
+impl core::ops::Sub<Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn sub(self, r: Vec3) -> Vec3 { *self - r }
+}
+impl core::ops::Sub<&Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn sub(self, r: &Vec3) -> Vec3 { *self - *r }
+}
+
+impl core::ops::Mul<&Vec3> for Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, r: &Vec3) -> Vec3 { self * *r }
+}
+impl core::ops::Mul<Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, r: Vec3) -> Vec3 { *self * r }
+}
+impl core::ops::Mul<&Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, r: &Vec3) -> Vec3 { *self * *r }
+}
+impl core::ops::Mul<f32> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, s: f32) -> Vec3 { *self * s }
+}
+impl core::ops::Mul<&Vec3> for f32 {
+    type Output = Vec3;
+    #[inline(always)] fn mul(self, v: &Vec3) -> Vec3 { self * *v }
+}
+
+impl core::ops::Div<&Vec3> for Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn div(self, r: &Vec3) -> Vec3 { self / *r }
+}
+impl core::ops::Div<Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn div(self, r: Vec3) -> Vec3 { *self / r }
+}
+impl core::ops::Div<&Vec3> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn div(self, r: &Vec3) -> Vec3 { *self / *r }
+}
+impl core::ops::Div<f32> for &Vec3 {
+    type Output = Vec3;
+    #[inline(always)] fn div(self, s: f32) -> Vec3 { *self / s }
+}
