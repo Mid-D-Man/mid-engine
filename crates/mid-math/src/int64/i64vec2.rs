@@ -162,3 +162,82 @@ impl fmt::Debug for I64Vec2 {
 impl fmt::Display for I64Vec2 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "[{}, {}]", self.x, self.y) }
   }
+
+// ── Reference operator impls (glam parity) ────────────────────────────────────
+
+impl core::ops::Neg for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn neg(self) -> I64Vec2 { -(*self) }
+}
+
+impl core::ops::Add<&I64Vec2> for I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn add(self, r: &I64Vec2) -> I64Vec2 { self + *r }
+}
+impl core::ops::Add<I64Vec2> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn add(self, r: I64Vec2) -> I64Vec2 { *self + r }
+}
+impl core::ops::Add<&I64Vec2> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn add(self, r: &I64Vec2) -> I64Vec2 { *self + *r }
+}
+impl core::ops::Add<i64> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn add(self, s: i64) -> I64Vec2 { *self + s }
+}
+
+impl core::ops::Sub<&I64Vec2> for I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn sub(self, r: &I64Vec2) -> I64Vec2 { self - *r }
+}
+impl core::ops::Sub<I64Vec2> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn sub(self, r: I64Vec2) -> I64Vec2 { *self - r }
+}
+impl core::ops::Sub<&I64Vec2> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn sub(self, r: &I64Vec2) -> I64Vec2 { *self - *r }
+}
+impl core::ops::Sub<i64> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn sub(self, s: i64) -> I64Vec2 { *self - s }
+}
+
+impl core::ops::Mul<&I64Vec2> for I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn mul(self, r: &I64Vec2) -> I64Vec2 { self * *r }
+}
+impl core::ops::Mul<I64Vec2> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn mul(self, r: I64Vec2) -> I64Vec2 { *self * r }
+}
+impl core::ops::Mul<&I64Vec2> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn mul(self, r: &I64Vec2) -> I64Vec2 { *self * *r }
+}
+impl core::ops::Mul<i64> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn mul(self, s: i64) -> I64Vec2 { *self * s }
+}
+impl core::ops::Mul<&I64Vec2> for i64 {
+    type Output = I64Vec2;
+    #[inline] fn mul(self, v: &I64Vec2) -> I64Vec2 { self * *v }
+}
+
+impl core::ops::Div<&I64Vec2> for I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn div(self, r: &I64Vec2) -> I64Vec2 { self / *r }
+}
+impl core::ops::Div<I64Vec2> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn div(self, r: I64Vec2) -> I64Vec2 { *self / r }
+}
+impl core::ops::Div<&I64Vec2> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn div(self, r: &I64Vec2) -> I64Vec2 { *self / *r }
+}
+impl core::ops::Div<i64> for &I64Vec2 {
+    type Output = I64Vec2;
+    #[inline] fn div(self, s: i64) -> I64Vec2 { *self / s }
+}

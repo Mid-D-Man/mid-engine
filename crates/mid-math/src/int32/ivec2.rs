@@ -183,3 +183,82 @@ impl fmt::Display for IVec2 {
         write!(f, "[{}, {}]", self.x, self.y)
     }
       }
+
+// ── Reference operator impls (glam parity) ────────────────────────────────────
+
+impl core::ops::Neg for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn neg(self) -> IVec2 { -(*self) }
+}
+
+impl core::ops::Add<&IVec2> for IVec2 {
+    type Output = IVec2;
+    #[inline] fn add(self, r: &IVec2) -> IVec2 { self + *r }
+}
+impl core::ops::Add<IVec2> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn add(self, r: IVec2) -> IVec2 { *self + r }
+}
+impl core::ops::Add<&IVec2> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn add(self, r: &IVec2) -> IVec2 { *self + *r }
+}
+impl core::ops::Add<i32> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn add(self, s: i32) -> IVec2 { *self + s }
+}
+
+impl core::ops::Sub<&IVec2> for IVec2 {
+    type Output = IVec2;
+    #[inline] fn sub(self, r: &IVec2) -> IVec2 { self - *r }
+}
+impl core::ops::Sub<IVec2> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn sub(self, r: IVec2) -> IVec2 { *self - r }
+}
+impl core::ops::Sub<&IVec2> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn sub(self, r: &IVec2) -> IVec2 { *self - *r }
+}
+impl core::ops::Sub<i32> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn sub(self, s: i32) -> IVec2 { *self - s }
+}
+
+impl core::ops::Mul<&IVec2> for IVec2 {
+    type Output = IVec2;
+    #[inline] fn mul(self, r: &IVec2) -> IVec2 { self * *r }
+}
+impl core::ops::Mul<IVec2> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn mul(self, r: IVec2) -> IVec2 { *self * r }
+}
+impl core::ops::Mul<&IVec2> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn mul(self, r: &IVec2) -> IVec2 { *self * *r }
+}
+impl core::ops::Mul<i32> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn mul(self, s: i32) -> IVec2 { *self * s }
+}
+impl core::ops::Mul<&IVec2> for i32 {
+    type Output = IVec2;
+    #[inline] fn mul(self, v: &IVec2) -> IVec2 { self * *v }
+}
+
+impl core::ops::Div<&IVec2> for IVec2 {
+    type Output = IVec2;
+    #[inline] fn div(self, r: &IVec2) -> IVec2 { self / *r }
+}
+impl core::ops::Div<IVec2> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn div(self, r: IVec2) -> IVec2 { *self / r }
+}
+impl core::ops::Div<&IVec2> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn div(self, r: &IVec2) -> IVec2 { *self / *r }
+}
+impl core::ops::Div<i32> for &IVec2 {
+    type Output = IVec2;
+    #[inline] fn div(self, s: i32) -> IVec2 { *self / s }
+}
