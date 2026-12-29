@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4). Dropped unnecessary `+ 'static` bound on `Div<Interval<T>>` to fix E0310 (Deps Step 4 fix v1).
 // "Complete Interval Arithmetic and its Implementation on the Computer"
 // Ulrich W. Kulisch
 use alloc::{vec, vec::Vec};
@@ -389,7 +389,7 @@ where
 
 impl<T: Div<T>> Div<Interval<T>> for Interval<T>
 where
-    T: Copy + One + Zero + PartialOrd + 'static,
+    T: Copy + One + Zero + PartialOrd,
     <T as Div<T>>::Output: PartialOrd + RealField,
     f64: AsPrimitive<T>,
 {

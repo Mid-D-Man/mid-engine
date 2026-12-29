@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): zero-dependency `approx` replacement (Deps Step 4).
+// Modified by Mid Engine (Apache-2.0): zero-dependency `approx` replacement (Deps Step 4). Added `default_*_for` helpers to avoid E0790 in `relative_eq!`/`ulps_eq!` macros (Deps Step 4 fix v1).
 //! Minimal `approx` compatibility layer with zero external dependencies.
 
 use mid_math::{
@@ -230,3 +230,21 @@ macro_rules! impl_approx_mat3 {
 
 impl_approx_mat3!(Mat3, f32);
 impl_approx_mat3!(DMat3, f64);
+
+/// Returns `T::default_epsilon()` inferred from `val`.
+#[inline]
+pub fn default_epsilon_for<T: AbsDiffEq + ?Sized>(_: &T) -> T::Epsilon {
+    T::default_epsilon()
+}
+
+/// Returns `T::default_max_relative()` inferred from `val`.
+#[inline]
+pub fn default_max_relative_for<T: RelativeEq + ?Sized>(_: &T) -> T::Epsilon {
+    T::default_max_relative()
+}
+
+/// Returns `T::default_max_ulps()` inferred from `val`.
+#[inline]
+pub fn default_max_ulps_for<T: UlpsEq + ?Sized>(_: &T) -> u32 {
+    T::default_max_ulps()
+}

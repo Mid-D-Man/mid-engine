@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): Added `mid_bitflags!`, `log_debug!`, and `log_warn!` macros (Deps Step 3). Added `relative_eq!`, `assert_relative_eq!`, and `ulps_eq!` macros (Deps Step 4).
+// Modified by Mid Engine (Apache-2.0): Added `mid_bitflags!`, `log_debug!`, and `log_warn!` macros (Deps Step 3). Added `relative_eq!`, `assert_relative_eq!`, and `ulps_eq!` macros (Deps Step 4). Fixed E0790 by calling `default_*_for(left_val)` helpers (Deps Step 4 fix v1).
 /// Inner implementation of [`for_each_dim!`]. A tt-muncher that replaces every
 /// occurrence of the sentinel `[ii]` in the token stream with `.$f` (i.e. `.x`,
 /// `.y`, or `.z`) for the current dimension.
@@ -329,8 +329,8 @@ macro_rules! relative_eq {
                 crate::approx::RelativeEq::relative_eq(
                     left_val,
                     right_val,
-                    crate::approx::AbsDiffEq::default_epsilon(),
-                    crate::approx::RelativeEq::default_max_relative(),
+                    crate::approx::default_epsilon_for(left_val),
+                    crate::approx::default_max_relative_for(left_val),
                 )
             }
         }
@@ -342,7 +342,7 @@ macro_rules! relative_eq {
                     left_val,
                     right_val,
                     $eps,
-                    crate::approx::RelativeEq::default_max_relative(),
+                    crate::approx::default_max_relative_for(left_val),
                 )
             }
         }
@@ -353,7 +353,7 @@ macro_rules! relative_eq {
                 crate::approx::RelativeEq::relative_eq(
                     left_val,
                     right_val,
-                    crate::approx::AbsDiffEq::default_epsilon(),
+                    crate::approx::default_epsilon_for(left_val),
                     $max_rel,
                 )
             }
@@ -394,8 +394,8 @@ macro_rules! ulps_eq {
                 crate::approx::UlpsEq::ulps_eq(
                     left_val,
                     right_val,
-                    crate::approx::AbsDiffEq::default_epsilon(),
-                    crate::approx::UlpsEq::default_max_ulps(),
+                    crate::approx::default_epsilon_for(left_val),
+                    crate::approx::default_max_ulps_for(left_val),
                 )
             }
         }
@@ -407,7 +407,7 @@ macro_rules! ulps_eq {
                     left_val,
                     right_val,
                     $eps,
-                    crate::approx::UlpsEq::default_max_ulps(),
+                    crate::approx::default_max_ulps_for(left_val),
                 )
             }
         }
@@ -418,7 +418,7 @@ macro_rules! ulps_eq {
                 crate::approx::UlpsEq::ulps_eq(
                     left_val,
                     right_val,
-                    crate::approx::AbsDiffEq::default_epsilon(),
+                    crate::approx::default_epsilon_for(left_val),
                     $max_ulps,
                 )
             }

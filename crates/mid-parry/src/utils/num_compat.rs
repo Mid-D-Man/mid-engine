@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): zero-dependency `num-traits` replacement (Deps Step 4).
+// Modified by Mid Engine (Apache-2.0): zero-dependency `num-traits` replacement (Deps Step 4). Dropped `'static` bounds on `AsPrimitive<T>` to fix E0310 (Deps Step 4 fix v1).
 //! Minimal `num-traits` compatibility layer with zero external dependencies.
 
 /// Defines an additive identity element for `Self`.
@@ -26,9 +26,9 @@ pub trait Bounded {
 }
 
 /// Lossless or `as`-cast numeric conversion matching `num_traits::AsPrimitive`.
-pub trait AsPrimitive<T>: Copy + 'static
+pub trait AsPrimitive<T>: Copy
 where
-    T: Copy + 'static,
+    T: Copy,
 {
     /// Converts `self` to `T` using the `as` operator.
     fn as_(self) -> T;

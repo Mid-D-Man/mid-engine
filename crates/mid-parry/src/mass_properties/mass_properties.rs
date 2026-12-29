@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): removed `MatExt` import, scaled `lhs.cols` for `mid_math::Mat3`, and updated partial-zero test to expect `Rotation::IDENTITY` instead of `glam`'s 180° X-flip quirk (Math Step 6). Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
+// Modified by Mid Engine (Apache-2.0): removed `MatExt` import, scaled `lhs.cols` for `mid_math::Mat3`, and updated partial-zero test to expect `Rotation::IDENTITY` instead of `glam`'s 180° X-flip quirk (Math Step 6). Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4). Removed 4 unused local `crate::approx` imports and qualified trait calls inside `impl AbsDiffEq`/`RelativeEq` (Deps Step 4 fix v1).
 use crate::math::{AngVector, AngularInertia, Pose, Real, Rotation, Vector};
 #[cfg(feature = "dim3")]
 use crate::math::{Matrix, VectorExt};
@@ -569,33 +569,34 @@ impl core::iter::Sum<MassProperties> for MassProperties {
 impl crate::approx::AbsDiffEq for MassProperties {
     type Epsilon = Real;
     fn default_epsilon() -> Self::Epsilon {
-        use crate::approx::AbsDiffEq;
-        Real::default_epsilon()
+        <Real as crate::approx::AbsDiffEq>::default_epsilon()
     }
 
     fn abs_diff_eq(&self, other: &Self, epsilon: Self::Epsilon) -> bool {
-        use crate::approx::AbsDiffEq;
         #[cfg(feature = "dim2")]
-        let inertia_is_ok = self
-            .inv_principal_inertia
-            .abs_diff_eq(&other.inv_principal_inertia, epsilon);
+        let inertia_is_ok = crate::approx::AbsDiffEq::abs_diff_eq(
+            &self.inv_principal_inertia,
+            &other.inv_principal_inertia,
+            epsilon,
+        );
 
         #[cfg(feature = "dim3")]
-        let inertia_is_ok = self
-            .reconstruct_inverse_inertia_matrix()
-            .abs_diff_eq(other.reconstruct_inverse_inertia_matrix(), epsilon);
+        let inertia_is_ok = crate::approx::AbsDiffEq::abs_diff_eq(
+            &self.reconstruct_inverse_inertia_matrix(),
+            &other.reconstruct_inverse_inertia_matrix(),
+            epsilon,
+        );
 
         inertia_is_ok
-            && self.local_com.abs_diff_eq(other.local_com, epsilon)
-            && self.inv_mass.abs_diff_eq(&other.inv_mass, epsilon)
+            && crate::approx::AbsDiffEq::abs_diff_eq(&self.local_com, &other.local_com, epsilon)
+            && crate::approx::AbsDiffEq::abs_diff_eq(&self.inv_mass, &other.inv_mass, epsilon)
     }
 }
 
 #[cfg(feature = "alloc")] // TODO: this is a workaround because the `approx` feature of `glam` cannot be enabled on spirv targets.
 impl crate::approx::RelativeEq for MassProperties {
     fn default_max_relative() -> Self::Epsilon {
-        use crate::approx::RelativeEq;
-        Real::default_max_relative()
+        <Real as crate::approx::RelativeEq>::default_max_relative()
     }
 
     fn relative_eq(
@@ -604,9 +605,9 @@ impl crate::approx::RelativeEq for MassProperties {
         epsilon: Self::Epsilon,
         max_relative: Self::Epsilon,
     ) -> bool {
-        use crate::approx::RelativeEq;
         #[cfg(feature = "dim2")]
-        let inertia_is_ok = self.inv_principal_inertia.relative_eq(
+        let inertia_is_ok = crate::approx::RelativeEq::relative_eq(
+            &self.inv_principal_inertia,
             &other.inv_principal_inertia,
             epsilon,
             max_relative,
@@ -614,23 +615,31 @@ impl crate::approx::RelativeEq for MassProperties {
 
         // Compare either the inertia matrix or its inverse, whichever is most precise.
         #[cfg(feature = "dim3")]
-        let inertia_is_ok = self.reconstruct_inverse_inertia_matrix().relative_eq(
+        let inertia_is_ok = crate::approx::RelativeEq::relative_eq(
+            &self.reconstruct_inverse_inertia_matrix(),
             &other.reconstruct_inverse_inertia_matrix(),
             epsilon,
             max_relative,
-        ) || self.reconstruct_inertia_matrix().relative_eq(
+        ) || crate::approx::RelativeEq::relative_eq(
+            &self.reconstruct_inertia_matrix(),
             &other.reconstruct_inertia_matrix(),
             epsilon,
             max_relative,
         );
 
         inertia_is_ok
-            && self
-                .local_com
-                .relative_eq(&other.local_com, epsilon, max_relative)
-            && self
-                .inv_mass
-                .relative_eq(&other.inv_mass, epsilon, max_relative)
+            && crate::approx::RelativeEq::relative_eq(
+                &self.local_com,
+                &other.local_com,
+                epsilon,
+                max_relative,
+            )
+            && crate::approx::RelativeEq::relative_eq(
+                &self.inv_mass,
+                &other.inv_mass,
+                epsilon,
+                max_relative,
+            )
     }
 }
 
