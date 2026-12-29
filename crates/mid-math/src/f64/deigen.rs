@@ -102,8 +102,22 @@ impl DSymmetricEigen3 {
                 v[q][r] = s * vrp + c * vrq;
             }
         }
+        // Sort eigenvalues ascending (λ₀ <= λ₁ <= λ₂) for canonical principal-axis ordering.
+        let mut vals = [a[0][0], a[1][1], a[2][2]];
+        for i in 0..3 {
+            let mut min_idx = i;
+            for j in (i + 1)..3 {
+                if vals[j] < vals[min_idx] {
+                    min_idx = j;
+                }
+            }
+            if min_idx != i {
+                vals.swap(i, min_idx);
+                v.swap(i, min_idx);
+            }
+        }
         Self {
-            eigenvalues: DVec3::new(a[0][0], a[1][1], a[2][2]),
+            eigenvalues: DVec3::new(vals[0], vals[1], vals[2]),
             eigenvectors: DMat3::from_cols(v[0], v[1], v[2]),
         }
     }

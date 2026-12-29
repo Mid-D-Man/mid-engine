@@ -107,8 +107,22 @@ impl SymmetricEigen3 {
                 v[q][r] = s * vrp + c * vrq;
             }
         }
+        // Sort eigenvalues ascending (λ₀ <= λ₁ <= λ₂) for canonical principal-axis ordering.
+        let mut vals = [a[0][0], a[1][1], a[2][2]];
+        for i in 0..3 {
+            let mut min_idx = i;
+            for j in (i + 1)..3 {
+                if vals[j] < vals[min_idx] {
+                    min_idx = j;
+                }
+            }
+            if min_idx != i {
+                vals.swap(i, min_idx);
+                v.swap(i, min_idx);
+            }
+        }
         Self {
-            eigenvalues: Vec3::new(a[0][0], a[1][1], a[2][2]),
+            eigenvalues: Vec3::new(vals[0], vals[1], vals[2]),
             eigenvectors: Mat3::from_cols_array_2d(&v),
         }
     }

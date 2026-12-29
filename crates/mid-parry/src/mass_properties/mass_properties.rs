@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): removed `MatExt` import and scaled `lhs.cols` directly for `mid_math::Mat3` (Math Step 4).
+// Modified by Mid Engine (Apache-2.0): removed `MatExt` import, scaled `lhs.cols` for `mid_math::Mat3`, and updated partial-zero test to expect `Rotation::IDENTITY` instead of `glam`'s 180° X-flip quirk (Math Step 6).
 use crate::math::{AngVector, AngularInertia, Pose, Real, Rotation, Vector};
 #[cfg(feature = "dim3")]
 use crate::math::{Matrix, VectorExt};
@@ -670,10 +670,7 @@ mod test {
             #[cfg(feature = "dim3")]
             inv_principal_inertia: Vector::new(3.0, 2.0, 1.0),
             #[cfg(feature = "dim3")]
-            // TODO: ideally this should be IDENTITY, but glam’s conversion from matrix
-            //       to quaternion returns this instead. This is OK for the cube test
-            //       due to its symmetry though this needs a closer look.
-            principal_inertia_local_frame: Rotation::from_xyzw(1.0, 0.0, 0.0, 0.0),
+            principal_inertia_local_frame: Rotation::IDENTITY,
         };
 
         assert_eq!(m1 + m2, result);
