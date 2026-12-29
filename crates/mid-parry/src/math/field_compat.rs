@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): zero-dependency `simba::scalar::{ComplexField, RealField}` replacement (Deps Step 4).
+// Modified by Mid Engine (Apache-2.0): zero-dependency `simba::scalar::{ComplexField, RealField}` replacement (Deps Step 4). Changed `impl_field_std!` parameter from `$t:ty` to `$t:ident` for `core::$t::consts::*` paths (Deps Step 4 fix v2).
 //! Minimal `ComplexField` / `RealField` compatibility traits backed by `f32`/`f64`.
 
 use crate::num::{One, Zero};
@@ -65,7 +65,7 @@ pub trait RealField:
 
 #[cfg(feature = "std")]
 macro_rules! impl_field_std {
-    ($t:ty) => {
+    ($t:ident) => {
         impl ComplexField for $t {
             #[inline]
             fn sqrt(self) -> Self {
