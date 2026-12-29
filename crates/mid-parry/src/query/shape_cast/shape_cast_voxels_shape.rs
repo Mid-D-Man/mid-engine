@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::{IVector, IVectorExt, Pose, Real, Vector, VectorExt};
 use crate::query::{QueryDispatcher, ShapeCastHit, ShapeCastOptions};
 use crate::shape::{Cuboid, Shape, Voxels};
@@ -14,7 +15,7 @@ pub fn cast_shapes_voxels_shape<D>(
 where
     D: ?Sized + QueryDispatcher,
 {
-    use num_traits::Bounded;
+    use crate::num::Bounded;
 
     let mut hit = None;
     let mut smallest_t = options.max_time_of_impact;

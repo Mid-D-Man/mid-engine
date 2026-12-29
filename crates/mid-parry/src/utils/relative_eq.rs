@@ -1,8 +1,8 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 //! This module only exists for working around the fact that glam
 //! doesn’t allow its `approx` feature to be enabled when targeting spirv.
 
 use crate::math::Vector;
-use approx::relative_eq;
 
 /// Checks approximate equality between two vectors, component-wise.
 #[inline]

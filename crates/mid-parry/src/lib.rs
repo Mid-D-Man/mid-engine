@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): removed `pub extern crate glamx;` re-export (Math Step 4). Re-exported `utils::either_compat` as `either` (Deps Step 2).
+// Modified by Mid Engine (Apache-2.0): removed `pub extern crate glamx;` re-export (Math Step 4). Re-exported `utils::either_compat` as `either` (Deps Step 2). Replaced `approx`, `num-traits`, and `simba` with compat modules and `mid_math::wide::float` (Deps Step 4).
 /*!
 parry
 ========
@@ -56,12 +56,9 @@ extern crate alloc;
 #[cfg(feature = "serde")]
 #[macro_use]
 extern crate serde;
-#[macro_use]
-extern crate approx;
-extern crate num_traits as num;
-
+pub use crate::utils::approx_compat as approx;
 pub use crate::utils::either_compat as either;
-pub extern crate simba;
+pub use crate::utils::num_compat as num;
 
 #[macro_use]
 mod macros;
@@ -77,35 +74,59 @@ pub mod transformation;
 pub mod utils;
 
 mod simd {
-    // The `wide` types fall back to scalar code on targets without SIMD, so
-    // they are always used, whatever the platform.
+    // 8-lane SIMD on x86/x86_64 via `mid_math::wide::float::{f32x8, Mask8}`.
+    #[cfg(all(feature = "simd8", feature = "f32", any(target_arch = "x86", target_arch = "x86_64")))]
+    pub use mid_math::wide::float::{f32x8 as SimdReal, Mask8 as SimdBool};
+    // 4-lane SIMD via `mid_math::wide::float::{f32x4, Mask4}` (SSE2/NEON/WASM/scalar).
+    #[cfg(all(feature = "f32", not(all(feature = "simd8", any(target_arch = "x86", target_arch = "x86_64")))))]
+    pub use mid_math::wide::float::{f32x4 as SimdReal, Mask4 as SimdBool};
 
-    // 8-lane SIMD (f32 only; simba has no `WideF64x8`). Opt-in via `simd8`.
-    // Requires an AVX-enabled target (`RUSTFLAGS="-C target-feature=+avx2,+fma"`
-    // or `-C target-cpu=native`) for the compiler to actually emit 256-bit
-    // instructions; otherwise it runs (correctly) as two 128-bit halves.
-    #[cfg(all(feature = "simd8", feature = "f32"))]
-    pub use simba::simd::{WideBoolF32x8 as SimdBool, WideF32x8 as SimdReal};
-
-    // 4-lane SIMD (default width).
-    #[cfg(all(not(feature = "simd8"), feature = "f32"))]
-    pub use simba::simd::{WideBoolF32x4 as SimdBool, WideF32x4 as SimdReal};
-
-    // f64 stays 4-lane regardless of `simd8` (no 8-lane f64 type in simba).
+    // Portable 4-lane scalar fallback for `f64` builds (`mid_math::wide::float` covers f32).
     #[cfg(feature = "f64")]
-    pub use simba::simd::{WideBoolF64x4 as SimdBool, WideF64x4 as SimdReal};
+    #[derive(Clone, Copy, Debug)]
+    pub struct SimdBool(pub [bool; 4]);
+
+    #[cfg(feature = "f64")]
+    #[derive(Clone, Copy, Debug)]
+    pub struct SimdReal(pub [f64; 4]);
+
+    #[cfg(feature = "f64")]
+    #[allow(dead_code)]
+    impl SimdReal {
+        #[inline]
+        pub fn splat(v: f64) -> Self {
+            Self([v; 4])
+        }
+        #[inline]
+        pub fn from_array(a: [f64; 4]) -> Self {
+            Self(a)
+        }
+        #[inline]
+        pub fn to_array(self) -> [f64; 4] {
+            self.0
+        }
+        #[inline]
+        pub fn blend(mask: SimdBool, if_true: Self, if_false: Self) -> Self {
+            Self([
+                if mask.0[0] { if_true.0[0] } else { if_false.0[0] },
+                if mask.0[1] { if_true.0[1] } else { if_false.0[1] },
+                if mask.0[2] { if_true.0[2] } else { if_false.0[2] },
+                if mask.0[3] { if_true.0[3] } else { if_false.0[3] },
+            ])
+        }
+    }
 
     /// The number of lanes of a SIMD number.
-    #[cfg(all(feature = "simd8", feature = "f32"))]
+    #[cfg(all(feature = "simd8", feature = "f32", any(target_arch = "x86", target_arch = "x86_64")))]
     pub const SIMD_WIDTH: usize = 8;
     /// SIMD_WIDTH - 1
-    #[cfg(all(feature = "simd8", feature = "f32"))]
+    #[cfg(all(feature = "simd8", feature = "f32", any(target_arch = "x86", target_arch = "x86_64")))]
     pub const SIMD_LAST_INDEX: usize = 7;
 
     /// The number of lanes of a SIMD number.
-    #[cfg(not(all(feature = "simd8", feature = "f32")))]
+    #[cfg(not(all(feature = "simd8", feature = "f32", any(target_arch = "x86", target_arch = "x86_64"))))]
     pub const SIMD_WIDTH: usize = 4;
     /// SIMD_WIDTH - 1
-    #[cfg(not(all(feature = "simd8", feature = "f32")))]
+    #[cfg(not(all(feature = "simd8", feature = "f32", any(target_arch = "x86", target_arch = "x86_64"))))]
     pub const SIMD_LAST_INDEX: usize = 3;
 }

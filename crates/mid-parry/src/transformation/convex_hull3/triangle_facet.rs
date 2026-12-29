@@ -1,7 +1,8 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::{Real, Vector3};
 use crate::shape::Triangle;
 use alloc::vec::Vec;
-use num::Bounded;
+use crate::num::Bounded;
 
 #[derive(Debug)]
 pub struct TriangleFacet {

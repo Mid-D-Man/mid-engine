@@ -1,6 +1,7 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 use crate::math::{Matrix2, Matrix3, Real, Vector2, Vector3};
 use core::ops::{Add, Div, Mul, Neg, Sub};
-use num_traits::{One, Zero};
+use crate::num::{One, Zero};
 
 /// A 2x2 symmetric-definite-positive matrix.
 #[derive(Copy, Clone, Debug, PartialEq, Default)]

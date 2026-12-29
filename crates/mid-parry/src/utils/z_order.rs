@@ -1,5 +1,6 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 use core::cmp::Ordering;
-use num_traits::float::FloatCore;
+use crate::num::float::FloatCore;
 
 #[allow(dead_code)] // We don't use this currently, but might in the future.
 pub fn z_cmp_ints(lhs: &[usize], rhs: &[usize]) -> Ordering {

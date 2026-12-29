@@ -1,21 +1,16 @@
+// Modified by Mid Engine (Apache-2.0): Replaced `simba::simd` with `mid_math::wide::float` (Deps Step 4).
 //! Miscellaneous utilities.
 
-use crate::math::{Real, Vector2, Vector3};
-
-use {
-    crate::math::{SimdBool, SimdReal},
-    simba::simd::SimdValue,
-};
+use crate::math::{Real, SimdBool, SimdReal, Vector2, Vector3};
 
 #[allow(dead_code)]
-/// Conditionally swaps each lanes of `a` with those of `b`.
+/// Conditionally swaps each lane of `a` with those of `b`.
 ///
-/// For each `i in [0..SIMD_WIDTH[`, if `do_swap.extract(i)` is `true` then
-/// `a.extract(i)` is swapped with `b.extract(i)`.
+/// For each lane `i`, if `do_swap` is `true` then lane `i` of `a` and `b` are swapped.
 pub fn simd_swap(do_swap: SimdBool, a: &mut SimdReal, b: &mut SimdReal) {
     let _a = *a;
-    *a = b.select(do_swap, *a);
-    *b = _a.select(do_swap, *b);
+    *a = SimdReal::blend(do_swap, *b, *a);
+    *b = SimdReal::blend(do_swap, _a, *b);
 }
 
 /// Trait to copy the sign of each component of one scalar/vector/matrix to another.
@@ -77,8 +72,12 @@ impl WSign<Vector3> for Vector3 {
 
 impl WSign<SimdReal> for SimdReal {
     fn copy_sign_to(self, to: SimdReal) -> SimdReal {
-        use simba::simd::SimdRealField;
-        to.simd_copysign(self)
+        let mut dst = to.to_array();
+        let src = self.to_array();
+        for i in 0..dst.len() {
+            dst[i] = src[i].copy_sign_to(dst[i]);
+        }
+        SimdReal::from_array(dst)
     }
 }
 

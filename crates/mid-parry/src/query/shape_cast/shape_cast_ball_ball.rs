@@ -1,8 +1,9 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::{Pose, Vector};
 use crate::query::details::ShapeCastOptions;
 use crate::query::{self, Ray, ShapeCastHit, ShapeCastStatus};
 use crate::shape::Ball;
-use num::Zero;
+use crate::num::Zero;
 
 /// Time Of Impact of two balls under translational movement.
 #[inline]

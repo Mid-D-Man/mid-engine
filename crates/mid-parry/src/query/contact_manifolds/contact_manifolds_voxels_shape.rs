@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::bounding_volume::{Aabb, BoundingVolume};
 use crate::math::{IVector, IVectorExt, Int, Pose, Real, Vector, VectorExt, DIM};
 use crate::query::{
@@ -8,7 +9,7 @@ use crate::shape::{AxisMask, Cuboid, Shape, SupportMap, VoxelData, VoxelType, Vo
 use crate::utils::hashmap::{Entry, HashMap};
 use crate::utils::PoseOpt;
 use alloc::{boxed::Box, vec::Vec};
-use num::AsPrimitive;
+use crate::num::AsPrimitive;
 
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[cfg_attr(

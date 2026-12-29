@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 use crate::math::{Pose, Vector};
 use crate::shape::{PackedFeatureId, Segment, Triangle};
 #[cfg(feature = "alloc")]
@@ -400,7 +401,7 @@ fn closest_points_line2d(edge1: [Vector2; 2], edge2: [Vector2; 2]) -> Option<(Re
             let denom = ae - bb;
 
             // Use absolute and ulps error to test collinearity.
-            let parallel = denom <= eps || approx::ulps_eq!(ae, bb);
+            let parallel = denom <= eps || ulps_eq!(ae, bb);
 
             let s = if !parallel {
                 (b * f - c * e) / denom

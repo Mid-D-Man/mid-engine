@@ -1,7 +1,8 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::{Pose, Real, Vector};
 use crate::query::gjk::{self, CsoPoint, GJKResult, VoronoiSimplex};
 use crate::shape::SupportMap;
-use num::Bounded;
+use crate::num::Bounded;
 
 /// Distance between support-mapped shapes.
 pub fn distance_support_map_support_map<G1, G2>(pos12: &Pose, g1: &G1, g2: &G2) -> Real

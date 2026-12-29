@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 //! Low-level utilities for mesh and geometry generation.
 //!
 //! This module provides primitive building blocks for constructing triangle meshes and other
@@ -164,7 +165,7 @@ use crate::math::VectorExt;
 use crate::math::{ComplexField, Pose, Real, Vector};
 use alloc::vec::Vec;
 #[cfg(feature = "dim3")]
-use {crate::math::DIM, num::Zero};
+use {crate::math::DIM, crate::num::Zero};
 
 /// Applies in-place a transformation to an array of points.
 ///

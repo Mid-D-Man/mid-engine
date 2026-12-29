@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 //! 2D convex hull computation.
 //!
 //! This module provides functions to compute 2D convex hulls.
@@ -5,7 +6,7 @@
 use alloc::vec::Vec;
 
 use crate::math::{Real, Vector2};
-use num_traits::Zero;
+use crate::num::Zero;
 
 // Local 2D-specific support point functions since the generic ones
 // use dimension-agnostic types that don't match Vector2/Vector2.

@@ -1,10 +1,11 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 // "Complete Interval Arithmetic and its Implementation on the Computer"
 // Ulrich W. Kulisch
 use alloc::{vec, vec::Vec};
 use core::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
-use num::{One, Zero};
-use num_traits::AsPrimitive;
-use simba::scalar::RealField;
+use crate::num::{One, Zero};
+use crate::num::AsPrimitive;
+use crate::math::RealField;
 
 /// A derivable valued function which can be bounded on intervals.
 pub trait IntervalFunction<T> {

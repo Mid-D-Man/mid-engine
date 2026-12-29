@@ -1,7 +1,8 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::mass_properties::MassProperties;
 use crate::math::{Matrix, Real, Vector, DIM};
 use crate::shape::Tetrahedron;
-use num::Zero;
+use crate::num::Zero;
 
 impl MassProperties {
     /// Computes the mass properties of a triangle mesh.

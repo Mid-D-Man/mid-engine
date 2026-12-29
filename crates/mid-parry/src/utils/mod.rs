@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): exposed `either_compat` (Deps Step 2).
+// Modified by Mid Engine (Apache-2.0): exposed `either_compat` (Deps Step 2). Exposed `approx_compat` and `num_compat` (Deps Step 4).
 //! Various unsorted geometrical and logical operators.
 
 pub use self::ccw_face_normal::ccw_face_normal;
@@ -83,7 +83,9 @@ mod sorted_pair;
 mod spade;
 mod wops;
 
+pub mod approx_compat;
 pub mod either_compat;
+pub mod num_compat;
 mod eigen2;
 mod eigen3;
 mod relative_eq;

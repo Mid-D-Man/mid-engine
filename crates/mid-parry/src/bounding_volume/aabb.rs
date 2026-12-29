@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): replaced `glamx::{Vec2, DVec2}` with `mid_math` (Math Step 4). Replaced `arrayvec::ArrayVec` with `mid_math::MidVec` (Deps Step 3).
+// Modified by Mid Engine (Apache-2.0): replaced `glamx::{Vec2, DVec2}` with `mid_math` (Math Step 4). Replaced `arrayvec::ArrayVec` with `mid_math::MidVec` (Deps Step 3). Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 //! Axis Aligned Bounding Box.
 
 use crate::bounding_volume::{BoundingSphere, BoundingVolume};
@@ -6,7 +6,7 @@ use crate::math::{Pose, Real, Vector, VectorExt, DIM, TWO_DIM};
 use crate::shape::{Cuboid, SupportMap};
 use crate::utils::PoseOps;
 use mid_math::MidVec;
-use num::Bounded;
+use crate::num::Bounded;
 
 use crate::query::{Ray, RayCast};
 
@@ -821,7 +821,7 @@ impl Aabb {
                 // NOTE: we construct the rotation matrix explicitly here instead
                 //       of using `Rotation2::new()` because we will use similar
                 //       formulas on the interval methods.
-                let (sin, cos) = <Real as simba::scalar::ComplexField>::sin_cos(angle);
+                let (sin, cos) = <Real as crate::math::ComplexField>::sin_cos(angle);
                 // Mat2 in column-major: first column is [cos, sin], second is [-sin, cos]
                 let rotmat = Matrix2::from_cols(Vector2::new(cos, sin), Vector2::new(-sin, cos));
 

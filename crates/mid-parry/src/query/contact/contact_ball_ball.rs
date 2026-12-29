@@ -1,7 +1,8 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::{ComplexField, Pose, Real, Vector};
 use crate::query::Contact;
 use crate::shape::Ball;
-use num::Zero;
+use crate::num::Zero;
 
 /// Contact between balls.
 #[inline]

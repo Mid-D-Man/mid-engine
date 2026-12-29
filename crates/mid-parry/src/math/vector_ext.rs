@@ -1,9 +1,10 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 //! Vector extension trait for glam types.
 
 use crate::math::{IVector, Int, Matrix, Real, Vector};
 
 #[cfg(not(feature = "std"))]
-use simba::scalar::ComplexField;
+use crate::math::ComplexField;
 
 /// Extension trait for glam vector types to provide additional functionality.
 pub trait VectorExt: Sized + Copy {

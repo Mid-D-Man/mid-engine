@@ -1,5 +1,6 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::Vector2;
-use num::Zero;
+use crate::num::Zero;
 
 /// Tests if the given point is inside a convex polygon with arbitrary orientation.
 ///

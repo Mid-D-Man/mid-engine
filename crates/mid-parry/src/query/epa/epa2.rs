@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): Replaced `log::*` with crate-local no-op log macros (Deps Step 3).
+// Modified by Mid Engine (Apache-2.0): Replaced `log::*` with crate-local no-op log macros (Deps Step 3). Migrated `num` imports to `crate::num` (Deps Step 4).
 //! Two-dimensional penetration depth queries using the Expanding Polytope Algorithm.
 //!
 //! This module provides the 2D-specific implementation of EPA, which works with
@@ -6,7 +6,7 @@
 
 use alloc::{collections::BinaryHeap, vec::Vec};
 use core::cmp::Ordering;
-use num::Bounded;
+use crate::num::Bounded;
 
 use crate::math::{Pose, Real, Vector};
 use crate::query::gjk::{self, ConstantOrigin, CsoPoint, VoronoiSimplex};

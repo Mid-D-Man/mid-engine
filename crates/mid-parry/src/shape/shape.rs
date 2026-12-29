@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): replaced `num-derive` with manual `num::FromPrimitive` for `ShapeType` (Deps Step 1).
+// Modified by Mid Engine (Apache-2.0): replaced `num-derive` with manual `num::FromPrimitive` for `ShapeType` (Deps Step 1). Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 use crate::bounding_volume::{Aabb, BoundingSphere, BoundingVolume};
 use crate::mass_properties::MassProperties;
 use crate::math::{Pose, Real, RealField, Vector};
@@ -25,7 +25,7 @@ use crate::shape::{ConvexPolyhedron, RoundConvexPolyhedron, Voxels};
 #[cfg(feature = "dim2")]
 #[cfg(feature = "alloc")]
 use crate::shape::{ConvexPolygon, RoundConvexPolygon, Voxels};
-use num::Zero;
+use crate::num::Zero;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 /// Enum representing the type of a shape.
@@ -89,7 +89,7 @@ pub enum ShapeType {
     Custom,
 }
 
-impl num::FromPrimitive for ShapeType {
+impl crate::num::FromPrimitive for ShapeType {
     fn from_i64(n: i64) -> Option<Self> {
         Self::from_u64(u64::try_from(n).ok()?)
     }

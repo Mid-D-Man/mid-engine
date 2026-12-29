@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 #[cfg(feature = "dim3")]
 use crate::approx::AbsDiffEq;
 use crate::math::{Pose, Real, Vector};
@@ -8,7 +9,7 @@ use crate::query::sat::support_map_support_map_compute_separation;
 use crate::shape::{Cuboid, SupportMap, Triangle};
 
 #[cfg(all(feature = "dim3", not(feature = "std")))]
-use simba::scalar::ComplexField;
+use crate::math::ComplexField;
 
 /// Finds the best separating axis by testing all edge-edge combinations between a cuboid and a triangle (3D only).
 ///

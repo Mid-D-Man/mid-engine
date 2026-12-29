@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::bounding_volume::BoundingVolume;
 use crate::math::{IVector, IVectorExt, Real, Vector, VectorExt};
 use crate::query::{NonlinearRigidMotion, QueryDispatcher, ShapeCastHit};
@@ -17,7 +18,7 @@ pub fn cast_shapes_nonlinear_voxels_shape<D>(
 where
     D: ?Sized + QueryDispatcher,
 {
-    use num_traits::Bounded;
+    use crate::num::Bounded;
 
     // HACK: really supporting nonlinear shape-casting on a rotating voxels shape would
     //       be extremely inefficient without any sort of hierarchical traversal on the voxel.

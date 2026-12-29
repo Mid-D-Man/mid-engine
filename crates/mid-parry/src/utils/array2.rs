@@ -1,6 +1,7 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use alloc::{vec, vec::Vec};
 use core::ops::{Index, IndexMut};
-use num::{Bounded, Zero};
+use crate::num::{Bounded, Zero};
 
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[derive(Debug, Clone)]

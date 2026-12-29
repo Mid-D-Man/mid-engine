@@ -1,10 +1,11 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::{Pose, Real, Vector};
 use crate::query::details;
 use crate::query::details::ShapeCastOptions;
 use crate::query::gjk::{self, VoronoiSimplex};
 use crate::query::{ShapeCastHit, ShapeCastStatus};
 use crate::shape::{RoundShapeRef, SupportMap};
-use num::Zero;
+use crate::num::Zero;
 
 /// Time of impacts between two support-mapped shapes under translational movement.
 pub fn cast_shapes_support_map_support_map<G1, G2>(

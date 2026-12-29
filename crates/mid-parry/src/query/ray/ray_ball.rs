@@ -1,7 +1,8 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::{ComplexField, Real, Vector};
 use crate::query::{Ray, RayCast, RayIntersection};
 use crate::shape::{Ball, FeatureId};
-use num::Zero;
+use crate::num::Zero;
 
 impl RayCast for Ball {
     #[inline]

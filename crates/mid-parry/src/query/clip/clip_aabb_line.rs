@@ -1,8 +1,9 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::bounding_volume::Aabb;
 use crate::math::{Real, Vector, VectorExt, DIM};
 use crate::query::Ray;
 use crate::shape::Segment;
-use num::{Bounded, Zero};
+use crate::num::{Bounded, Zero};
 
 impl Aabb {
     /// Computes the intersection of a segment with this Aabb.

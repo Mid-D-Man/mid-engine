@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): Replaced `log::*` with crate-local no-op log macros (Deps Step 3).
+// Modified by Mid Engine (Apache-2.0): Replaced `log::*` with crate-local no-op log macros (Deps Step 3). Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::{Real, RealField, Vector};
 use crate::query::{
     self, ClosestPoints, NonlinearRigidMotion, QueryDispatcher, ShapeCastHit, ShapeCastStatus,
@@ -7,7 +7,7 @@ use crate::shape::{Shape, SupportMap};
 use crate::utils::WCross;
 
 use crate::query::gjk::ConstantPoint;
-use num::Bounded;
+use crate::num::Bounded;
 
 /// Enum specifying the behavior of shape-casting when there is a penetration at the starting time.
 #[derive(Copy, Clone, Debug)]

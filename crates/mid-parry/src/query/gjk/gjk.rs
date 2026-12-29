@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): replaced is_multiple_of (Rust 1.87) with `% == 0` for Rust 1.75 MSRV.
+// Modified by Mid Engine (Apache-2.0): replaced is_multiple_of (Rust 1.87) with `% == 0` for Rust 1.75 MSRV. Migrated `num` imports to `crate::num` (Deps Step 4).
 //! The Gilbert-Johnson-Keerthi distance algorithm.
 //!
 //! # What is GJK?
@@ -59,7 +59,7 @@ use crate::shape::SupportMap;
 use crate::math::{Pose, Real, Vector, DIM};
 use crate::query::{self, Ray};
 
-use num::{Bounded, Zero};
+use crate::num::{Bounded, Zero};
 
 /// Results of the GJK algorithm.
 ///

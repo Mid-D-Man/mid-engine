@@ -1,7 +1,8 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 use crate::math::{Pose, Real};
 use crate::query::{sat, Contact, PointQuery};
 use crate::shape::{Cuboid, SupportMap};
-use approx::AbsDiffEq;
+use crate::approx::AbsDiffEq;
 
 /// Contact between two cuboids.
 #[inline]

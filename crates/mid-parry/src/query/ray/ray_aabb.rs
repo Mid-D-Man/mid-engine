@@ -1,10 +1,11 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use core::mem;
 
 use crate::bounding_volume::Aabb;
 use crate::math::{Real, Vector, VectorExt, DIM};
 use crate::query::{Ray, RayCast, RayIntersection};
 use crate::shape::FeatureId;
-use num::Zero;
+use crate::num::Zero;
 
 impl RayCast for Aabb {
     fn cast_local_ray(&self, ray: &Ray, max_time_of_impact: Real, solid: bool) -> Option<Real> {

@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::Real;
 #[cfg(feature = "dim2")]
 use crate::query;
@@ -11,7 +12,7 @@ use crate::shape::ConvexPolyhedron;
 use crate::shape::{Cone, Cylinder};
 use crate::shape::{FeatureId, Segment, SupportMap};
 
-use num::Zero;
+use crate::num::Zero;
 
 /// Cast a ray on a shape using the GJK algorithm.
 pub fn local_ray_intersection_with_support_map_with_params<G: ?Sized + SupportMap>(

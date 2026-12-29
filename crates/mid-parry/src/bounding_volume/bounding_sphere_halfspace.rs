@@ -1,8 +1,9 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::bounding_volume::BoundingSphere;
 use crate::math::{Pose, Real, Vector};
 use crate::shape::HalfSpace;
 
-use num::Bounded;
+use crate::num::Bounded;
 
 impl HalfSpace {
     /// Computes the world-space bounding sphere of this half-space, transformed by `pos`.

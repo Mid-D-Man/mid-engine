@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 use crate::math::Real;
 #[cfg(feature = "dim2")]
 use crate::query;
@@ -117,7 +118,7 @@ impl RayCast for HeightField {
         max_time_of_impact: Real,
         solid: bool,
     ) -> Option<RayIntersection> {
-        use num_traits::Bounded;
+        use crate::num::Bounded;
 
         let aabb = self.local_aabb();
         let (min_t, mut max_t) = aabb.clip_ray_parameters(ray)?;

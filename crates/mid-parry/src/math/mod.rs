@@ -1,6 +1,7 @@
-// Modified by Mid Engine (Apache-2.0): switched math re-exports from `glamx` to `mid_math` (Math Step 4).
+// Modified by Mid Engine (Apache-2.0): switched math re-exports from `glamx` to `mid_math` (Math Step 4). Replaced `simba::scalar` re-export with `field_compat` (Deps Step 4).
 //! Math types and utilities for mid-parry, backed by `mid-math`.
 
+mod field_compat;
 #[cfg(feature = "std")]
 pub mod mid_math_seam;
 mod vector_ext;
@@ -17,8 +18,8 @@ pub use f32 as Real;
 #[cfg(feature = "f32")]
 pub use i32 as Int;
 
-// Re-export ComplexField and RealField from simba for math operations
-pub use simba::scalar::{ComplexField, RealField};
+// Re-export zero-dependency ComplexField and RealField traits.
+pub use field_compat::{ComplexField, RealField};
 
 pub use vector_ext::*;
 

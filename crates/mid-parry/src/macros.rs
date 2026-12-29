@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): Added `mid_bitflags!`, `log_debug!`, and `log_warn!` macros (Deps Step 3).
+// Modified by Mid Engine (Apache-2.0): Added `mid_bitflags!`, `log_debug!`, and `log_warn!` macros (Deps Step 3). Added `relative_eq!`, `assert_relative_eq!`, and `ulps_eq!` macros (Deps Step 4).
 /// Inner implementation of [`for_each_dim!`]. A tt-muncher that replaces every
 /// occurrence of the sentinel `[ii]` in the token stream with `.$f` (i.e. `.x`,
 /// `.y`, or `.z`) for the current dimension.
@@ -318,4 +318,117 @@ macro_rules! log_warn {
             let _ = format_args!($($arg)*);
         }
     };
+}
+
+/// Zero-dependency replacement for `approx::relative_eq!`.
+#[allow(unused_macros)]
+macro_rules! relative_eq {
+    ($left:expr, $right:expr $(,)?) => {{
+        match (&($left), &($right)) {
+            (left_val, right_val) => {
+                crate::approx::RelativeEq::relative_eq(
+                    left_val,
+                    right_val,
+                    crate::approx::AbsDiffEq::default_epsilon(),
+                    crate::approx::RelativeEq::default_max_relative(),
+                )
+            }
+        }
+    }};
+    ($left:expr, $right:expr, epsilon = $eps:expr $(,)?) => {{
+        match (&($left), &($right)) {
+            (left_val, right_val) => {
+                crate::approx::RelativeEq::relative_eq(
+                    left_val,
+                    right_val,
+                    $eps,
+                    crate::approx::RelativeEq::default_max_relative(),
+                )
+            }
+        }
+    }};
+    ($left:expr, $right:expr, max_relative = $max_rel:expr $(,)?) => {{
+        match (&($left), &($right)) {
+            (left_val, right_val) => {
+                crate::approx::RelativeEq::relative_eq(
+                    left_val,
+                    right_val,
+                    crate::approx::AbsDiffEq::default_epsilon(),
+                    $max_rel,
+                )
+            }
+        }
+    }};
+    ($left:expr, $right:expr, epsilon = $eps:expr, max_relative = $max_rel:expr $(,)?) => {{
+        match (&($left), &($right)) {
+            (left_val, right_val) => {
+                crate::approx::RelativeEq::relative_eq(left_val, right_val, $eps, $max_rel)
+            }
+        }
+    }};
+}
+
+/// Zero-dependency replacement for `approx::assert_relative_eq!`.
+#[allow(unused_macros)]
+macro_rules! assert_relative_eq {
+    ($left:expr, $right:expr $(, $($rest:tt)*)?) => {{
+        match (&($left), &($right)) {
+            (left_val, right_val) => {
+                if !relative_eq!(*left_val, *right_val $(, $($rest)*)?) {
+                    panic!(
+                        "assert_relative_eq! failed: left = {:?}, right = {:?}",
+                        left_val, right_val
+                    );
+                }
+            }
+        }
+    }};
+}
+
+/// Zero-dependency replacement for `approx::ulps_eq!`.
+#[allow(unused_macros)]
+macro_rules! ulps_eq {
+    ($left:expr, $right:expr $(,)?) => {{
+        match (&($left), &($right)) {
+            (left_val, right_val) => {
+                crate::approx::UlpsEq::ulps_eq(
+                    left_val,
+                    right_val,
+                    crate::approx::AbsDiffEq::default_epsilon(),
+                    crate::approx::UlpsEq::default_max_ulps(),
+                )
+            }
+        }
+    }};
+    ($left:expr, $right:expr, epsilon = $eps:expr $(,)?) => {{
+        match (&($left), &($right)) {
+            (left_val, right_val) => {
+                crate::approx::UlpsEq::ulps_eq(
+                    left_val,
+                    right_val,
+                    $eps,
+                    crate::approx::UlpsEq::default_max_ulps(),
+                )
+            }
+        }
+    }};
+    ($left:expr, $right:expr, max_ulps = $max_ulps:expr $(,)?) => {{
+        match (&($left), &($right)) {
+            (left_val, right_val) => {
+                crate::approx::UlpsEq::ulps_eq(
+                    left_val,
+                    right_val,
+                    crate::approx::AbsDiffEq::default_epsilon(),
+                    $max_ulps,
+                )
+            }
+        }
+    }};
+    ($left:expr, $right:expr, epsilon = $eps:expr, max_ulps = $max_ulps:expr $(,)?) => {{
+        match (&($left), &($right)) {
+            (left_val, right_val) => {
+                crate::approx::UlpsEq::ulps_eq(left_val, right_val, $eps, $max_ulps)
+            }
+        }
+    }};
 }

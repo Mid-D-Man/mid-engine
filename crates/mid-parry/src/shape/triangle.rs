@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
 //! Definition of the triangle shape.
 
 use crate::math::{ComplexField, Pose, Real, Vector};
@@ -6,7 +7,7 @@ use crate::shape::{PolygonalFeature, Segment};
 use crate::utils;
 
 use core::mem;
-use num::Zero;
+use crate::num::Zero;
 
 #[cfg(feature = "dim3")]
 use crate::shape::FeatureId;

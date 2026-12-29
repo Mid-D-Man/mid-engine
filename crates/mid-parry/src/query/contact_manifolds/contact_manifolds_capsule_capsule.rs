@@ -1,10 +1,11 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 use crate::math::{Pose, Real, Vector};
 use crate::query::{ContactManifold, TrackedContact};
 #[cfg(feature = "dim2")]
 use crate::shape::SegmentPointLocation;
 use crate::shape::{Capsule, PackedFeatureId, Shape};
 #[cfg(feature = "dim2")]
-use approx::AbsDiffEq;
+use crate::approx::AbsDiffEq;
 
 /// Computes the contact manifold between two capsules given as `Shape` trait-objects.
 pub fn contact_manifold_capsule_capsule_shapes<ManifoldData, ContactData>(

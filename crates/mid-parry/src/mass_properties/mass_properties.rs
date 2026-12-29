@@ -1,10 +1,10 @@
-// Modified by Mid Engine (Apache-2.0): removed `MatExt` import, scaled `lhs.cols` for `mid_math::Mat3`, and updated partial-zero test to expect `Rotation::IDENTITY` instead of `glam`'s 180° X-flip quirk (Math Step 6).
+// Modified by Mid Engine (Apache-2.0): removed `MatExt` import, scaled `lhs.cols` for `mid_math::Mat3`, and updated partial-zero test to expect `Rotation::IDENTITY` instead of `glam`'s 180° X-flip quirk (Math Step 6). Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 use crate::math::{AngVector, AngularInertia, Pose, Real, Rotation, Vector};
 #[cfg(feature = "dim3")]
 use crate::math::{Matrix, VectorExt};
 use crate::utils;
 use core::ops::{Add, AddAssign, Sub, SubAssign};
-use num::Zero;
+use crate::num::Zero;
 
 #[cfg_attr(feature = "f32", expect(clippy::unnecessary_cast))]
 const EPSILON: Real = f32::EPSILON as Real;
@@ -566,13 +566,15 @@ impl core::iter::Sum<MassProperties> for MassProperties {
     }
 }
 
-impl approx::AbsDiffEq for MassProperties {
+impl crate::approx::AbsDiffEq for MassProperties {
     type Epsilon = Real;
     fn default_epsilon() -> Self::Epsilon {
+        use crate::approx::AbsDiffEq;
         Real::default_epsilon()
     }
 
     fn abs_diff_eq(&self, other: &Self, epsilon: Self::Epsilon) -> bool {
+        use crate::approx::AbsDiffEq;
         #[cfg(feature = "dim2")]
         let inertia_is_ok = self
             .inv_principal_inertia
@@ -590,8 +592,9 @@ impl approx::AbsDiffEq for MassProperties {
 }
 
 #[cfg(feature = "alloc")] // TODO: this is a workaround because the `approx` feature of `glam` cannot be enabled on spirv targets.
-impl approx::RelativeEq for MassProperties {
+impl crate::approx::RelativeEq for MassProperties {
     fn default_max_relative() -> Self::Epsilon {
+        use crate::approx::RelativeEq;
         Real::default_max_relative()
     }
 
@@ -601,6 +604,7 @@ impl approx::RelativeEq for MassProperties {
         epsilon: Self::Epsilon,
         max_relative: Self::Epsilon,
     ) -> bool {
+        use crate::approx::RelativeEq;
         #[cfg(feature = "dim2")]
         let inertia_is_ok = self.inv_principal_inertia.relative_eq(
             &other.inv_principal_inertia,
@@ -637,8 +641,7 @@ mod test {
     use crate::math::Rotation;
     use crate::math::{AngVector, Vector};
     use crate::shape::{Ball, Capsule, Shape};
-    use approx::assert_relative_eq;
-    use num::Zero;
+    use crate::num::Zero;
 
     #[test]
     fn mass_properties_add_partial_zero() {

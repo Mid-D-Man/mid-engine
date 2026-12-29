@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): Migrated `num`/`approx`/`simba` imports to crate-local compat modules (Deps Step 4).
 use crate::math::{Pose, Real, Vector, VectorExt, DIM};
 use crate::shape::{Cuboid, SupportMap};
 use crate::utils::WSign;
@@ -140,7 +141,7 @@ pub fn cuboid_cuboid_find_local_separating_edge_twoway(
     cuboid2: &Cuboid,
     pos12: &Pose,
 ) -> (Real, Vector) {
-    use approx::AbsDiffEq;
+    use crate::approx::AbsDiffEq;
     let mut best_separation = -Real::MAX;
     let mut best_dir = Vector::ZERO;
 
