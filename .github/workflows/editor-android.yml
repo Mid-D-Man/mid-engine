@@ -3,8 +3,8 @@
 #
 # Run it from the Actions tab (Run workflow). When it finishes, open the run and download the artifact
 # "mid-editor-armv7-debug-apk" from the bottom of the summary page; it is a zip with the APK inside. Install the APK on the phone
-# (allow "install unknown apps" for the browser or file manager once). Later runs are signed with the same debug key, so they update the
-# installed app in place.
+# (allow "install unknown apps" for the browser or file manager once). Later runs are signed with the same key, so they update the
+# installed app in place. The key is in the repository secrets once "Make editor signing key" has run; until then it is in the Actions cache.
 name: Editor Android APK
 
 on:
@@ -118,6 +118,9 @@ jobs:
     if: "!cancelled() && !failure()"
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # A step's "if" cannot read the secrets context, so the job says whether the signing secret exists.
+      HAS_SIGNING_SECRET: ${{ secrets.EDITOR_KEYSTORE_B64 != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -158,7 +161,9 @@ jobs:
           restore-keys: |
             editor-android-v1-
 
+      # Only until the signing secrets exist. The same path and key are in make-editor-key.yml.
       - name: Restore the debug key
+        if: env.HAS_SIGNING_SECRET != 'true'
         uses: actions/cache@v4
         with:
           path: build/editor-android/debug.keystore
@@ -173,14 +178,22 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
 
-      - name: Build the APK
+      - name: Build the native library
         env:
           ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
-          EDITOR_VERSION_CODE: ${{ github.run_number }}
           EDITOR_VERSION_NAME: 0.1.${{ github.run_number }}
           EDITOR_RAYLIB_TAG: ${{ inputs.raylib_tag }}
           EDITOR_DEFAULT_BACKEND: ${{ inputs.paint_backend }}
-        run: bash scripts/build_editor_android.sh
+        run: bash scripts/build_editor_android.sh raylib editor compile link
+
+      # The signing secrets go to this step alone, so that nothing run by the build above (cargo build scripts, raylib's makefile) sees them.
+      - name: Package and sign the APK
+        env:
+          EDITOR_VERSION_CODE: ${{ github.run_number }}
+          EDITOR_VERSION_NAME: 0.1.${{ github.run_number }}
+          EDITOR_KEYSTORE_B64: ${{ secrets.EDITOR_KEYSTORE_B64 }}
+          EDITOR_KEYSTORE_PASSWORD: ${{ secrets.EDITOR_KEYSTORE_PASSWORD }}
+        run: bash scripts/build_editor_android.sh package
 
       - uses: actions/upload-artifact@v4
         with:
