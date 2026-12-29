@@ -31,8 +31,10 @@ has not seen it. See "Verification status".
 2. When the run ends, open it and download the artifact **mid-editor-armv7-debug-apk** from the
    bottom of the page. It is a zip with `mid-editor-armv7-debug.apk` inside.
 3. Install the APK on the phone (the browser or file manager needs "install unknown apps" once).
-4. Later runs are signed with the same debug key (kept in the Actions cache), so they update the
-   installed app in place. If the cache is ever cleared, uninstall the old app first.
+4. Later runs are signed with the same key, so they update the installed app in place. Run **Make
+   editor signing key** once to keep that key in the repository secrets. Until then it is only in the
+   Actions cache; if GitHub drops the cache, the next APK has a new key and the old app has to be
+   uninstalled first, which deletes its prefabs.
 
 The same workflow runs the Rust tests (host, scalar math backend, 32-bit x86) and the desktop
 self-test first, and attaches the self-test's screenshots as **editor-host-selftest-screenshots**.
@@ -622,10 +624,8 @@ the clipboard.
 - raylib has no clipboard on Android, so the text goes through `ClipboardManager` by JNI.
 
 **Limits:**
-- Uninstalling the app deletes the prefabs. The APK is signed with a debug key that the workflow
-  keeps in the GitHub Actions cache, and GitHub removes a cache that is not used for seven days. The
-  next APK then has a new signature and cannot be installed over the old one without uninstalling.
-  A key kept in a repository secret would avoid this; not done.
+- Uninstalling the app deletes the prefabs. An update keeps them only if it is signed with the same
+  key (see "`.github/workflows/make-editor-key.yml`").
 - Not run on a phone yet.
 
 **Tests:** the host self-test, on the desktop branch.
@@ -645,7 +645,7 @@ for `armv7-linux-androideabi`, then the check of `mid_editor.h` and the check of
 against the library's symbols), `compile` (the host to an object file), `link`
 (`libmain.so`, then checks that it exports `ANativeActivity_onCreate`, the editor core and the CPU
 backend, needs only phone libraries, and is a 32-bit ARM ELF file) and `package` (manifest, assets, `aapt`,
-`zipalign`, a debug signature).
+`zipalign`, a signature).
 
 **Decisions:**
 - It follows `Tower-of-Babylon/scripts/build_android.sh`: NDK r26d, API 29, build-tools 34.0.0, and
@@ -663,8 +663,41 @@ backend, needs only phone libraries, and is a 32-bit ARM ELF file) and `package`
   painter the app starts on. The compile stage prints the choice, and the run summary repeats it.
 - `EDITOR_SKIP_ELF_CHECK` and `EDITOR_EXTRA_NEEDED_OK` exist only for the script's own test, and
   `EDITOR_CPU_HEADER` (like `EDITOR_HEADER`) lets that test point the check at a doctored header.
+- **Signing.** With `EDITOR_KEYSTORE_B64` and `EDITOR_KEYSTORE_PASSWORD` set, the keystore is decoded
+  to a temporary file (removed on exit) and used. One of the two without the other, text that is not
+  base64 or a wrong password stops the script: falling back to another key would build an APK that
+  cannot be installed over the app. With neither set it uses `build/editor-android/debug.keystore`,
+  makes one if there is none, and warns in both cases. The password reaches `apksigner` through the
+  environment, not the command line. The certificate's SHA-256 is printed and put on the run summary.
 
-**Tests:** `scripts/tests/editor_android_script_check.sh`; `shellcheck` is clean.
+**Tests:** `scripts/tests/editor_android_script_check.sh`. `shellcheck` 0.12 reports only SC2336 (`cp -r`,
+line unchanged by this).
+
+### `.github/workflows/make-editor-key.yml`
+
+**What it does:** run once by hand. Stores the editor's signing key in the secrets `EDITOR_KEYSTORE_B64`
+and `EDITOR_KEYSTORE_PASSWORD`. It needs the temporary secret `SECRETS_ADMIN_PAT` (a fine-grained token
+for this repository, Secrets: read and write), because the workflow token cannot write secrets. The
+approach is `Mid-D-Man/MidNote`'s `make-signing-key.yml`.
+
+**Decisions:**
+- `source=cached` (the default) takes the keystore out of the Actions cache and keeps its key pair and
+  certificate, so the installed app updates in place. If the cache is gone it stops and changes nothing.
+- The stored copy gets a random password. The old one is the word `android`, and GitHub masks every
+  occurrence of a secret's value in a job's log, so a secret holding that word would blank it in paths,
+  target names and the SDK location.
+- Existing secrets are not overwritten without `replace_secrets=yes`.
+
+**Limits:**
+- The key pair itself has been in the Actions cache of a public repository under the password
+  `android`, and a workflow run from a pull request can read the default branch's caches. That is
+  acceptable for an app installed by its author only. Before handing the APK to other people, run with
+  `source=new` and `replace_secrets=yes`.
+- A secret cannot be read back from GitHub. If it is lost, the key is lost.
+
+**Tests:** its script was run in a sandbox against a stand-in `gh` (cache miss, no token, the success
+path with the certificate compared, existing secrets, `source=new`); `actionlint` passes. Not yet run
+on GitHub.
 
 ### `scripts/editor_host_selftest.sh`
 
@@ -690,10 +723,15 @@ entry point, a Rust stage built for the host's own triple, and the real `aapt`, 
 `apksigner`. It checks the success path (the APK exists, its package, version, SDK levels,
 launcher activity, native code, the font at the path the host opens, a valid signature, the same key
 on a second run, version defaults, the backend inside `libmain.so`, both headers agreeing with the
-library, the default paint backend named in the log) and the failures (no NDK, no SDK, a missing tool,
+library, the default paint backend named in the log), the signing key (the secret keystore giving the
+local key's certificate, nothing secret in the log or left on disk, a new key warned about) and the
+failures (no NDK, no SDK, a missing tool,
 an unknown stage, an unknown default backend, a header function the library lacks and the reverse for
-each of the two headers, a library the phone does not have, code that is not 32-bit ARM): 38 checks,
-30 of them before the CPU backend.
+each of the two headers, a library the phone does not have, code that is not 32-bit ARM, half a
+secret, a bad one, a wrong password): 52 checks.
+
+The stand-in NDK has its own `android_native_app_glue.h` (the fields the host reads) over the JDK's
+`jni.h`, so it needs a JDK with headers.
 
 **Tests:** it is the test.
 
@@ -871,8 +909,11 @@ under wasm32 in node. Not run on CI or the phone, and the host self-test was not
 - `.github/workflows/editor-android.yml`, run by hand from the Actions tab. Jobs: `rust-tests` (host,
   scalar backend, 32-bit x86), `host-selftest` (the desktop session, screenshots kept), and `apk`
   (Java 17, the Android SDK with build-tools 34.0.0 and platform 34, NDK r26d, Rust with the armv7
-  target, the debug-key cache, then `scripts/build_editor_android.sh`; the APK and the logs are kept).
+  target, the debug-key cache while there is no signing secret, then `scripts/build_editor_android.sh`
+  in two steps; the APK and the logs are kept). Only the second step, `package`, is given the signing
+  secrets, so the cargo build scripts and raylib's makefile do not see them.
   The version name is `0.1.<run number>` and the version code is the run number.
+- `.github/workflows/make-editor-key.yml`, run once by hand (see its section above).
 - The `rust-tests` job tests `mid-editor-ffi` with `paint-cpu` on the host, with the scalar backend and
   on 32-bit x86, and has one more step that runs the backend crates (`mid-raster`, `mid-paint-cpu`,
   `mid-paint-cpu-ffi`) on 32-bit x86, so a pointer-width mistake in the rasterizer shows before the
@@ -943,3 +984,8 @@ under wasm32 in node. Not run on CI or the phone, and the host self-test was not
   not on the list.
 - **The Rust stage's child process printed "done".** It reported an APK path before any APK existed.
   Only the parent reports now.
+
+### `scripts/tests/editor_android_script_check.sh`
+
+- **The compile stage failed on the stand-in NDK.** The host began to include the NDK's app glue and
+  call Java, and the test, which is not run by the workflow, had no such header. It has a stand-in now.

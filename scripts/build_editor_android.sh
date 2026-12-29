@@ -9,12 +9,14 @@
 #            and its reader of the .mdix fonts file (feature paint-cpu-mdix, which needs rustc 1.85 for DixScript) bundled into it: a host links one Rust static library, because two of them each carry the standard library and collide
 #   compile  apps/editor-android/main.c to an object file
 #   link     libmain.so (the object, the Rust library, raylib) and checks on it
-#   package  AndroidManifest.xml, assets, aapt, zipalign, a debug signature
+#   package  AndroidManifest.xml, assets, aapt, zipalign, a signature
 # The shape follows the Tower of Babylon repository's scripts/build_android.sh, which builds the same way for the same phone.
 #
 # Usage: scripts/build_editor_android.sh [stage ...]    (no argument: every stage, in order)
 # EDITOR_DEFAULT_BACKEND=cpu makes the app start with the CPU paint backend instead of raylib's drawing (gpu, the default); three fingers down
 # switch at run time either way.
+# EDITOR_KEYSTORE_B64 and EDITOR_KEYSTORE_PASSWORD (both or neither) sign the APK with that keystore instead of the local one; only the package
+# stage reads them.
 # Needs: ANDROID_NDK_HOME (r26d is what the other projects use) and ANDROID_HOME with build-tools 34.0.0 and platforms/android-34, a JDK
 # (keytool), git, make, rustup with the armv7-linux-androideabi target for the toolchain this repository names, and unzip.
 # Output: build/editor-android/mid-editor-armv7-debug.apk
@@ -46,6 +48,10 @@ CPU_FFI="$root/crates/mid-paint-cpu-ffi"
 CPU_HEADER="${EDITOR_CPU_HEADER:-$CPU_FFI/include/mid_paint_cpu.h}"
 RUSTLIB="$OUT/libmid_editor_ffi.a"
 APK_NAME="mid-editor-armv7-debug.apk"
+KEY_ALIAS_NAME="mideditordebug"
+KS_FILE=""
+TMP_KEYSTORE=""
+trap '[ -z "$TMP_KEYSTORE" ] || rm -f "$TMP_KEYSTORE"' EXIT
 
 NDK="${ANDROID_NDK_HOME:-${NDK_HOME:-}}"
 SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
@@ -56,6 +62,13 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 # test would trip "set -e".
 summary() {
     if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$*" >> "$GITHUB_STEP_SUMMARY"; fi
+    return 0
+}
+# warn: said on stderr, and on Actions also as an annotation and on the summary page.
+warn() {
+    printf 'warning: %s\n' "$*" >&2
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then printf '::warning::%s\n' "$*"; fi
+    summary "- **Warning:** $*"
     return 0
 }
 
@@ -270,12 +283,38 @@ stage_link() {
     elf_ok
 }
 
+# Chooses the keystore (KS_FILE) and exports its password for apksigner (EDITOR_KS_PASS), which never goes on a command line.
+signing_key() {
+    if [ -n "${EDITOR_KEYSTORE_B64:-}" ] || [ -n "${EDITOR_KEYSTORE_PASSWORD:-}" ]; then
+        if [ -z "${EDITOR_KEYSTORE_B64:-}" ] || [ -z "${EDITOR_KEYSTORE_PASSWORD:-}" ]; then
+            die "only one of EDITOR_KEYSTORE_B64 and EDITOR_KEYSTORE_PASSWORD is set: set both, or neither"
+        fi
+        TMP_KEYSTORE="$(mktemp)"
+        printf '%s' "$EDITOR_KEYSTORE_B64" | base64 -d > "$TMP_KEYSTORE" || die "EDITOR_KEYSTORE_B64 is not valid base64"
+        KS_FILE="$TMP_KEYSTORE"
+        export EDITOR_KS_PASS="$EDITOR_KEYSTORE_PASSWORD"
+        echo "using the signing key from the repository secrets"
+        return 0
+    fi
+    KS_FILE="$OUT/debug.keystore"
+    export EDITOR_KS_PASS=android
+    if [ -f "$KS_FILE" ]; then
+        echo "using the existing debug keystore"
+        warn "signed with a local debug keystore, which on Actions lives in a cache GitHub can delete. Run the 'Make editor signing key' workflow once."
+    else
+        keytool -genkeypair -keystore "$KS_FILE" -storepass android -keypass android \
+            -alias "$KEY_ALIAS_NAME" -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Mid Editor Debug"
+        warn "made a NEW signing key: this APK will not install over one signed with another key, and uninstalling the app deletes its prefabs."
+    fi
+}
+
 stage_package() {
     log "package, align, sign"
     require_sdk
     command -v keytool >/dev/null 2>&1 || die "keytool not found, install a JDK"
     local stage="$OUT/stage" unsigned="$OUT/unsigned.apk" aligned="$OUT/aligned.apk"
-    local ks="$OUT/debug.keystore" apk="$OUT/$APK_NAME"
+    local apk="$OUT/$APK_NAME" cert
     [ -f "$stage/lib/$ABI/libmain.so" ] || die "libmain.so not built yet (run the link stage)"
 
     sed -e "s/@MIN_SDK@/$API/" -e "s/@TARGET_SDK@/$TARGET_SDK/" \
@@ -294,19 +333,15 @@ stage_package() {
     (cd "$stage" && "$BT/aapt" add "$unsigned" "lib/$ABI/libmain.so")
     "$BT/zipalign" -f -p 4 "$unsigned" "$aligned"
 
-    # A throwaway debug key, no secrets involved. A phone only updates an installed app in place when the new APK is signed with the same
-    # key, so the workflow keeps this file in the Actions cache between runs.
-    if [ ! -f "$ks" ]; then
-        echo "no debug keystore yet, making one (the first APK signed with it needs an older install of the app removed)"
-        keytool -genkeypair -keystore "$ks" -storepass android -keypass android \
-            -alias mideditordebug -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Mid Editor Debug"
-    else
-        echo "using the existing debug keystore"
-    fi
-    "$BT/apksigner" sign --ks "$ks" --ks-pass pass:android --key-pass pass:android \
-        --ks-key-alias mideditordebug --out "$apk" "$aligned"
+    # A phone only updates an installed app in place when the new APK is signed with the same key.
+    signing_key
+    "$BT/apksigner" sign --ks "$KS_FILE" --ks-pass env:EDITOR_KS_PASS --key-pass env:EDITOR_KS_PASS \
+        --ks-key-alias "$KEY_ALIAS_NAME" --out "$apk" "$aligned" || die "apksigner could not sign: wrong password, or not the expected keystore"
     "$BT/apksigner" verify --verbose "$apk"
+    cert="$("$BT/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | sed -n 1p)"
+    [ -n "$cert" ] || die "could not read the signing certificate from $apk"
+    echo "signing certificate SHA-256: $cert"
+    summary "- Signing certificate SHA-256: \`$cert\`"
     ls -la "$apk"
     "$BT/aapt" dump badging "$apk" | grep -E "^package|^sdkVersion|^targetSdkVersion|^launchable-activity|^native-code" || true
     echo "contents:"
@@ -318,7 +353,8 @@ stages=("$@")
 if [ "${#stages[@]}" -eq 0 ]; then
     stages=(raylib editor compile link package)
 fi
-if [ "${stages[0]}" != "editor_inner" ]; then
+# Not for the Rust stage's child process, nor for a run of the package stage alone (the workflow's second step).
+if [ "${stages[*]}" != "editor_inner" ] && [ "${stages[*]}" != "package" ]; then
     summary "### Mid Editor, Android armv7 build"
 fi
 for s in "${stages[@]}"; do

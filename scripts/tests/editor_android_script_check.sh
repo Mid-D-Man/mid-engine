@@ -8,7 +8,7 @@
 # for the host's own triple, and the packaging stage uses the real aapt, zipalign and apksigner (the Ubuntu builds, apt packages aapt zipalign
 # apksigner and android-sdk-platform-23). It checks the script's success path and the ways it is meant to fail.
 # What it cannot check: the real NDK, raylib's Android build, the ARM link, or anything on a phone.
-# Needs: gcc, nm, readelf, ar, cargo, keytool, unzip, and the packages above.
+# Needs: gcc, nm, readelf, ar, cargo, a JDK with its headers (keytool, jni.h), unzip, and the packages above.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 script="$root/scripts/build_editor_android.sh"
@@ -18,6 +18,7 @@ if [ -z "$raylib_headers" ] || [ ! -f "$raylib_headers/raylib.h" ]; then
     exit 2
 fi
 
+unset EDITOR_KEYSTORE_B64 EDITOR_KEYSTORE_PASSWORD
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 pass=0
@@ -48,6 +49,22 @@ ln -s "$(command -v nm)" "$bin/llvm-nm"
 ln -s "$(command -v readelf)" "$bin/llvm-readelf"
 ln -s "$(command -v ar)" "$bin/llvm-ar"
 
+# The host includes the NDK's app glue on Android, and calls Java through it. The stand-in header has only the fields the host reads, over the
+# JDK's jni.h.
+glue="$ndk/sources/android/native_app_glue"
+jni="$(dirname "$(dirname "$(readlink -f "$(command -v keytool)")")")/include"
+if [ ! -f "$jni/jni.h" ]; then
+    echo "no jni.h under $jni (install a JDK, not only a JRE)" >&2
+    exit 2
+fi
+mkdir -p "$glue"
+cp "$jni/jni.h" "$jni/linux/jni_md.h" "$glue/"
+cat > "$glue/android_native_app_glue.h" <<'GLUE'
+#include "jni.h"
+typedef struct ANativeActivity { JavaVM *vm; jobject clazz; const char *internalDataPath; } ANativeActivity;
+struct android_app { ANativeActivity *activity; };
+GLUE
+
 sdk="$work/sdk"
 mkdir -p "$sdk/build-tools/34.0.0" "$sdk/platforms/android-34"
 for t in aapt zipalign apksigner; do ln -s "$(readlink -f "$(command -v "$t")")" "$sdk/build-tools/34.0.0/$t"; done
@@ -74,6 +91,13 @@ run() {  # run <out dir> <stage...>   (extra environment comes from the caller)
 
 out="$work/out"
 fake_raylib "$out"
+
+fails() {  # fails <message fragment> <command...>: the command must exit nonzero and say the fragment
+    local frag="$1"; shift
+    local log="$work/fail.log"
+    if "$@" > "$log" 2>&1; then return 1; fi
+    grep -q -- "$frag" "$log"
+}
 
 # ---- the success path ----------------------------------------------------------------------------------------------------------------------
 if run "$out" editor compile link package > "$work/run1.log" 2>&1; then ok "editor, compile, link and package run to the end"; else bad "the stages ran to the end"; tail -20 "$work/run1.log"; fi
@@ -114,17 +138,45 @@ cert2="$(apksigner verify --print-certs "$apk" 2>/dev/null | grep -m1 'SHA-256' 
 check "a second run reuses the debug keystore" grep -q "using the existing debug keystore" "$work/run2.log"
 check "and signs with the same certificate" test -n "$cert1" -a "$cert1" = "$cert2"
 
+# ---- the key from the repository secrets -----------------------------------------------------------------------------------------------
+# What .github/workflows/make-editor-key.yml stores: the same key pair under another password. The local keystore is moved away, so only the
+# secret can give the same certificate.
+export SECRET_PW="s3cret-$RANDOM$RANDOM$RANDOM"
+keytool -importkeystore -noprompt -srckeystore "$out/debug.keystore" -srcstorepass android -srcalias mideditordebug -srckeypass android \
+    -destkeystore "$work/secret.p12" -deststoretype PKCS12 -deststorepass:env SECRET_PW -destkeypass:env SECRET_PW > "$work/import.log" 2>&1
+secret_b64="$(base64 -w0 "$work/secret.p12")"
+mv "$out/debug.keystore" "$work/local.keystore"
+mkdir -p "$work/tmp"
+with_secret() {  # with_secret <base64> <password>: the package stage as the workflow runs it
+    EDITOR_KEYSTORE_B64="$1" EDITOR_KEYSTORE_PASSWORD="$2" TMPDIR="$work/tmp" run "$out" package
+}
+with_secret "$secret_b64" "$SECRET_PW" > "$work/run_secret.log" 2>&1 || true
+cert3="$(apksigner verify --print-certs "$apk" 2>/dev/null | grep 'SHA-256' || true)"
+check "the secret keystore is used" grep -q "using the signing key from the repository secrets" "$work/run_secret.log"
+check "it gives the same certificate as the local key it was made from" test -n "$cert3" -a "$cert1" = "$cert3"
+check "the log prints the certificate" grep -q "signing certificate SHA-256: ${cert1##* }" "$work/run_secret.log"
+check "the password is not in the log" bash -c "! grep -qF '$SECRET_PW' '$work/run_secret.log'"
+check "no local keystore is made when the secret is set" test ! -e "$out/debug.keystore"
+check "the decoded keystore is removed" test -z "$(ls -A "$work/tmp")"
+check "only one of the two secrets is an error" fails "only one of EDITOR_KEYSTORE_B64" with_secret "$secret_b64" ""
+check "only the password is an error too" fails "only one of EDITOR_KEYSTORE_B64" with_secret "" "$SECRET_PW"
+check "a secret that is not base64 is an error" fails "is not valid base64" with_secret "***" "$SECRET_PW"
+check "a wrong password is an error" fails "apksigner could not sign" with_secret "$secret_b64" "wrong-password"
+check "and leaves no APK signed with another key" test ! -e "$apk"
+check "and makes no key of its own" test ! -e "$out/debug.keystore"
+check "and leaves no decoded keystore" test -z "$(ls -A "$work/tmp")"
+mv "$work/local.keystore" "$out/debug.keystore"
+# With no key anywhere the script still makes one, and says what that costs.
+mv "$out/debug.keystore" "$work/local.keystore"
+run "$out" package > "$work/run_new.log" 2>&1 || true
+check "a new key is warned about" grep -q "warning: made a NEW signing key" "$work/run_new.log"
+mv "$work/local.keystore" "$out/debug.keystore"
+
 # ---- defaults ------------------------------------------------------------------------------------------------------------------------------
 ANDROID_NDK_HOME="$ndk" ANDROID_HOME="$sdk" EDITOR_OUT="$out" EDITOR_EXTRA_NEEDED_OK="$host_libs" bash "$script" package > "$work/run3.log" 2>&1 || true
 if aapt dump badging "$apk" 2>/dev/null | grep -q "versionCode='1' versionName='0.1.0'"; then ok "version defaults are 1 and 0.1.0"; else bad "version defaults are 1 and 0.1.0"; fi
 
 # ---- the ways it is meant to fail ----------------------------------------------------------------------------------------------------------
-fails() {  # fails <message fragment> <command...>: the command must exit nonzero and say the fragment
-    local frag="$1"; shift
-    local log="$work/fail.log"
-    if "$@" > "$log" 2>&1; then return 1; fi
-    grep -q -- "$frag" "$log"
-}
 check "no NDK is an error that says so" fails "ANDROID_NDK_HOME is not set" env -u ANDROID_NDK_HOME -u NDK_HOME bash "$script" compile
 check "no SDK is an error that says so" fails "ANDROID_HOME is not set" env -u ANDROID_HOME -u ANDROID_SDK_ROOT ANDROID_NDK_HOME="$ndk" bash "$script" package
 mkdir -p "$work/nosdk"
