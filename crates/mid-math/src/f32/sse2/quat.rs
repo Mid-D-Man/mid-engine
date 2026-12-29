@@ -131,12 +131,12 @@ impl Quat {
     #[inline]
     pub fn normalize(self) -> Self {
         unsafe {
-            let dot     = dot4_into_m128(self.0, self.0);
-            let ok      = _mm_cmpgt_ps(dot, _mm_set1_ps(1e-12_f32));
-            let inv_len = rsqrt_nr(dot);
-            let n       = _mm_mul_ps(self.0, inv_len);
-            let keep    = _mm_and_ps(n, ok);
-            let alt     = _mm_andnot_ps(ok, Self::IDENTITY.0);
+            let dot  = dot4_into_m128(self.0, self.0);
+            let ok   = _mm_cmpgt_ps(dot, _mm_set1_ps(1e-12_f32));
+            let len  = _mm_sqrt_ps(dot);
+            let n    = _mm_div_ps(self.0, len);
+            let keep = _mm_and_ps(n, ok);
+            let alt  = _mm_andnot_ps(ok, Self::IDENTITY.0);
             Self(_mm_or_ps(keep, alt))
         }
     }
