@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): removed `pub extern crate glamx;` re-export (Math Step 4).
+// Modified by Mid Engine (Apache-2.0): removed `pub extern crate glamx;` re-export (Math Step 4). Re-exported `utils::either_compat` as `either` (Deps Step 2).
 /*!
 parry
 ========
@@ -60,7 +60,7 @@ extern crate serde;
 extern crate approx;
 extern crate num_traits as num;
 
-pub extern crate either;
+pub use crate::utils::either_compat as either;
 pub extern crate simba;
 
 #[macro_use]

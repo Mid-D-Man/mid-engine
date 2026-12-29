@@ -1,8 +1,9 @@
+// Modified by Mid Engine (Apache-2.0): replaced `hashbrown` and `foldhash` with `mid_platform::collections::HashMap` (Deps Step 2).
 //! A hash-map that behaves deterministically when the
 //! `enhanced-determinism` feature is enabled.
 
 #[cfg(all(not(feature = "enhanced-determinism"), feature = "serde-serialize"))]
-use hashbrown::hash_map::HashMap as StdHashMap;
+use mid_platform::collections::HashMap as StdHashMap;
 #[cfg(all(feature = "enhanced-determinism", feature = "serde-serialize"))]
 use indexmap::IndexMap as StdHashMap;
 
@@ -57,7 +58,7 @@ pub type FxHashMap32<K, V> =
 pub use {self::FxHashMap32 as HashMap, indexmap::map::Entry};
 
 #[cfg(not(feature = "enhanced-determinism"))]
-pub use hashbrown::hash_map::Entry;
-/// Hashmap using [`hashbrown::HashMap`]
+pub use mid_platform::collections::hash_map::Entry;
+/// Hashmap using [`mid_platform::collections::HashMap`] (`FixedHasher`).
 #[cfg(not(feature = "enhanced-determinism"))]
-pub type HashMap<K, V> = hashbrown::hash_map::HashMap<K, V, foldhash::fast::FixedState>;
+pub type HashMap<K, V> = mid_platform::collections::HashMap<K, V>;

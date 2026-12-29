@@ -1,10 +1,11 @@
+// Modified by Mid Engine (Apache-2.0): replaced `hashbrown` and `foldhash` with `mid_platform::collections::HashSet` (Deps Step 2).
 //! A hash-map that behaves deterministically when the
 //! `enhanced-determinism` feature is enabled.
 
 #[cfg(all(feature = "enhanced-determinism", feature = "serde-serialize"))]
 use indexmap::IndexSet as StdHashSet;
 #[cfg(all(not(feature = "enhanced-determinism"), feature = "serde-serialize"))]
-use std::collections::HashSet as StdHashSet;
+use mid_platform::collections::HashSet as StdHashSet;
 
 /// Serializes only the capacity of a hash-set instead of its actual content.
 #[cfg(feature = "serde-serialize")]
@@ -53,8 +54,6 @@ pub type FxHashSet32<K> =
 #[cfg(feature = "enhanced-determinism")]
 pub use self::FxHashSet32 as HashSet;
 
+/// Hashset using [`mid_platform::collections::HashSet`] (`FixedHasher`).
 #[cfg(not(feature = "enhanced-determinism"))]
-pub use hashbrown::hash_set::Entry;
-/// Hashset using [`hashbrown::HashSet`]
-#[cfg(not(feature = "enhanced-determinism"))]
-pub type HashSet<K> = hashbrown::hash_set::HashSet<K, foldhash::fast::FixedState>;
+pub type HashSet<K> = mid_platform::collections::HashSet<K>;

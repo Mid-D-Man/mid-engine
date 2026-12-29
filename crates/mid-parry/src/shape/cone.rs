@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): switched `either::Either` to `crate::utils::either_compat::Either` (Deps Step 2).
 //! Support mapping based Cone shape.
 
 use crate::math::{Real, Vector};
@@ -5,7 +6,7 @@ use crate::shape::SupportMap;
 use crate::utils::WSign;
 
 #[cfg(feature = "alloc")]
-use either::Either;
+use crate::utils::either_compat::Either;
 
 /// A 3D cone shape with apex pointing upward along the Y axis.
 ///

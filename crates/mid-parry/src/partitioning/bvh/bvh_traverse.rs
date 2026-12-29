@@ -1,20 +1,21 @@
+// Modified by Mid Engine (Apache-2.0): replaced `smallvec` with `mid_math::MidVec` (Deps Step 2).
 use super::BvhNode;
 use crate::math::Real;
 use crate::partitioning::{Bvh, BvhNodeIndex};
-use smallvec::SmallVec;
+use mid_math::MidVec;
 
 const TRAVERSAL_STACK_SIZE: usize = 32;
 
 pub struct Leaves<'a, Check: Fn(&BvhNode) -> bool> {
     tree: &'a Bvh,
     next: Option<&'a BvhNode>,
-    stack: SmallVec<[&'a BvhNode; TRAVERSAL_STACK_SIZE]>,
+    stack: MidVec<&'a BvhNode, TRAVERSAL_STACK_SIZE>,
     check: Check,
 }
 
 impl<'a, Check: Fn(&BvhNode) -> bool> Leaves<'a, Check> {
     pub fn new(tree: &'a Bvh, check: Check) -> Leaves<'a, Check> {
-        let mut stack = SmallVec::default();
+        let mut stack = MidVec::default();
         let mut next = None;
 
         if let Some(root) = tree.nodes.first() {
@@ -117,7 +118,7 @@ pub enum TraversalAction {
 
 impl Bvh {
     #[inline(always)]
-    pub(crate) fn traversal_stack() -> SmallVec<[u32; 32]> {
+    pub(crate) fn traversal_stack() -> MidVec<u32, 32> {
         Default::default()
     }
 

@@ -1,8 +1,9 @@
+// Modified by Mid Engine (Apache-2.0): switched `either::Either` to `crate::utils::either_compat::Either` (Deps Step 2).
 use crate::math::{Pose, Real, Rotation, Vector};
 use crate::shape::{Segment, SupportMap};
 
 #[cfg(feature = "alloc")]
-use either::Either;
+use crate::utils::either_compat::Either;
 
 #[derive(Copy, Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]

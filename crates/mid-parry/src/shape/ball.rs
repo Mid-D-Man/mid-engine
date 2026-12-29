@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): switched `either::Either` to `crate::utils::either_compat::Either` (Deps Step 2).
 use crate::math::{Pose, Real, Vector};
 use crate::shape::SupportMap;
 
@@ -145,17 +146,17 @@ impl Ball {
         self,
         scale: Vector,
         nsubdivs: u32,
-    ) -> Option<either::Either<Self, super::ConvexPolygon>> {
+    ) -> Option<crate::utils::either_compat::Either<Self, super::ConvexPolygon>> {
         if scale.x != scale.y {
             // The scaled shape isn't a ball.
             let mut vtx = self.to_polyline(nsubdivs);
             vtx.iter_mut().for_each(|pt| *pt *= scale);
-            Some(either::Either::Right(
+            Some(crate::utils::either_compat::Either::Right(
                 super::ConvexPolygon::from_convex_polyline(vtx)?,
             ))
         } else {
             let uniform_scale = scale.x;
-            Some(either::Either::Left(Self::new(
+            Some(crate::utils::either_compat::Either::Left(Self::new(
                 self.radius * uniform_scale.abs(),
             )))
         }
@@ -208,17 +209,17 @@ impl Ball {
         self,
         scale: Vector,
         nsubdivs: u32,
-    ) -> Option<either::Either<Self, super::ConvexPolyhedron>> {
+    ) -> Option<crate::utils::either_compat::Either<Self, super::ConvexPolyhedron>> {
         if scale.x != scale.y || scale.x != scale.z || scale.y != scale.z {
             // The scaled shape isn't a ball.
             let (mut vtx, idx) = self.to_trimesh(nsubdivs, nsubdivs);
             vtx.iter_mut().for_each(|pt| *pt *= scale);
-            Some(either::Either::Right(
+            Some(crate::utils::either_compat::Either::Right(
                 super::ConvexPolyhedron::from_convex_mesh(vtx, &idx)?,
             ))
         } else {
             let uniform_scale = scale.x;
-            Some(either::Either::Left(Self::new(
+            Some(crate::utils::either_compat::Either::Left(Self::new(
                 self.radius * uniform_scale.abs(),
             )))
         }

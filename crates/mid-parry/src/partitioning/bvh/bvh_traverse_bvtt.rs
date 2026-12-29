@@ -1,6 +1,7 @@
+// Modified by Mid Engine (Apache-2.0): replaced `smallvec` with `mid_math::MidVec` (Deps Step 2).
 use super::{Bvh, BvhNode, BvhWorkspace};
 use alloc::vec::Vec;
-use smallvec::SmallVec;
+use mid_math::MidVec;
 
 const TRAVERSAL_STACK_SIZE: usize = 32;
 
@@ -425,7 +426,7 @@ impl Bvh {
         check: F,
     ) -> LeafPairs<'a, F> {
         if let (Some(root1), Some(root2)) = (self.nodes.first(), other.nodes.first()) {
-            let mut stack = SmallVec::default();
+            let mut stack = MidVec::default();
 
             if root1.left.leaf_count() > 0 && root2.right.leaf_count() > 0 {
                 stack.push((&root1.left, &root2.right));
@@ -464,7 +465,7 @@ pub struct LeafPairs<'a, Check: Fn(&BvhNode, &BvhNode) -> bool> {
     tree1: &'a Bvh,
     tree2: &'a Bvh,
     next: Option<(&'a BvhNode, &'a BvhNode)>,
-    stack: SmallVec<[(&'a BvhNode, &'a BvhNode); TRAVERSAL_STACK_SIZE]>,
+    stack: MidVec<(&'a BvhNode, &'a BvhNode), TRAVERSAL_STACK_SIZE>,
     check: Check,
 }
 
