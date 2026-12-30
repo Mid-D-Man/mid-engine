@@ -1,0 +1,16 @@
+[package]
+name        = "mid-storage"
+version     = "0.0.1"
+edition     = "2021"
+description = "Project files and safe .mdix reading and writing for Mid Engine (see docs/mid-storage.md)"
+
+[features]
+default = []
+# Reading `.mdix` text. Writing it needs no feature and no DixScript.
+dixscript = ["dep:dixscript"]
+
+[dependencies]
+dixscript = { version = "1.0.0", default-features = false, optional = true }
+
+[lints]
+workspace = true
