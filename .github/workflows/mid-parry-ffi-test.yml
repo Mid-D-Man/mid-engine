@@ -1,0 +1,119 @@
+# .github/workflows/mid-parry-ffi-test.yml
+#
+# Builds and verifies crates/mid-parry's opt-in 3D f32 C-ABI boundary layer
+# (`--no-default-features --features "dim3,f32,std,alloc,ffi"`):
+#   1. Builds rlib, cdylib (libmid_parry.so), and staticlib (libmid_parry.a)
+#   2. Runs Rust FFI tests (`--test ffi`) and header parity check (`--test ffi_header`)
+#   3. Compiles mid_parry.h as C11 (gcc & clang), C++17 (g++), and together with mid_geom.h
+#   4. Compiles and runs test.c against both libmid_parry.so and libmid_parry.a
+#   5. Runs the shared-library smoke test under valgrind
+#   6. Runs `cargo test -p mid-physics` to verify the mid-parry adapter
+#
+# DO NOT pack this .yml file inside any mdix-scaffold tarball.
+# Place directly at .github/workflows/mid-parry-ffi-test.yml.
+
+name: Mid Parry FFI Test
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'crates/mid-parry/Cargo.toml'
+      - 'crates/mid-parry/src/lib.rs'
+      - 'crates/mid-parry/src/ffi/**'
+      - 'crates/mid-parry/ffi-smoke-test/**'
+      - 'crates/mid-parry/tests/ffi*.rs'
+      - 'crates/mid-physics/**'
+      - '.github/workflows/mid-parry-ffi-test.yml'
+  pull_request:
+    paths:
+      - 'crates/mid-parry/Cargo.toml'
+      - 'crates/mid-parry/src/lib.rs'
+      - 'crates/mid-parry/src/ffi/**'
+      - 'crates/mid-parry/ffi-smoke-test/**'
+      - 'crates/mid-parry/tests/ffi*.rs'
+      - 'crates/mid-physics/**'
+      - '.github/workflows/mid-parry-ffi-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  mid-parry-ffi:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-parry-ffi-${{ runner.os }}-${{ hashFiles('crates/mid-parry/Cargo.toml', 'crates/mid-physics/Cargo.toml', 'crates/mid-math/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-parry-ffi-${{ runner.os }}-
+
+      - name: Toolchain check
+        run: |
+          echo "PATH=$PATH"
+          command -v rustup rustc cargo gcc g++ clang || true
+          rustc --version
+          cargo --version
+          gcc --version | head -1
+
+      - name: Install valgrind
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq valgrind
+          valgrind --version
+
+      - name: Build mid-parry (rlib + cdylib + staticlib, ffi enabled)
+        run: |
+          cargo build -p mid-parry --no-default-features --features "dim3,f32,std,alloc,ffi"
+          find target/debug -maxdepth 1 \( -name "libmid_parry.so" -o -name "libmid_parry.a" \) -exec ls -lh {} \;
+
+      - name: Rust FFI and header parity tests
+        run: |
+          cargo test -p mid-parry --no-default-features --features "dim3,f32,std,alloc,ffi" --test ffi --color=never
+          cargo test -p mid-parry --no-default-features --features "dim3,f32,std,alloc,ffi" --test ffi_header --color=never
+
+      - name: Compile checks (C11, C++17, clang, dual-include with mid_geom.h, shared & static)
+        run: |
+          set -euo pipefail
+          D=crates/mid-parry/ffi-smoke-test
+          G=crates/mid-geom/ffi-smoke-test
+          mkdir -p ffi-parry-build
+          printf '#include "mid_parry.h"\nint main(void) { return 0; }\n' > ffi-parry-build/hdr.c
+          cp ffi-parry-build/hdr.c ffi-parry-build/hdr.cpp
+          printf '#include "mid_geom.h"\n#include "mid_parry.h"\nint main(void) { return 0; }\n' > ffi-parry-build/dual.c
+          gcc -std=c11 -Wall -Wextra -pedantic -Werror -I "$D" -c ffi-parry-build/hdr.c -o ffi-parry-build/hdr.o
+          g++ -std=c++17 -Wall -Wextra -pedantic -Werror -I "$D" -c ffi-parry-build/hdr.cpp -o ffi-parry-build/hdr_cpp.o
+          clang -std=c11 -Wall -Wextra -pedantic -Werror -I "$D" -c ffi-parry-build/hdr.c -o ffi-parry-build/hdr_clang.o
+          gcc -std=c11 -Wall -Wextra -pedantic -Werror -I "$G" -I "$D" -c ffi-parry-build/dual.c -o ffi-parry-build/dual.o
+          gcc -std=c11 -Wall -Wextra -pedantic -Werror -o ffi-parry-build/test_so "$D/test.c" -I "$D" -L target/debug -lmid_parry -lm
+          gcc -std=c11 -Wall -Wextra -pedantic -Werror -o ffi-parry-build/test_a "$D/test.c" -I "$D" target/debug/libmid_parry.a -lpthread -ldl -lm
+
+      - name: C smoke test against libmid_parry.so
+        run: LD_LIBRARY_PATH=target/debug ffi-parry-build/test_so
+
+      - name: C smoke test against libmid_parry.a
+        run: ffi-parry-build/test_a
+
+      - name: C smoke test under valgrind
+        run: |
+          LD_LIBRARY_PATH=target/debug valgrind \
+            --error-exitcode=99 \
+            --leak-check=full \
+            --show-leak-kinds=definite \
+            --errors-for-leak-kinds=definite \
+            ffi-parry-build/test_so
+
+      - name: Check mid-physics tests (with mid-parry adapter)
+        run: cargo test -p mid-physics --color=never
