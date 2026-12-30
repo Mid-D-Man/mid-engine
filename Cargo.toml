@@ -57,6 +57,7 @@ members = [
     "crates/mid-reflect",
     "crates/mid-name",
     "crates/mid-prefab",
+    "crates/mid-storage",
     "crates/mid-remote",
     "crates/mid-editor",
     "crates/mid-editor-ffi",
