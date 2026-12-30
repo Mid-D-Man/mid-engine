@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): replaced `thiserror` with core Display/Error and `ena` with local `UnionFind` (Deps Step 1). Replaced `bitflags::bitflags!` with `mid_bitflags!` (Deps Step 3).
+// Modified by Mid Engine (Apache-2.0): replaced `thiserror` with core Display/Error and `ena` with local `UnionFind` (Deps Step 1). Replaced `bitflags::bitflags!` with `mid_bitflags!` (Deps Step 3). Replaced unsafe `flat_indices` with safe `slice::as_flattened` (Unsafe Step 5).
 use crate::bounding_volume::Aabb;
 #[cfg(feature = "dim3")]
 use crate::math::VectorExt;
@@ -1275,11 +1275,7 @@ impl TriMesh {
     /// # }
     /// ```
     pub fn flat_indices(&self) -> &[u32] {
-        unsafe {
-            let len = self.indices.len() * 3;
-            let data = self.indices.as_ptr() as *const u32;
-            core::slice::from_raw_parts(data, len)
-        }
+        self.indices.as_flattened()
     }
 
     fn rebuild_bvh(&mut self) {

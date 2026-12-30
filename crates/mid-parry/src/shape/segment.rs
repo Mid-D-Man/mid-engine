@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): scoped `#[allow(unsafe_code)]`, `// SAFETY:` comment, and layout assertions on `Segment::from_array` (Unsafe Step 5).
 //! Definition of the segment shape.
 
 #[cfg(feature = "dim3")]
@@ -210,7 +211,12 @@ impl Segment {
     /// assert_eq!(segment.b, points[1]);
     /// # }
     /// ```
+    #[allow(unsafe_code)]
     pub fn from_array(arr: &[Vector; 2]) -> &Segment {
+        const _: () = assert!(size_of::<[Vector; 2]>() == size_of::<Segment>());
+        const _: () = assert!(align_of::<[Vector; 2]>() == align_of::<Segment>());
+        // SAFETY: `Segment` is `#[repr(C)]` with two contiguous `Vector` fields,
+        // matching the layout, size, and alignment of `[Vector; 2]`.
         unsafe { mem::transmute(arr) }
     }
 

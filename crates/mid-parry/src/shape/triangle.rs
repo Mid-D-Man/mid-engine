@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4). Scoped `#[allow(unsafe_code)]`, `// SAFETY:` comments, and layout assertions on `from_array`/`vertices` (Unsafe Step 5).
 //! Definition of the triangle shape.
 
 use crate::math::{ComplexField, Pose, Real, Vector};
@@ -203,13 +203,23 @@ impl Triangle {
     }
 
     /// Creates the reference to a triangle from the reference to an array of three points.
+    #[allow(unsafe_code)]
     pub fn from_array(arr: &[Vector; 3]) -> &Triangle {
+        const _: () = assert!(size_of::<[Vector; 3]>() == size_of::<Triangle>());
+        const _: () = assert!(align_of::<[Vector; 3]>() == align_of::<Triangle>());
+        // SAFETY: `Triangle` is `#[repr(C)]` with three contiguous `Vector` fields,
+        // matching the layout, size, and alignment of `[Vector; 3]`.
         unsafe { mem::transmute(arr) }
     }
 
     /// Reference to an array containing the three vertices of this triangle.
     #[inline]
+    #[allow(unsafe_code)]
     pub fn vertices(&self) -> &[Vector; 3] {
+        const _: () = assert!(size_of::<Triangle>() == size_of::<[Vector; 3]>());
+        const _: () = assert!(align_of::<Triangle>() == align_of::<[Vector; 3]>());
+        // SAFETY: `Triangle` is `#[repr(C)]` with three contiguous `Vector` fields,
+        // matching the layout, size, and alignment of `[Vector; 3]`.
         unsafe { mem::transmute(self) }
     }
 

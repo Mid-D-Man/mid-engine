@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): scoped `#[allow(unsafe_code)]` and `// SAFETY:` comments on `parallel` BVH refit path (Unsafe Step 5).
 use super::bvh_tree::{BvhNodeIndex, BvhNodeVec, BvhNodeWide};
 use super::{Bvh, BvhNode, BvhWorkspace};
 use crate::utils::VecMap;
@@ -14,9 +15,14 @@ struct RefitPtrs {
     parents: *mut Vec<BvhNodeIndex>,
 }
 
+// SAFETY: `RefitPtrs` is only dereferenced on disjoint index ranges inside
+// `refit_buffers_parallel` / `refit_recurse_parallel` under `rayon::join`.
 #[cfg(feature = "parallel")]
+#[allow(unsafe_code)]
 unsafe impl Send for RefitPtrs {}
+// SAFETY: see `Send` impl above; parallel tasks never alias the same slot.
 #[cfg(feature = "parallel")]
+#[allow(unsafe_code)]
 unsafe impl Sync for RefitPtrs {}
 
 impl Bvh {
@@ -219,6 +225,7 @@ impl Bvh {
     }
 
     #[cfg(feature = "parallel")]
+    #[allow(unsafe_code)]
     fn refit_buffers_parallel<const RESOLVE: bool>(
         source: &mut BvhNodeVec,
         target: &mut BvhNodeVec,
@@ -323,6 +330,7 @@ impl Bvh {
     /// child subtree starts at `target_id + 1`, its right child subtree right after
     /// the left one, whose extent is known from its leaf count).
     #[cfg(feature = "parallel")]
+    #[allow(unsafe_code)]
     fn refit_recurse_parallel<const RESOLVE: bool>(
         source: &BvhNodeVec,
         ptrs: RefitPtrs,
@@ -342,7 +350,9 @@ impl Bvh {
             //         slots [target_id, target_id + leaf_count - 1), its parent entry,
             //         and its own leaves' data: all disjoint from the other tasks.
             let target = unsafe { &mut *ptrs.target };
+            // SAFETY: see above; this subtree owns disjoint leaf-data entries.
             let leaf_data = unsafe { &mut *ptrs.leaf_data };
+            // SAFETY: see above; this subtree owns disjoint parent entries.
             let parents = unsafe { &mut *ptrs.parents };
             let mut counter = target_id;
             Self::refit_recurse::<RESOLVE>(
@@ -366,7 +376,9 @@ impl Bvh {
 
         let _ = rayon::join(
             || {
+                // SAFETY: left subtree writes disjoint target slots [target_id + 1, target_id + 1 + left_size) and `target[target_id].left`.
                 let target = unsafe { &mut *ptrs.target };
+                // SAFETY: left subtree updates only its own leaves' indices.
                 let leaf_data = unsafe { &mut *ptrs.leaf_data };
                 if !node.left.is_leaf() {
                     Self::refit_recurse_parallel::<RESOLVE>(
@@ -390,7 +402,9 @@ impl Bvh {
                 }
             },
             || {
+                // SAFETY: right subtree writes disjoint target slots [target_id + 1 + left_size, target_id + leaf_count - 1) and `target[target_id].right`.
                 let target = unsafe { &mut *ptrs.target };
+                // SAFETY: right subtree updates only its own leaves' indices.
                 let leaf_data = unsafe { &mut *ptrs.leaf_data };
                 if !node.right.is_leaf() {
                     Self::refit_recurse_parallel::<RESOLVE>(
@@ -417,7 +431,9 @@ impl Bvh {
 
         // Both children of this wide node are now written: compute the summary entry
         // in the parent, like the tail of `refit_recurse`.
+        // SAFETY: `rayon::join` has completed; no sibling task accesses `target_id` or `parent`.
         let target = unsafe { &mut *ptrs.target };
+        // SAFETY: `rayon::join` has completed; `parents[target_id]` is exclusively owned here.
         let parents = unsafe { &mut *ptrs.parents };
         let merged = target[target_id as usize]
             .left

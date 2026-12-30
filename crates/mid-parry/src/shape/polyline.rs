@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): Replaced `bitflags::bitflags!` with `mid_bitflags!` (Deps Step 3).
+// Modified by Mid Engine (Apache-2.0): Replaced `bitflags::bitflags!` with `mid_bitflags!` (Deps Step 3). Replaced unsafe `flat_indices` with safe `slice::as_flattened` (Unsafe Step 5).
 use crate::bounding_volume::Aabb;
 use crate::math::{Pose, Vector};
 use crate::partitioning::{Bvh, BvhBuildStrategy};
@@ -742,11 +742,7 @@ impl Polyline {
 
     /// A flat view of the index buffer of this mesh.
     pub fn flat_indices(&self) -> &[u32] {
-        unsafe {
-            let len = self.indices.len() * 2;
-            let data = self.indices.as_ptr() as *const u32;
-            core::slice::from_raw_parts(data, len)
-        }
+        self.indices.as_flattened()
     }
 
     /// Computes a scaled version of this polyline.

@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): scoped `#[allow(unsafe_code)]` and `// SAFETY:` comments on `parallel` BVH update path (Unsafe Step 5).
 use super::bvh_tree::{BvhNodeIndex, BvhNodeWide};
 use super::BvhNode;
 use crate::bounding_volume::{Aabb, BoundingVolume};
@@ -293,6 +294,7 @@ impl Bvh {
     /// May panic (or leave arbitrary leaf AABBs, but no memory unsafety beyond
     /// a torn AABB) if the same leaf index appears twice in `updates`.
     #[cfg(feature = "parallel")]
+    #[allow(unsafe_code)]
     pub fn insert_or_update_batch_partially_parallel(
         &mut self,
         updates: &[(Aabb, u32, Real)],
@@ -305,6 +307,7 @@ impl Bvh {
 
         // Phase 1 (parallel): in-place updates of the existing leaves.
         struct NodesPtr(*mut BvhNodeWide);
+        // SAFETY: distinct leaf indices map to disjoint `(wide_id, side)` slots below.
         unsafe impl Sync for NodesPtr {}
         let nodes = &NodesPtr(self.nodes.0.as_mut_ptr());
         let leaf_node_indices = &self.leaf_node_indices;

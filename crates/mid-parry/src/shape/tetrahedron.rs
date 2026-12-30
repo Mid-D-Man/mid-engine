@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): scoped `#[allow(unsafe_code)]`, `// SAFETY:` comment, and layout assertions on `Tetrahedron::from_array` (Unsafe Step 5).
 //! Definition of the tetrahedron shape.
 
 use crate::math::{Matrix, Real, Vector};
@@ -352,7 +353,12 @@ impl Tetrahedron {
     /// assert_eq!(tetra.b, points[1]);
     /// # }
     /// ```
+    #[allow(unsafe_code)]
     pub fn from_array(arr: &[Vector; 4]) -> &Tetrahedron {
+        const _: () = assert!(size_of::<[Vector; 4]>() == size_of::<Tetrahedron>());
+        const _: () = assert!(align_of::<[Vector; 4]>() == align_of::<Tetrahedron>());
+        // SAFETY: `Tetrahedron` is `#[repr(C)]` with four contiguous `Vector` fields,
+        // matching the layout, size, and alignment of `[Vector; 4]`.
         unsafe { mem::transmute(arr) }
     }
 
