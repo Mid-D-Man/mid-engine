@@ -9,6 +9,7 @@
 # Eliminated 3 unsafe blocks (including SortedPair UB), enforced `unsafe_code = "deny"` + `undocumented_unsafe_blocks = "warn"`, and scoped/documented all remaining unsafe (Step 5).
 # Removed optional deps `serde_arrays`, `rstar`, and `indexmap` (replaced by `utils/serde_array.rs`, local k-d tree in `mesh_intersection.rs`, and `mid_collections::index_map`) (Step 6).
 # Removed `spade` from default features (keeping `alloc` explicitly) so default builds pull zero external crates (Step 7).
+# Added optional `ffi` feature (`mid-math/ffi`, `std`, `alloc`), `cdylib`/`staticlib` crate types, and `required-features`-gated FFI tests (FFI Step 1).
 
 [package]
 name = "mid-parry"
@@ -49,6 +50,7 @@ std_instead_of_core = "warn"
 [lib]
 name = "mid_parry"
 path = "src/lib.rs"
+crate-type = ["rlib", "cdylib", "staticlib"]
 
 [features]
 default = ["required-features", "std", "alloc"]
@@ -75,6 +77,7 @@ alloc = ["mid-platform/alloc"]
 spade = ["dep:spade", "alloc"]
 improved_fixed_point_support = []
 encase = ["dep:encase"]
+ffi = ["mid-math/ffi", "std", "alloc"]
 
 [dependencies]
 mid-math = { path = "../mid-math" }
@@ -95,3 +98,11 @@ rand = "0.10"
 kiss3d = "0.46"
 rand_isaac = "0.5"
 web-time = "1"
+
+[[test]]
+name = "ffi"
+required-features = ["ffi", "dim3", "f32"]
+
+[[test]]
+name = "ffi_header"
+required-features = ["ffi", "dim3", "f32"]

@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): removed `pub extern crate glamx;` re-export (Math Step 4). Re-exported `utils::either_compat` as `either` (Deps Step 2). Replaced `approx`, `num-traits`, and `simba` with compat modules and `mid_math::wide::float` (Deps Step 4).
+// Modified by Mid Engine (Apache-2.0): removed `pub extern crate glamx;` re-export (Math Step 4). Re-exported `utils::either_compat` as `either` (Deps Step 2). Replaced `approx`, `num-traits`, and `simba` with compat modules and `mid_math::wide::float` (Deps Step 4). Added opt-in 3D f32 C-ABI `ffi` module (FFI Step 1).
 /*!
 parry
 ========
@@ -72,6 +72,8 @@ pub mod shape;
 #[cfg(feature = "alloc")]
 pub mod transformation;
 pub mod utils;
+#[cfg(all(feature = "ffi", feature = "dim3", feature = "f32"))]
+pub mod ffi;
 
 mod simd {
     // 8-lane SIMD on x86/x86_64 via `mid_math::wide::float::{f32x8, Mask8}`.

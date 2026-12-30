@@ -11,3 +11,4 @@ crate-type = ["lib"]
 [dependencies]
 mid-math = { path = "../mid-math" }
 mid-geom = { path = "../mid-geom", version = "0.1" }
+mid-parry = { path = "../mid-parry", default-features = false, features = ["dim3", "f32", "std", "alloc"] }
