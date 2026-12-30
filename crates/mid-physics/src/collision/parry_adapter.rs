@@ -14,7 +14,7 @@
 use mid_geom::{Capsule as GeomCapsule, Sphere as GeomSphere, AABB};
 use mid_math::{Pose3, Quat, Vec3};
 use mid_parry::bounding_volume::Aabb as ParryAabb;
-use mid_parry::query::{contact, distance, Contact, Ray, RayCast, RayIntersection};
+use mid_parry::query::{contact, distance, Contact, Ray, RayIntersection};
 use mid_parry::shape::{Ball, Capsule as ParryCapsule, Cuboid, Shape};
 
 use crate::collision::collider::{Collider, ColliderShape, WorldObb};
