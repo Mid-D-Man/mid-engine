@@ -166,6 +166,65 @@ fn describe(
     })
 }
 
+/// What [`make_nodes`] made.
+pub(crate) struct Made {
+    /// Each node's id and its entity, in node order.
+    pub(crate) nodes: Vec<(String, Entity)>,
+    /// What could not be written.
+    pub(crate) skipped: Vec<(String, SkipReason)>,
+}
+
+/// Checks every node against the registry, then makes them all, the roots under `parent`. On an
+/// error nothing was spawned. The nodes must have passed `check_nodes`.
+pub(crate) fn make_nodes(
+    world: &mut World,
+    nodes: &[Node],
+    parent: Option<Entity>,
+) -> Result<Made, PrefabError> {
+    if let Some(parent) = parent.filter(|&p| !world.is_alive(p)) {
+        return Err(PrefabError::NotAlive(parent));
+    }
+    let (plan, set) = {
+        let registry = world.type_registry().ok_or(PrefabError::NoRegistry)?;
+        let plan = ClonePlan::new(registry);
+        let index: HashMap<&str, usize> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, node)| (node.id.as_str(), i))
+            .collect();
+        let set = nodes
+            .iter()
+            .map(|node| describe(node, &plan, registry, &index))
+            .collect::<Result<Vec<_>, _>>()?;
+        (plan, set)
+    };
+
+    // A name added by reflection does not mark itself (`mid-name`).
+    world.mark_structural::<Name>();
+    let report = world
+        .spawn_described(&plan, &set, parent)
+        .map_err(|_| PrefabError::NotAlive(parent.unwrap_or_else(Entity::dead)))?;
+
+    let made: Vec<(String, Entity)> = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, node)| Some((node.id.clone(), report.copy_of(described_handle(i))?)))
+        .collect();
+    // The report names what it was given by node number.
+    let skipped = report
+        .skipped
+        .into_iter()
+        .filter_map(|skip| {
+            let node = (0..nodes.len()).find(|&i| described_handle(i) == skip.source)?;
+            Some((nodes[node].id.clone(), skip.reason))
+        })
+        .collect();
+    Ok(Made {
+        nodes: made,
+        skipped,
+    })
+}
+
 impl Prefab {
     /// Makes the prefab's entities, the root as a child of `parent` if one is
     /// given.
@@ -180,38 +239,7 @@ impl Prefab {
     /// value the registry refuses, no registry, or a dead `parent`.
     pub fn spawn(&self, world: &mut World, parent: Option<Entity>) -> Result<Spawned, PrefabError> {
         self.validate()?;
-        if let Some(parent) = parent.filter(|&p| !world.is_alive(p)) {
-            return Err(PrefabError::NotAlive(parent));
-        }
-        let (plan, set) = {
-            let registry = world.type_registry().ok_or(PrefabError::NoRegistry)?;
-            let plan = ClonePlan::new(registry);
-            let index: HashMap<&str, usize> = self
-                .nodes
-                .iter()
-                .enumerate()
-                .map(|(i, node)| (node.id.as_str(), i))
-                .collect();
-            let set = self
-                .nodes
-                .iter()
-                .map(|node| describe(node, &plan, registry, &index))
-                .collect::<Result<Vec<_>, _>>()?;
-            (plan, set)
-        };
-
-        // A name added by reflection does not mark itself (`mid-name`).
-        world.mark_structural::<Name>();
-        let report = world
-            .spawn_described(&plan, &set, parent)
-            .map_err(|_| PrefabError::NotAlive(parent.unwrap_or_else(Entity::dead)))?;
-
-        let nodes: Vec<(String, Entity)> = self
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, node)| Some((node.id.clone(), report.copy_of(described_handle(i))?)))
-            .collect();
+        let Made { nodes, skipped } = make_nodes(world, &self.nodes, parent)?;
         for (id, entity) in &nodes {
             world.insert(
                 *entity,
@@ -223,15 +251,6 @@ impl Prefab {
         }
         // A hook may have despawned it already; the handle says so itself.
         let root = nodes.first().map_or_else(Entity::dead, |&(_, e)| e);
-        // The report names what it was given by node number.
-        let skipped = report
-            .skipped
-            .into_iter()
-            .filter_map(|skip| {
-                let node = (0..self.nodes.len()).find(|&i| described_handle(i) == skip.source)?;
-                Some((self.nodes[node].id.clone(), skip.reason))
-            })
-            .collect();
         Ok(Spawned {
             root,
             nodes,

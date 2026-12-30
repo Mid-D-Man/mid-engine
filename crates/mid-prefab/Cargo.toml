@@ -11,13 +11,13 @@ crate-type = ["lib", "cdylib", "staticlib"]
 [features]
 default = []
 # Reading `.mdix` text. Writing it needs no feature and no DixScript.
-dixscript = ["dep:dixscript"]
+dixscript = ["mid-storage/dixscript"]
 
 [dependencies]
 mid-ecs     = { path = "../mid-ecs", version = "0.1", features = ["reflect"] }
 mid-reflect = { path = "../mid-reflect", version = "0.1", features = ["math"] }
 mid-name    = { path = "../mid-name", version = "0.0.1" }
-dixscript   = { version = "1.0.0", default-features = false, optional = true }
+mid-storage = { path = "../mid-storage", version = "0.0.1" }
 
 [lints]
 workspace = true

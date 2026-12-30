@@ -6,8 +6,8 @@ whole-file writing and safe `.mdix` reading.
 ## Overview
 
 `mid-storage` depends on no other engine crate, only on DixScript (feature `dixscript`, for reading).
-`mid-prefab` is to depend on it for the asset ID type, so it can never depend on `mid-prefab`: scene
-save and load belong with `mid-prefab`, not here.
+`mid-prefab` depends on it, so it can never depend on `mid-prefab`: scene save and load are in
+`mid-prefab` (`docs/mid-prefab.md`, "`scene.rs`").
 
 Using the engine as a library needs none of this. Nothing has to be in a project folder.
 
@@ -63,8 +63,11 @@ person to update the engine.
 - The loader tokenizes the same text with the same settings, so it cannot see a section the check did
   not.
 - `@ENUMS` and `@QUICKFUNCS` are allowed: they are the reason to write a file by hand.
-- `quote` is the same as the private one in `mid-prefab`'s `write.rs`. `mid-prefab` is to move to
-  this one and to `read`.
+- DixScript answers most syntax errors in `@DATA` with no data and no error. Every engine file has
+  data, so `read` reports none as an error.
+- The keys come from the root entries of `DixData`'s index. `to_structural_hashmap` gives the same
+  result in quadratic time; a test compares the two.
+- `mid-prefab` writes with `quote` and `HEADER` and reads with `read`.
 
 ### `path.rs`
 
@@ -101,17 +104,12 @@ A temporary folder for the tests.
 
 ## Limits
 
-- DixScript 1.0.0 answers most syntax errors in `@DATA` (a missing value, an unquoted phrase, a raw
-  newline in a string, a missing `)`) with **success and no data**. `Project::from_mdix` reports empty
-  data as a syntax error. Any other reader of `mdix::read` must treat an empty map with the same
-  suspicion.
 - DixScript reads an unknown escape such as `\m` as `m`. A hand-written Windows path loses its
   backslashes without an error.
 - A symbolic link inside a project can point outside it. `ProjectPath` checks text only.
 - Paths are case sensitive on Linux and Android and usually not on macOS or Windows.
 - `ProjectRoot::save` does not keep comments added by hand.
 - Reading has not been hardened against a file built to hang or to exhaust memory.
-- `mid-prefab`'s `from_mdix` still runs `@IMPORTS`.
 - Nothing in the engine reads `project.mdix` yet: not the editor and not the `mid` command line.
 
 ## CI and Workflows
@@ -124,13 +122,18 @@ The shared parser: with cargo 1.101, test binaries are no longer under `deps/`, 
 suites "unknown suite". The counts are right except for doc tests, and the run's result does not come
 from the parser.
 
-**Tests:** 14 without the feature, 21 with it (`tests/refused_sections.rs` holds the two for refused
+**Tests:** 14 without the feature, 22 with it (`tests/refused_sections.rs` holds the two for refused
 sections). Before this was delivered they ran on x86-64 Linux, the two cross targets were checked, and
 the 32-bit x86 step had not run.
 
 ## Fixes and Problems
 
+### `mdix.rs`
+
+- **Reading was quadratic in the size of the file.** 5,000 nodes of a scene took 45 s in
+  `to_structural_hashmap`.
+
 ### `project.rs`
 
 - **A syntax slip read as "there is no `format_version`".** DixScript had returned no data at all.
-  Empty data now says to look for a syntax error.
+  `mdix::read` now reports empty data as a syntax error, for every reader.

@@ -14,32 +14,13 @@
 use std::fmt::Write as _;
 
 use mid_reflect::Value;
+use mid_storage::mdix::{quote, HEADER};
 
 use crate::prefab::{Node, Prefab, FORMAT_VERSION};
-
-const HEADER: &str = "// Brought to u by MidManStudio\n\
-@CONFIG(\n  version -> \"1.0.0\"\n  features -> \"data\"\n)\n\n";
 
 /// How many lists and maps may sit inside one another in a `value`. DixScript
 /// allows twelve levels, and a node's own wrapping uses three.
 const MAX_NESTING: usize = 9;
-
-/// `text` as a `.mdix` string. A raw newline must not appear in one: DixScript
-/// drops the whole property without an error.
-fn quote(out: &mut String, text: &str) {
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out.push('"');
-}
 
 /// A key DixScript reads back. A quoted key parses and then loses the value.
 fn is_word(key: &str) -> bool {
@@ -206,22 +187,32 @@ fn write_node(out: &mut String, node: &Node) {
     out.push_str("] }\n");
 }
 
+/// `format_version`, `name` and the nodes as `.mdix` text: the form of a prefab and of a scene.
+pub(crate) fn document(name: &str, nodes: &[Node]) -> String {
+    let mut out = String::from(HEADER);
+    let _ = write!(
+        out,
+        "@DATA(\n  format_version = {FORMAT_VERSION}\n  name = "
+    );
+    quote(&mut out, name);
+    // A group with no entries is a syntax error, so an empty list is spelled out.
+    if nodes.is_empty() {
+        out.push_str("\n  nodes = []\n");
+    } else {
+        out.push_str("\n\n  nodes::\n");
+        for node in nodes {
+            write_node(&mut out, node);
+        }
+    }
+    out.push_str(")\n");
+    out
+}
+
 impl Prefab {
     /// The prefab as `.mdix` text. The same prefab always gives the same text.
     #[must_use]
     pub fn to_mdix(&self) -> String {
-        let mut out = String::from(HEADER);
-        let _ = write!(
-            out,
-            "@DATA(\n  format_version = {FORMAT_VERSION}\n  name = "
-        );
-        quote(&mut out, &self.name);
-        out.push_str("\n\n  nodes::\n");
-        for node in &self.nodes {
-            write_node(&mut out, node);
-        }
-        out.push_str(")\n");
-        out
+        document(&self.name, &self.nodes)
     }
 }
 

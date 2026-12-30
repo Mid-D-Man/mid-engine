@@ -79,7 +79,7 @@ impl fmt::Display for PrefabError {
             PrefabError::NoRegistry => write!(f, "the world holds no type registry"),
             PrefabError::NotAlive(e) => write!(f, "{e} is not alive"),
             PrefabError::NoSuchPrefab(name) => write!(f, "there is no prefab called `{name}`"),
-            PrefabError::Invalid(why) => write!(f, "not a valid prefab: {why}"),
+            PrefabError::Invalid(why) => write!(f, "not valid: {why}"),
             PrefabError::NotSupported(what) => write!(f, "{what} is not built yet"),
             PrefabError::UnknownComponent { node, component } => write!(
                 f,
@@ -90,7 +90,7 @@ impl fmt::Display for PrefabError {
                 component,
                 message,
             } => write!(f, "node `{node}`, component `{component}`: {message}"),
-            PrefabError::Source(why) => write!(f, "cannot read the prefab: {why}"),
+            PrefabError::Source(why) => write!(f, "cannot read the file: {why}"),
         }
     }
 }
@@ -132,53 +132,7 @@ impl Prefab {
         if self.nodes.is_empty() {
             return Err(invalid("there are no nodes"));
         }
-        let mut seen: HashSet<&str> = HashSet::new();
-        for (i, node) in self.nodes.iter().enumerate() {
-            let id = node.id.as_str();
-            if id.is_empty() || id.contains('/') {
-                return Err(invalid(format!(
-                    "`{id}` is not an id: it must have text and no `/`"
-                )));
-            }
-            match &node.parent {
-                None if i > 0 => {
-                    return Err(invalid(format!(
-                        "node `{id}` has no parent, and only the first node is the root"
-                    )))
-                }
-                Some(_) if i == 0 => {
-                    return Err(invalid("the first node is the root and has no parent"))
-                }
-                Some(parent) if !seen.contains(parent.as_str()) => {
-                    return Err(invalid(format!(
-                        "node `{id}` names the parent `{parent}`, which is not listed before it"
-                    )))
-                }
-                _ => {}
-            }
-            if !seen.insert(id) {
-                return Err(invalid(format!("two nodes have the id `{id}`")));
-            }
-
-            let held = || node.components.iter().map(|(name, _)| name.as_str());
-            if let Some(name) = repeated(held()) {
-                return Err(invalid(format!("node `{id}` lists `{name}` twice")));
-            }
-            if let Some(name) = repeated(node.off.iter().map(String::as_str)) {
-                return Err(invalid(format!("node `{id}` switches `{name}` off twice")));
-            }
-            if let Some(name) = node.off.iter().find(|off| !held().any(|h| h == *off)) {
-                return Err(invalid(format!(
-                    "node `{id}` switches off `{name}`, which it does not have"
-                )));
-            }
-            if let Some(name) = node.removed.iter().find(|gone| held().any(|h| h == *gone)) {
-                return Err(invalid(format!(
-                    "node `{id}` both has and removes `{name}`"
-                )));
-            }
-        }
-        Ok(())
+        check_nodes(&self.nodes, true)
     }
 
     /// The prefab as a [`Value`]: `{format_version, name, nodes}`, each node
@@ -186,33 +140,7 @@ impl Prefab {
     /// and each component `{type, value}`.
     #[must_use]
     pub fn to_value(&self) -> Value {
-        let names = |list: &[String]| Value::List(list.iter().cloned().map(Value::Str).collect());
-        let nodes = self.nodes.iter().map(|node| {
-            let mut entries = vec![("id", Value::Str(node.id.clone()))];
-            if let Some(parent) = &node.parent {
-                entries.push(("parent", Value::Str(parent.clone())));
-            }
-            if !node.off.is_empty() {
-                entries.push(("off", names(&node.off)));
-            }
-            if !node.removed.is_empty() {
-                entries.push(("removed", names(&node.removed)));
-            }
-            let components = node.components.iter().map(|(name, value)| {
-                let mut entry = vec![("type", Value::Str(name.clone()))];
-                if let Some(value) = value {
-                    entry.push(("value", value.clone()));
-                }
-                Value::map(entry)
-            });
-            entries.push(("components", Value::List(components.collect())));
-            Value::map(entries)
-        });
-        Value::map([
-            ("format_version", Value::Int(FORMAT_VERSION)),
-            ("name", Value::Str(self.name.clone())),
-            ("nodes", Value::List(nodes.collect())),
-        ])
+        document_value(&self.name, &self.nodes)
     }
 
     /// Reads [`Self::to_value`]'s form. `format_version` may be left out of a
@@ -225,26 +153,7 @@ impl Prefab {
     /// `json` that does not parse, [`PrefabError::NotSupported`] for nested
     /// prefabs and variants.
     pub fn from_value(value: &Value) -> Result<Self, PrefabError> {
-        let top = entries(value, "a prefab")?;
-        for (key, _) in top {
-            match key.as_str() {
-                "format_version" | "name" | "nodes" => {}
-                "base" | "overrides" => return Err(PrefabError::NotSupported("a variant")),
-                other => return Err(invalid(format!("unknown key `{other}`"))),
-            }
-        }
-        match value.get("format_version") {
-            None | Some(Value::Int(FORMAT_VERSION) | Value::UInt(1)) => {}
-            Some(Value::Int(n)) if *n > FORMAT_VERSION => {
-                return Err(PrefabError::NotSupported("a prefab from a newer version"))
-            }
-            Some(_) => return Err(invalid("`format_version` must be 1")),
-        }
-        let name = text(value.get("name"), "name")?;
-        let nodes = list(value.get("nodes"), "nodes")?
-            .iter()
-            .map(node_from_value)
-            .collect::<Result<Vec<_>, _>>()?;
+        let (name, nodes) = read_document(value, "a prefab", "a prefab from a newer version")?;
         let prefab = Prefab { name, nodes };
         prefab.validate()?;
         Ok(prefab)
@@ -264,6 +173,116 @@ impl Prefab {
         let value = Value::from_json(text).map_err(|e| PrefabError::Source(e.to_string()))?;
         Self::from_value(&value)
     }
+}
+
+/// What every node list must satisfy: a prefab's (`one_root`) or a scene's.
+pub(crate) fn check_nodes(nodes: &[Node], one_root: bool) -> Result<(), PrefabError> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (i, node) in nodes.iter().enumerate() {
+        let id = node.id.as_str();
+        if id.is_empty() || id.contains('/') {
+            return Err(invalid(format!(
+                "`{id}` is not an id: it must have text and no `/`"
+            )));
+        }
+        match &node.parent {
+            None if one_root && i > 0 => {
+                return Err(invalid(format!(
+                    "node `{id}` has no parent, and only the first node is the root"
+                )))
+            }
+            Some(_) if one_root && i == 0 => {
+                return Err(invalid("the first node is the root and has no parent"))
+            }
+            Some(parent) if !seen.contains(parent.as_str()) => {
+                return Err(invalid(format!(
+                    "node `{id}` names the parent `{parent}`, which is not listed before it"
+                )))
+            }
+            _ => {}
+        }
+        if !seen.insert(id) {
+            return Err(invalid(format!("two nodes have the id `{id}`")));
+        }
+
+        let held = || node.components.iter().map(|(name, _)| name.as_str());
+        if let Some(name) = repeated(held()) {
+            return Err(invalid(format!("node `{id}` lists `{name}` twice")));
+        }
+        if let Some(name) = repeated(node.off.iter().map(String::as_str)) {
+            return Err(invalid(format!("node `{id}` switches `{name}` off twice")));
+        }
+        if let Some(name) = node.off.iter().find(|off| !held().any(|h| h == *off)) {
+            return Err(invalid(format!(
+                "node `{id}` switches off `{name}`, which it does not have"
+            )));
+        }
+        if let Some(name) = node.removed.iter().find(|gone| held().any(|h| h == *gone)) {
+            return Err(invalid(format!(
+                "node `{id}` both has and removes `{name}`"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// `{format_version, name, nodes}`.
+pub(crate) fn document_value(name: &str, nodes: &[Node]) -> Value {
+    let names = |list: &[String]| Value::List(list.iter().cloned().map(Value::Str).collect());
+    let nodes = nodes.iter().map(|node| {
+        let mut entries = vec![("id", Value::Str(node.id.clone()))];
+        if let Some(parent) = &node.parent {
+            entries.push(("parent", Value::Str(parent.clone())));
+        }
+        if !node.off.is_empty() {
+            entries.push(("off", names(&node.off)));
+        }
+        if !node.removed.is_empty() {
+            entries.push(("removed", names(&node.removed)));
+        }
+        let components = node.components.iter().map(|(name, value)| {
+            let mut entry = vec![("type", Value::Str(name.clone()))];
+            if let Some(value) = value {
+                entry.push(("value", value.clone()));
+            }
+            Value::map(entry)
+        });
+        entries.push(("components", Value::List(components.collect())));
+        Value::map(entries)
+    });
+    Value::map([
+        ("format_version", Value::Int(FORMAT_VERSION)),
+        ("name", Value::Str(name.to_string())),
+        ("nodes", Value::List(nodes.collect())),
+    ])
+}
+
+/// The parts of [`document_value`]'s form, not yet checked as a whole. `what` names the thing in an
+/// error and `newer` says a later version of it.
+pub(crate) fn read_document(
+    value: &Value,
+    what: &str,
+    newer: &'static str,
+) -> Result<(String, Vec<Node>), PrefabError> {
+    let top = entries(value, what)?;
+    for (key, _) in top {
+        match key.as_str() {
+            "format_version" | "name" | "nodes" => {}
+            "base" | "overrides" => return Err(PrefabError::NotSupported("a variant")),
+            other => return Err(invalid(format!("unknown key `{other}`"))),
+        }
+    }
+    match value.get("format_version") {
+        None | Some(Value::Int(FORMAT_VERSION) | Value::UInt(1)) => {}
+        Some(Value::Int(n)) if *n > FORMAT_VERSION => return Err(PrefabError::NotSupported(newer)),
+        Some(_) => return Err(invalid("`format_version` must be 1")),
+    }
+    let name = text(value.get("name"), "name")?;
+    let nodes = list(value.get("nodes"), "nodes")?
+        .iter()
+        .map(node_from_value)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((name, nodes))
 }
 
 fn entries<'v>(value: &'v Value, what: &str) -> Result<&'v [(String, Value)], PrefabError> {

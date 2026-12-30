@@ -107,12 +107,6 @@ impl Project {
         }
 
         let data = read(source)?;
-        // DixScript answers most syntax errors in `@DATA` with no data and no error.
-        if data.is_empty() {
-            return Err(StorageError::invalid(
-                "nothing could be read from @DATA: look for a syntax error",
-            ));
-        }
         // Looked at first: a newer file may have keys this code does not know.
         let version = match data.get("format_version") {
             Some(DixValue::Int(v)) => i64::from(*v),

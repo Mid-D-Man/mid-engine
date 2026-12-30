@@ -71,8 +71,10 @@ fn id_from(text: &str) -> String {
 }
 
 /// `want`, or if that is taken `want.001`, `want.002` and so on. A number
-/// `want` already ends in is replaced rather than added to.
-fn unused(used: &mut HashSet<String>, want: String) -> String {
+/// `want` already ends in is replaced rather than added to. `next` keeps the
+/// number to try for each name, so that a level of same-named things is not
+/// counted from the start every time.
+fn unused(used: &mut HashSet<String>, next: &mut HashMap<String, u32>, want: String) -> String {
     if used.insert(want.clone()) {
         return want;
     }
@@ -86,13 +88,14 @@ fn unused(used: &mut HashSet<String>, want: String) -> String {
         }
         _ => want.as_str(),
     };
-    let mut n = 1u32;
+    // Every number below the one kept here is already in `used`.
+    let n = next.entry(base.to_string()).or_insert(1);
     loop {
         let id = format!("{base}.{n:03}");
+        *n += 1;
         if used.insert(id.clone()) {
             return id;
         }
-        n += 1;
     }
 }
 
@@ -108,13 +111,102 @@ fn node_ids(world: &World, entities: &[Entity]) -> Vec<String> {
             used.insert(id.clone()).then_some(id)
         })
         .collect();
+    let mut next = HashMap::new();
     for (id, &entity) in ids.iter_mut().zip(entities) {
         if id.is_none() {
             let want = id_from(world.name_of(entity).unwrap_or(""));
-            *id = Some(unused(&mut used, want));
+            *id = Some(unused(&mut used, &mut next, want));
         }
     }
     ids.into_iter().flatten().collect()
+}
+
+/// Per node id, how many components the registry does not know.
+pub(crate) type LeftOut = Vec<(String, usize)>;
+
+/// The nodes of `roots` and everything below them, root after root, and what was left out. One id
+/// index spans them all, so a handle from under one root to under another is kept. `keep_mark`
+/// writes [`PrefabMember`] as any other component.
+pub(crate) fn read_nodes(
+    world: &World,
+    roots: &[Entity],
+    keep_mark: bool,
+) -> Result<(Vec<Node>, LeftOut), PrefabError> {
+    let registry = world.type_registry().ok_or(PrefabError::NoRegistry)?;
+    let member_known = registry.get(MEMBER_TYPE).is_some();
+    let plan = ClonePlan::new(registry);
+    let mut set = Vec::new();
+    for &root in roots {
+        let base = set.len();
+        let below = world
+            .describe_subtree(&plan, root)
+            .map_err(|_| PrefabError::NotAlive(root))?;
+        set.extend(below.into_iter().map(|(entity, mut described)| {
+            described.parent = described.parent.map(|p| p + base);
+            (entity, described)
+        }));
+    }
+
+    let entities: Vec<Entity> = set.iter().map(|(entity, _)| *entity).collect();
+    let ids = node_ids(world, &entities);
+    let index: HashMap<Entity, usize> = entities
+        .iter()
+        .enumerate()
+        .map(|(i, &entity)| (entity, i))
+        .collect();
+    if index.len() != entities.len() {
+        return Err(PrefabError::Invalid(
+            "a root is listed twice or is below another root".into(),
+        ));
+    }
+
+    let mut nodes = Vec::with_capacity(set.len());
+    let mut unregistered = Vec::new();
+    for (i, (entity, described)) in set.into_iter().enumerate() {
+        let mut components = Vec::new();
+        for (type_name, mut value) in described.components {
+            if type_name == MEMBER_TYPE && !keep_mark {
+                continue;
+            }
+            if DERIVED.contains(&type_name.as_str()) {
+                components.push((type_name, None));
+                continue;
+            }
+            let mut visitor = ToIds {
+                index: &index,
+                ids: &ids,
+            };
+            plan.schema()
+                .visit_named(&type_name, &mut value, &mut visitor)
+                .map_err(|e| PrefabError::BadValue {
+                    node: ids[i].clone(),
+                    component: type_name.clone(),
+                    message: e.to_string(),
+                })?;
+            components.push((type_name, Some(value)));
+        }
+
+        // A mark that is not to be written is no loss when the registry does not know it either.
+        let marked = !keep_mark && !member_known && world.get::<PrefabMember>(entity).is_some();
+        let left_out = described.unregistered.saturating_sub(usize::from(marked));
+        if left_out > 0 {
+            unregistered.push((ids[i].clone(), left_out));
+        }
+
+        let keep = |list: Vec<String>| -> Vec<String> {
+            list.into_iter()
+                .filter(|n| keep_mark || n != MEMBER_TYPE)
+                .collect()
+        };
+        nodes.push(Node {
+            id: ids[i].clone(),
+            parent: described.parent.map(|p| ids[p].clone()),
+            components,
+            off: keep(described.off),
+            removed: keep(described.without),
+        });
+    }
+    Ok((nodes, unregistered))
 }
 
 impl Prefab {
@@ -130,66 +222,7 @@ impl Prefab {
     /// [`PrefabError::NoRegistry`], [`PrefabError::NotAlive`], or
     /// [`PrefabError::Invalid`] for an empty `name`.
     pub fn capture(world: &World, root: Entity, name: &str) -> Result<Captured, PrefabError> {
-        let registry = world.type_registry().ok_or(PrefabError::NoRegistry)?;
-        let member_known = registry.get(MEMBER_TYPE).is_some();
-        let plan = ClonePlan::new(registry);
-        let set = world
-            .describe_subtree(&plan, root)
-            .map_err(|_| PrefabError::NotAlive(root))?;
-
-        let entities: Vec<Entity> = set.iter().map(|(entity, _)| *entity).collect();
-        let ids = node_ids(world, &entities);
-        let index: HashMap<Entity, usize> = entities
-            .iter()
-            .enumerate()
-            .map(|(i, &entity)| (entity, i))
-            .collect();
-
-        let mut nodes = Vec::with_capacity(set.len());
-        let mut unregistered = Vec::new();
-        for (i, (entity, described)) in set.into_iter().enumerate() {
-            let mut components = Vec::new();
-            for (type_name, mut value) in described.components {
-                if type_name == MEMBER_TYPE {
-                    continue;
-                }
-                if DERIVED.contains(&type_name.as_str()) {
-                    components.push((type_name, None));
-                    continue;
-                }
-                let mut visitor = ToIds {
-                    index: &index,
-                    ids: &ids,
-                };
-                plan.schema()
-                    .visit_named(&type_name, &mut value, &mut visitor)
-                    .map_err(|e| PrefabError::BadValue {
-                        node: ids[i].clone(),
-                        component: type_name.clone(),
-                        message: e.to_string(),
-                    })?;
-                components.push((type_name, Some(value)));
-            }
-
-            // The member mark is not the prefab's business, known or not.
-            let marked = !member_known && world.get::<PrefabMember>(entity).is_some();
-            let left_out = described.unregistered.saturating_sub(usize::from(marked));
-            if left_out > 0 {
-                unregistered.push((ids[i].clone(), left_out));
-            }
-
-            let keep = |list: Vec<String>| -> Vec<String> {
-                list.into_iter().filter(|n| n != MEMBER_TYPE).collect()
-            };
-            nodes.push(Node {
-                id: ids[i].clone(),
-                parent: described.parent.map(|p| ids[p].clone()),
-                components,
-                off: keep(described.off),
-                removed: keep(described.without),
-            });
-        }
-
+        let (nodes, unregistered) = read_nodes(world, &[root], false)?;
         let prefab = Prefab {
             name: name.to_string(),
             nodes,

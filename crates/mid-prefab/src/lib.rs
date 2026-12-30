@@ -38,6 +38,7 @@ mod library;
 mod load;
 mod member;
 mod prefab;
+mod scene;
 mod spawn;
 mod write;
 
@@ -48,4 +49,5 @@ pub use capture::Captured;
 pub use library::{PrefabLibrary, WorldPrefabs};
 pub use member::{register, PrefabMember, MEMBER_TYPE};
 pub use prefab::{Node, Prefab, PrefabError, FORMAT_VERSION};
+pub use scene::{CapturedScene, Scene, SpawnedScene};
 pub use spawn::Spawned;

@@ -4,8 +4,8 @@
 // ============================================================================
 //! [`Prefab::from_mdix`] (feature `dixscript`).
 
-use dixscript::Runtime::{DixLoadOptions, DixLoader, DixValue};
 use mid_reflect::Value;
+use mid_storage::mdix::{read, DixValue};
 
 use crate::prefab::{Prefab, PrefabError};
 
@@ -38,27 +38,25 @@ fn from_dix(value: &DixValue) -> Value {
     }
 }
 
+/// The `@DATA` of a prefab or scene file as a [`Value`]. Reading is `mid_storage::mdix::read`, so a
+/// file that reaches outside its own text is refused.
+pub(crate) fn read_value(source: &str) -> Result<Value, PrefabError> {
+    let data = read(source).map_err(|e| PrefabError::Source(e.to_string()))?;
+    Ok(Value::Map(
+        data.iter().map(|(k, v)| (k.clone(), from_dix(v))).collect(),
+    ))
+}
+
 impl Prefab {
     /// Reads `.mdix` text. A component's value may be written by hand in any
-    /// way DixScript accepts, or as JSON text under `json`.
-    ///
-    /// The text is run as any `.mdix` file is, `@IMPORTS` included, so do not
-    /// give this text from a source you do not trust.
+    /// way DixScript accepts, or as JSON text under `json`. `@IMPORTS`, `@DLM`
+    /// and `@SECURITY` are refused.
     ///
     /// # Errors
-    /// [`PrefabError::Source`] if DixScript refuses the text, and as
+    /// [`PrefabError::Source`] if the text is refused or cannot be read, and as
     /// [`Prefab::from_value`].
     pub fn from_mdix(source: &str) -> Result<Self, PrefabError> {
-        let data = DixLoader::new_silent()
-            .load_from_str(source, &DixLoadOptions::new())
-            .map_err(PrefabError::Source)?;
-        let mut entries: Vec<(String, Value)> = data
-            .to_structural_hashmap()
-            .iter()
-            .map(|(k, v)| (k.clone(), from_dix(v)))
-            .collect();
-        entries.sort_by(|a, b| a.0.cmp(&b.0));
-        Self::from_value(&Value::Map(entries))
+        Self::from_value(&read_value(source)?)
     }
 }
 

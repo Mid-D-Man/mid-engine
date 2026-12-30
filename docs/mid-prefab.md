@@ -6,6 +6,8 @@ Prefabs: a subtree of entities kept as data. `Prefab::capture` reads an entity a
 
 **Built (delivery 1):** capture, save, load and spawn of a single tree, from Rust, C, JSON-RPC and the editor.
 
+**Scenes:** a `Scene` is the same nodes with any number of roots, saved to a file in a project (see "`scene.rs`"). Rust only so far: no C, JSON-RPC or editor use.
+
 **Not built:** nested prefabs and variants (delivery 2), per-instance override records, data assets.
 
 ## The file
@@ -48,6 +50,9 @@ Prefabs: a subtree of entities kept as data. `Prefab::capture` reads an entity a
 
 A value that holds an entity handle points at a node by its `id`.
 
+`<name>.scene.mdix` has the same keys. Any number of nodes may lack a `parent`, an empty scene is
+`nodes = []`, and an entity spawned from a prefab lists its `mid_prefab::PrefabMember`.
+
 ## Modules
 
 ### `lib.rs`
@@ -66,7 +71,8 @@ A value that holds an entity handle points at a node by its `id`.
 **Decisions:**
 - It records which prefab an instance came from, which per-instance overrides will need.
 - Capturing a spawned entity keeps its node id even after a rename, so references to it survive.
-- It is never written into a prefab file.
+- It is never written into a prefab file. A scene keeps it: it is how a level remembers what its
+  things were spawned from.
 
 ### `prefab.rs`
 
@@ -77,12 +83,13 @@ A value that holds an entity handle points at a node by its `id`.
 - An unknown key is an error, so that a misspelling is not silently ignored.
 - `base` and `overrides` are refused as not built, so that a variant file is never read as a plain prefab.
 - `format_version` is written from the first delivery, so that a later change of form can be told apart.
+- A scene shares the node checks (`check_nodes`) and the document form (`document_value`, `read_document`); only the rule of one root differs.
 
 **Tests:** in the file.
 
 ### `capture.rs`
 
-**What it does:** reads a live subtree into a `Prefab`.
+**What it does:** reads live subtrees into nodes (`read_nodes`), and one of them into a `Prefab`.
 
 **Decisions:**
 - Node ids come from the entity's name (`Gun`, `Gun.001`), or `Node`. A spawned entity keeps the id it has.
@@ -90,12 +97,15 @@ A value that holds an entity handle points at a node by its `id`.
 - `GlobalTransform` and `GlobalTransformLWC` are listed without a value: the engine computes them, and moving an object then changes one line of the file.
 - A component the registry does not know is left out and counted, per node.
 - A component registered for one storage and held in the other is not captured.
+- Several roots are read with one id index, so a handle from under one root to under another is kept.
+  Capturing them apart and joining the results would lose it.
+- The next number for each repeated name is remembered, so ids are made in linear time.
 
 **Tests:** in the file.
 
 ### `spawn.rs`
 
-**What it does:** checks a prefab against the world's registry, then makes its entities.
+**What it does:** checks nodes against the world's registry, then makes their entities (`make_nodes`, for a prefab and a scene). `Prefab::spawn` then marks them.
 
 **Decisions:**
 - Everything is checked before anything is made. An error leaves the world as it was.
@@ -104,6 +114,30 @@ A value that holds an entity handle points at a node by its `id`.
 - A type that maps its own handles (`MapEntities`) stores a number in the file, since there is no place to write a node id.
 
 **Tests:** in the file, including a round trip over random trees.
+
+### `scene.rs`
+
+**What it does:** `Scene`: `capture` from a list of roots, `spawn`, the `.mdix` form, and `save` and
+`load` at a `mid_storage::ProjectPath`.
+
+**Decisions:**
+- A scene is a prefab's nodes with any number of roots, not a second format.
+- The caller says which entities are roots. A world also holds cameras, gizmos and other things that
+  are not part of a level.
+- `spawn` adds to the world. It does not remove the scene that was there.
+- `spawn` marks nothing. `PrefabMember` is there only where the file lists it.
+- Instances of prefabs are stored flattened, with their mark. Storing a reference and the changes is
+  nested-prefab work.
+- `save` writes through `mid_storage::write_atomic`; both file functions refuse a path that does not
+  end in `.scene.mdix` and return `mid_storage::StorageError`, which keeps the path of an I/O error.
+
+**Limits:**
+- Loading 5,000 nodes of three components took 1.2 s in a release build on an x86-64 server, almost
+  all of it DixScript; 1,000 took 0.15 s. Not measured on a phone, which will be slower. Spawn and
+  capture of 20,000 bare nodes took under 20 ms each.
+- A handle to an entity outside the scene is written as dead, without a report.
+
+**Tests:** in the file.
 
 ### `library.rs`
 
@@ -116,7 +150,7 @@ A value that holds an entity handle points at a node by its `id`.
 
 ### `write.rs`
 
-**What it does:** writes the `.mdix` text.
+**What it does:** writes the `.mdix` text of a prefab or a scene (`document`). The header and the string quoting are `mid_storage::mdix`'s.
 
 **Decisions:**
 - Written by this crate rather than by DixScript. DixScript keeps object fields in a hash map, so its output changes order from run to run.
@@ -138,11 +172,11 @@ DixScript 1.0.0 limits found by probing, and what the writer does about each:
 
 ### `load.rs`
 
-**What it does:** `Prefab::from_mdix`.
+**What it does:** `read_value`, the `@DATA` of a file as a `Value`, and `Prefab::from_mdix`.
 
 **Decisions:**
-- DixScript is taken with `default-features = false`, so that no network code is built.
-- The text is run as any `.mdix` file is. `@IMPORTS` can read local files, so only trusted text may be given to it. The remote protocol therefore never reads `.mdix`.
+- Reading is `mid_storage::mdix::read`, which refuses `@IMPORTS`, `@DLM` and `@SECURITY` and takes
+  DixScript without its default features, so that no network code is built.
 
 **Tests:** in the file: random values written and read back.
 
@@ -169,6 +203,17 @@ the fuzz tests. It is built only for tests.
 - `.github/workflows/editor-android.yml` builds the APK that carries the editor's prefab screens.
 
 ## Fixes and Problems
+
+### `load.rs`
+- **A large file took most of a minute to read.** 5,000 nodes took 45 s:
+  `DixData::to_structural_hashmap` compares every flattened key with every other. Fixed in
+  `mid_storage::mdix::read`.
+- **A file with `@IMPORTS` read other files.** An import could name any path on the machine. Such a
+  file is now refused, so a prefab that used one no longer loads.
+
+### `capture.rs`
+- **Many things of one name were numbered in quadratic time.** Each search for a free id started
+  again at `.001`.
 
 ### `spawn.rs`
 - A node whose required component had a value that could not be written ended up without that component. Fixed in `mid-ecs` `spawn_described` (see `docs/mid-ecs-reflect.md`).
