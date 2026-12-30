@@ -2,6 +2,8 @@
 // Added by Mid Engine (Apache-2.0): Rust-side integration tests for mid-parry FFI Step 1.
 //! Exercises every `mid_parry_*` C-ABI function, struct layout, and error path.
 
+#![allow(unsafe_code)]
+
 use core::mem::size_of;
 use core::ptr;
 
@@ -72,6 +74,7 @@ fn shape_aabbs_and_overlap() {
     let mut a_cyl = a_ball;
     let mut a_cone = a_ball;
 
+    // SAFETY: All pointers point to live, properly aligned stack variables.
     unsafe {
         assert_eq!(mid_parry_ball_aabb(&origin, &ball, &mut a_ball), MidParryStatus::Ok as i32);
         assert_eq!(mid_parry_cuboid_aabb(&origin, &cuboid, &mut a_box), MidParryStatus::Ok as i32);
@@ -127,6 +130,7 @@ fn ray_casts_hit_and_miss() {
         normal: CVec3::new(0.0, 0.0, 0.0),
     };
 
+    // SAFETY: All pointers point to live, properly aligned stack variables.
     unsafe {
         assert_eq!(mid_parry_ray_cast_aabb(&aabb, &ray, 100.0, 1, &mut hit, &mut res), 0);
         assert_eq!(hit, 1);
@@ -173,6 +177,7 @@ fn distances_and_contacts() {
         dist: 0.0,
     };
 
+    // SAFETY: All pointers point to live, properly aligned stack variables.
     unsafe {
         assert_eq!(mid_parry_distance_ball_ball(&origin, &ball, &right, &ball, &mut d), 0);
         assert!((d - 3.0).abs() < 1e-4);
@@ -227,6 +232,7 @@ fn rejects_null_and_invalid_inputs() {
         normal: CVec3::new(0.0, 0.0, 0.0),
     };
 
+    // SAFETY: Non-null pointers reference live stack values; null pointer tests explicit error path.
     unsafe {
         assert_eq!(
             mid_parry_ball_aabb(ptr::null(), &ball, &mut aabb),
