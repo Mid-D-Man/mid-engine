@@ -49,9 +49,11 @@ extern crate alloc;
 #[cfg(feature = "ffi")]
 pub mod ffi_span;
 pub mod generational_index;
+pub mod index_map;
 pub mod sparse_set;
 
 #[cfg(feature = "ffi")]
 pub use ffi_span::{checked_slice, checked_slice_mut, FfiBufError, FfiSpan};
 pub use generational_index::{GenerationalIndex, GenerationalIndexAllocator};
+pub use index_map::{Entry, IndexMap, IndexSet};
 pub use sparse_set::{SparseSet, SparseSetIndex};

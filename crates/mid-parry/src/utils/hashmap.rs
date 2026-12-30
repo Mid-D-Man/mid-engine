@@ -1,11 +1,11 @@
-// Modified by Mid Engine (Apache-2.0): replaced `hashbrown` and `foldhash` with `mid_platform::collections::HashMap` (Deps Step 2).
+// Modified by Mid Engine (Apache-2.0): replaced `hashbrown` and `foldhash` with `mid_platform::collections::HashMap` (Deps Step 2). Replaced `indexmap` with `mid_collections::index_map` (Deps Step 6).
 //! A hash-map that behaves deterministically when the
 //! `enhanced-determinism` feature is enabled.
 
 #[cfg(all(not(feature = "enhanced-determinism"), feature = "serde-serialize"))]
 use mid_platform::collections::HashMap as StdHashMap;
 #[cfg(all(feature = "enhanced-determinism", feature = "serde-serialize"))]
-use indexmap::IndexMap as StdHashMap;
+use mid_collections::index_map::IndexMap as StdHashMap;
 
 /// Serializes only the capacity of a hash-map instead of its actual content.
 #[cfg(feature = "serde-serialize")]
@@ -50,12 +50,12 @@ pub fn deserialize_hashmap_capacity<
 /*
  * FxHasher taken from rustc_hash, except that it does not depend on the pointer size.
  */
-/// Deterministic hashmap using [`indexmap::IndexMap`]
+/// Deterministic hashmap using [`mid_collections::index_map::IndexMap`]
 #[cfg(feature = "enhanced-determinism")]
 pub type FxHashMap32<K, V> =
-    indexmap::IndexMap<K, V, core::hash::BuildHasherDefault<super::fx_hasher::FxHasher32>>;
+    mid_collections::index_map::IndexMap<K, V, core::hash::BuildHasherDefault<super::fx_hasher::FxHasher32>>;
 #[cfg(feature = "enhanced-determinism")]
-pub use {self::FxHashMap32 as HashMap, indexmap::map::Entry};
+pub use {self::FxHashMap32 as HashMap, mid_collections::index_map::Entry};
 
 #[cfg(not(feature = "enhanced-determinism"))]
 pub use mid_platform::collections::hash_map::Entry;

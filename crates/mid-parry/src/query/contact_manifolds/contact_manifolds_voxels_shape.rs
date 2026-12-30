@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4).
+// Modified by Mid Engine (Apache-2.0): Migrated `num` imports to `crate::num` (Deps Step 4). Switched `serde_arrays` to `crate::utils::serde_array` (Deps Step 6).
 use crate::bounding_volume::{Aabb, BoundingVolume};
 use crate::math::{IVector, IVectorExt, Int, Pose, Real, Vector, VectorExt, DIM};
 use crate::query::{
@@ -26,7 +26,7 @@ pub(crate) struct VoxelsShapeSubDetector {
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(crate) struct VoxelsWorkspaceKey<const N: usize> {
-    #[cfg_attr(feature = "serde-serialize", serde(with = "serde_arrays"))]
+    #[cfg_attr(feature = "serde-serialize", serde(with = "crate::utils::serde_array"))]
     idx: [u32; N],
 }
 

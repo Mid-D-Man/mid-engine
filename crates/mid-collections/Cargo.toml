@@ -23,6 +23,7 @@ crate-type = ["lib"]
 # exactly (both 0.8.56) rather than relying on semver-range resolution
 # picking the same version by coincidence.
 zerocopy = { version = "0.8.56", default-features = false, features = ["derive"], optional = true }
+serde    = { version = "1.0", default-features = false, optional = true }
 
 [dev-dependencies]
 # Same version/feature choice as mid-math's own criterion dev-dependency
@@ -48,4 +49,5 @@ harness = false
 
 [features]
 default = []
-ffi  = ["dep:zerocopy"]
+ffi   = ["dep:zerocopy"]
+serde = ["dep:serde"]

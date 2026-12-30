@@ -1,9 +1,9 @@
-// Modified by Mid Engine (Apache-2.0): replaced `hashbrown` and `foldhash` with `mid_platform::collections::HashSet` (Deps Step 2).
+// Modified by Mid Engine (Apache-2.0): replaced `hashbrown` and `foldhash` with `mid_platform::collections::HashSet` (Deps Step 2). Replaced `indexmap` with `mid_collections::index_map` (Deps Step 6).
 //! A hash-map that behaves deterministically when the
 //! `enhanced-determinism` feature is enabled.
 
 #[cfg(all(feature = "enhanced-determinism", feature = "serde-serialize"))]
-use indexmap::IndexSet as StdHashSet;
+use mid_collections::index_map::IndexSet as StdHashSet;
 #[cfg(all(not(feature = "enhanced-determinism"), feature = "serde-serialize"))]
 use mid_platform::collections::HashSet as StdHashSet;
 
@@ -47,10 +47,10 @@ pub fn deserialize_hashset_capacity<
     ))
 }
 
-/// Deterministic hashset using [`indexmap::IndexSet`]
+/// Deterministic hashset using [`mid_collections::index_map::IndexSet`]
 #[cfg(feature = "enhanced-determinism")]
 pub type FxHashSet32<K> =
-    indexmap::IndexSet<K, core::hash::BuildHasherDefault<super::fx_hasher::FxHasher32>>;
+    mid_collections::index_map::IndexSet<K, core::hash::BuildHasherDefault<super::fx_hasher::FxHasher32>>;
 #[cfg(feature = "enhanced-determinism")]
 pub use self::FxHashSet32 as HashSet;
 

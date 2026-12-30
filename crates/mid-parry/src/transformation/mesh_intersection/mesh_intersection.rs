@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): replaced `rstar::RTree` with a local iterative k-d tree `PointSet` (Deps Step 6).
 use super::{MeshIntersectionError, TriangleTriangleIntersection};
 use crate::bounding_volume::BoundingVolume;
 use crate::math::{Pose, Real, Vector3};
@@ -11,7 +12,6 @@ use crate::utils::hashmap::HashMap;
 use crate::utils::hashset::HashSet;
 use alloc::collections::BTreeMap;
 use alloc::{vec, vec::Vec};
-use rstar::RTree;
 use spade::{ConstrainedDelaunayTriangulation, InsertionError, Triangulation as _};
 #[cfg(feature = "wavefront")]
 use std::path::PathBuf;
@@ -165,7 +165,7 @@ pub fn intersect_meshes_with_tolerances(
 
     // 4: Initialize a new mesh by inserting points into a set. Duplicate points should
     // hash to the same index.
-    let mut point_set = RTree::<TreeVector, _>::new();
+    let mut point_set = PointSet::new();
     let mut topology_indices = HashMap::default();
     {
         let mut insert_point = |position: Vector3| {
@@ -401,7 +401,7 @@ fn triangulate_constraints_and_merge_duplicates(
 > {
     let mut constraints = constraints.to_vec();
     // Add the triangle points to the triangulation.
-    let mut point_set = RTree::<TreeVector, _>::new();
+    let mut point_set = PointSet::new();
     let _ = insert_into_set(tri.a, &mut point_set, epsilon);
     let _ = insert_into_set(tri.b, &mut point_set, epsilon);
     let _ = insert_into_set(tri.c, &mut point_set, epsilon);
@@ -504,27 +504,107 @@ struct TreeVector {
     id: usize,
 }
 
-impl rstar::Point for TreeVector {
-    type Scalar = Real;
-    const DIMENSIONS: usize = 3;
+struct KdNode {
+    point: TreeVector,
+    left: u32,
+    right: u32,
+    axis: u8,
+}
 
-    fn generate(mut generator: impl FnMut(usize) -> Self::Scalar) -> Self {
-        TreeVector {
-            point: Vector3::new(generator(0), generator(1), generator(2)),
-            id: usize::MAX,
+struct PointSet {
+    nodes: Vec<KdNode>,
+}
+
+impl PointSet {
+    const NONE: u32 = u32::MAX;
+
+    fn new() -> Self {
+        Self { nodes: Vec::new() }
+    }
+
+    fn size(&self) -> usize {
+        self.nodes.len()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &TreeVector> {
+        self.nodes.iter().map(|n| &n.point)
+    }
+
+    fn insert(&mut self, value: TreeVector) {
+        let new_idx = self.nodes.len() as u32;
+        if self.nodes.is_empty() {
+            self.nodes.push(KdNode {
+                point: value,
+                left: Self::NONE,
+                right: Self::NONE,
+                axis: 0,
+            });
+            return;
+        }
+        let mut curr = 0usize;
+        loop {
+            let axis = self.nodes[curr].axis as usize;
+            let go_left = value.point[axis] < self.nodes[curr].point.point[axis];
+            let next = if go_left {
+                self.nodes[curr].left
+            } else {
+                self.nodes[curr].right
+            };
+            if next == Self::NONE {
+                let next_axis = ((axis + 1) % 3) as u8;
+                if go_left {
+                    self.nodes[curr].left = new_idx;
+                } else {
+                    self.nodes[curr].right = new_idx;
+                }
+                self.nodes.push(KdNode {
+                    point: value,
+                    left: Self::NONE,
+                    right: Self::NONE,
+                    axis: next_axis,
+                });
+                return;
+            }
+            curr = next as usize;
         }
     }
 
-    fn nth(&self, index: usize) -> Self::Scalar {
-        self.point[index]
-    }
+    fn nearest_neighbor(&self, target: TreeVector) -> Option<TreeVector> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let mut best_point = self.nodes[0].point;
+        let mut best_dist_sq = (best_point.point - target.point).length_squared();
+        let mut stack = vec![0usize];
 
-    fn nth_mut(&mut self, index: usize) -> &mut Self::Scalar {
-        &mut self.point[index]
+        while let Some(idx) = stack.pop() {
+            let node = &self.nodes[idx];
+            let dist_sq = (node.point.point - target.point).length_squared();
+            if dist_sq < best_dist_sq {
+                best_dist_sq = dist_sq;
+                best_point = node.point;
+            }
+
+            let axis = node.axis as usize;
+            let diff = target.point[axis] - node.point.point[axis];
+            let (near, far) = if diff < 0.0 {
+                (node.left, node.right)
+            } else {
+                (node.right, node.left)
+            };
+
+            if far != Self::NONE && diff * diff <= best_dist_sq {
+                stack.push(far as usize);
+            }
+            if near != Self::NONE {
+                stack.push(near as usize);
+            }
+        }
+        Some(best_point)
     }
 }
 
-fn insert_into_set(position: Vector3, point_set: &mut RTree<TreeVector>, epsilon: Real) -> usize {
+fn insert_into_set(position: Vector3, point_set: &mut PointSet, epsilon: Real) -> usize {
     let point_count = point_set.size();
     let point_to_insert = TreeVector {
         point: position,
@@ -618,7 +698,7 @@ fn merge_triangle_sets(
     flip1: bool,
     flip2: bool,
     metadata: &MeshIntersectionTolerances,
-    point_set: &mut RTree<TreeVector>,
+    point_set: &mut PointSet,
     topology_indices: &mut HashMap<HashableTriangleIndices, [u32; 3]>,
 ) -> Result<(), MeshIntersectionError> {
     // For each triangle, and each constraint edge associated to that triangle,

@@ -1,4 +1,4 @@
-// Modified by Mid Engine (Apache-2.0): exposed `either_compat` (Deps Step 2). Exposed `approx_compat` and `num_compat` (Deps Step 4).
+// Modified by Mid Engine (Apache-2.0): exposed `either_compat` (Deps Step 2). Exposed `approx_compat` and `num_compat` (Deps Step 4). Exposed `serde_array` (Deps Step 6).
 //! Various unsorted geometrical and logical operators.
 
 pub use self::ccw_face_normal::ccw_face_normal;
@@ -79,6 +79,8 @@ mod sdp_matrix;
 mod segments_intersection;
 mod sort;
 mod sorted_pair;
+#[cfg(feature = "serde-serialize")]
+pub(crate) mod serde_array;
 #[cfg(feature = "spade")]
 mod spade;
 mod wops;

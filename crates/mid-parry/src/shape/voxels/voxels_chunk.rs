@@ -1,3 +1,4 @@
+// Modified by Mid Engine (Apache-2.0): switched `serde_arrays` to `crate::utils::serde_array` (Deps Step 6).
 use crate::bounding_volume::Aabb;
 use crate::math::{ivect_to_vect, IVector, Int, Real, Vector};
 use crate::shape::{VoxelData, VoxelState, Voxels};
@@ -17,7 +18,7 @@ pub(super) struct VoxelsChunkHeader {
 #[repr(C)]
 #[repr(align(64))]
 pub(super) struct VoxelsChunk {
-    #[cfg_attr(feature = "serde-serialize", serde(with = "serde_arrays"))]
+    #[cfg_attr(feature = "serde-serialize", serde(with = "crate::utils::serde_array"))]
     pub(super) states: [VoxelState; VoxelsChunk::VOXELS_PER_CHUNK],
 }
 
