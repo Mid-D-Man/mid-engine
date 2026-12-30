@@ -1,0 +1,197 @@
+# .github/workflows/mid-storage-test.yml
+# Tests for crates/mid-storage. See docs/mid-storage.md, "CI and Workflows".
+#
+# Every check runs even when an earlier one fails, so one run reports all of
+# them; the last step then fails the run if any of them failed. rustfmt and
+# clippy are reported and do not fail the run.
+#
+# Run: Actions -> "mid-storage Tests" -> Run workflow
+# DO NOT add push/pull_request triggers.
+
+name: mid-storage Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  run-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Stable: reading .mdix needs DixScript 1.0.0, which needs rustc 1.85.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown, i686-unknown-linux-gnu, armv7-linux-androideabi
+
+      - name: Get Rust version
+        id: rustver
+        run: echo "ver=$(rustc --version)" >> "$GITHUB_OUTPUT"
+
+      # The registry only, never target/ and never ~/.cargo/bin/, with a key
+      # scoped to this crate and OS (docs/RUST_AND_CRATE_GUIDELINES.md, section 7).
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: cargo-registry-mid-storage-${{ runner.os }}-${{ hashFiles('crates/mid-storage/Cargo.toml') }}
+          restore-keys: |
+            cargo-registry-mid-storage-${{ runner.os }}-
+
+      - name: Install the 32-bit C toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-multilib
+
+      - name: Check formatting
+        id: fmt
+        continue-on-error: true
+        run: cargo fmt -p mid-storage --check
+
+      # Findings in mid-storage only, read from the short output.
+      - name: Clippy
+        id: clippy
+        continue-on-error: true
+        env:
+          RUSTFLAGS: --cap-lints=warn
+        run: |
+          set +e
+          cargo clippy -p mid-storage --features dixscript --all-targets --no-deps \
+            --message-format short 2>&1 | tee clippy-raw.txt
+          if grep -E '^crates/mid-storage/' clippy-raw.txt; then
+            echo "Clippy found something in mid-storage."
+            exit 1
+          fi
+          exit 0
+
+      - name: Tests (no features)
+        id: test_plain
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-storage --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-storage-raw.txt
+
+      - name: Tests (reading .mdix)
+        id: test_mdix
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-storage --features dixscript --color=never --no-fail-fast \
+            -- --show-output 2>&1 | tee test-storage-mdix-raw.txt
+
+      # The editor's phone is 32-bit ARM, so 32-bit x86 is the nearest thing
+      # that can be run here.
+      - name: Tests on 32-bit x86
+        id: i686
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test -p mid-storage --features dixscript --target i686-unknown-linux-gnu \
+            --color=never --no-fail-fast -- --show-output 2>&1 | tee test-i686-raw.txt
+
+      - name: Check Android armv7 and wasm32
+        id: cross
+        continue-on-error: true
+        run: |
+          set -e
+          for target in armv7-linux-androideabi wasm32-unknown-unknown; do
+            cargo check -p mid-storage --target "$target"
+            cargo check -p mid-storage --target "$target" --features dixscript
+          done
+
+      - name: Parse results to JSON
+        if: always()
+        env:
+          BUILD_NUM:    ${{ github.run_number }}
+          BRANCH:       ${{ github.ref_name }}
+          COMMIT:       ${{ github.sha }}
+          RUST_VERSION: ${{ steps.rustver.outputs.ver }}
+        run: |
+          python3 scripts/parse_test_results.py --crate mid-storage \
+            --build "$BUILD_NUM" --branch "$BRANCH" --commit "$COMMIT" \
+            --rust-version "$RUST_VERSION" --out mid-storage-test-results.json \
+            "test-storage-raw.txt:mid-storage, no features" \
+            "test-storage-mdix-raw.txt:mid-storage, dixscript" \
+            "test-i686-raw.txt:i686"
+
+      - name: Write results to job summary
+        if: always()
+        env:
+          OUTCOMES: >-
+            rustfmt=${{ steps.fmt.outcome }}
+            clippy=${{ steps.clippy.outcome }}
+            tests=${{ steps.test_plain.outcome }}
+            tests-mdix=${{ steps.test_mdix.outcome }}
+            i686-tests=${{ steps.i686.outcome }}
+            cross-check=${{ steps.cross.outcome }}
+        run: |
+          python3 - << 'PYEOF'
+          import json, os
+
+          result = json.load(open('mid-storage-test-results.json'))
+          summary = result['summary']
+          out = [f"## mid-storage Test Results, build #{result['build']}", '',
+                 f"Branch: `{result['branch']}` | Commit: `{result['commit']}` "
+                 f"| Rust: `{result['rust_version']}`", '',
+                 f"{summary['passed']} passed, {summary['failed']} failed, "
+                 f"{summary['ignored']} ignored", '',
+                 '| Step | Result |', '|---|---|']
+          for item in os.environ['OUTCOMES'].split():
+              name, _, outcome = item.partition('=')
+              mark = '✅' if outcome == 'success' else '❌'
+              out.append(f'| {name} | {mark} {outcome} |')
+          out += ['', '| Suite | Passed | Failed |', '|---|---|---|']
+          for s in result['suites']:
+              out.append(f"| {s['name']} | {s['passed']} | {s['failed']} |")
+          failures = [(s['name'], t) for s in result['suites'] for t in s['tests']
+                      if t['status'] == 'failed']
+          if failures:
+              out += ['', '### Failures', '']
+              for suite_name, t in failures:
+                  out.append(f"- **{suite_name} :: {t['name']}**")
+                  detail = (t.get('output') or '').strip().splitlines()
+                  if detail:
+                      out.append(f'  - `{detail[0]}`')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as f:
+              f.write('\n'.join(out) + '\n')
+          PYEOF
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mid-storage-test-results-${{ github.run_number }}
+          path: |
+            mid-storage-test-results.json
+            clippy-raw.txt
+            test-storage-raw.txt
+            test-storage-mdix-raw.txt
+            test-i686-raw.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # Last, so that everything above has already reported.
+      - name: Fail the run if any check failed
+        if: always()
+        env:
+          GATED: >-
+            ${{ steps.test_plain.outcome }}
+            ${{ steps.test_mdix.outcome }}
+            ${{ steps.i686.outcome }}
+            ${{ steps.cross.outcome }}
+        run: |
+          for outcome in $GATED; do
+            [ "$outcome" = success ] || { echo "::error::a mid-storage check failed; see the job summary"; exit 1; }
+          done
