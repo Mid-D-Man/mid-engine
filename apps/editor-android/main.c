@@ -688,6 +688,30 @@ static int prefab_there(const char *name) {
     return prefab_path(path, sizeof path, name) && access(path, F_OK) == 0;
 }
 
+/* Whether the project file `rel` is there. */
+static int project_there(const char *rel) {
+    char path[1400];
+    return project_path(path, sizeof path, rel) && access(path, F_OK) == 0;
+}
+
+/* The status bar's "<n> entities", or an empty string. */
+static void entity_label(const MidEditor *ed, char *out, size_t cap) {
+    size_t n = 0, pool_len = 0, i;
+    const MidPaintItem *items = mid_editor_paint_items(ed, &n);
+    const char *pool = mid_editor_paint_text(ed, &pool_len);
+    const char *end = " entities";
+    size_t tail = strlen(end);
+    out[0] = '\0';
+    for (i = 0; i < n; i++) {
+        size_t len = items[i].text_len;
+        if (items[i].kind == MID_PAINT_TEXT && len > tail && len < cap && (size_t)items[i].text_start + len <= pool_len &&
+            memcmp(pool + items[i].text_start + len - tail, end, tail) == 0) {
+            memcpy(out, pool + items[i].text_start, len);
+            out[len] = '\0';
+        }
+    }
+}
+
 static void shot(const char *name) {
     const char *dir = getenv("EDITOR_SHOTS");
     char path[512];
@@ -701,6 +725,7 @@ static void shot(const char *name) {
 
 /* Returns 1 when the script is over. Called once per frame, after the frame was built and painted, so a label found now is on screen. */
 static int selftest_tick(MidEditor *ed, int frame) {
+    static char saved_count[64];
     float w = (float)GetScreenWidth(), h = (float)GetScreenHeight();
     switch (frame) {
     case 3:  shot("01_initial"); break;
@@ -749,7 +774,47 @@ static int selftest_tick(MidEditor *ed, int frame) {
         expect(!prefab_there("Cube.prefab.mdix"), "Delete left Cube.prefab.mdix");
         expect(prefab_there("Seed.prefab.mdix"), "Seed.prefab.mdix is gone");
         break;
-    case 131: return 1;
+    /* The scene: save, change the world, load it back, and open a second editor on the saved file as a start does. */
+    case 131: tap_label(ed, "SCENE"); break;
+    case 133: tap_label(ed, "Save scene"); break;
+    case 135:
+        shot("12_scene_saved");
+        entity_label(ed, saved_count, sizeof saved_count);
+        expect(saved_count[0] != '\0', "no entity count on screen");
+        expect(project_there(MID_EDITOR_SCENE_PATH), "Save scene wrote no scene file");
+        expect(project_there("project.mdix"), "Save scene wrote no project.mdix");
+        break;
+    case 136: tap_label(ed, "Hierarchy"); break;
+    case 138: tap_label(ed, "+"); break;
+    case 140: tap_label(ed, "New cube"); break;
+    case 143: {
+        char now[64];
+        entity_label(ed, now, sizeof now);
+        expect(strcmp(now, saved_count) != 0, "New cube added nothing");
+        tap_label(ed, "Project");
+        break;
+    }
+    case 145: tap_label(ed, "Load saved"); break;
+    case 147: shot("13_load_asks"); break;
+    case 148: tap_last_label(ed, "Load"); break;
+    case 151: {
+        char now[64];
+        MidEditor *next;
+        shot("14_scene_loaded");
+        entity_label(ed, now, sizeof now);
+        expect(strcmp(now, saved_count) == 0, "Load saved did not put the saved scene back");
+        next = mid_editor_new((float)GetScreenWidth(), (float)GetScreenHeight(), measure_cb, NULL);
+        expect(next != NULL, "a second editor could not be made");
+        if (next != NULL) {
+            project_scene_load(next);
+            mid_editor_frame(next, 0.016f);
+            entity_label(next, now, sizeof now);
+            expect(strcmp(now, saved_count) == 0, "a new editor did not open the saved scene");
+            mid_editor_free(next);
+        }
+        break;
+    }
+    case 152: return 1;
     default: break;
     }
     return 0;
@@ -891,6 +956,7 @@ int main(void) {
     }
     prefab_dir_init();
     prefab_files_load(ed);
+    project_scene_load(ed);
 #if defined(EDITOR_SELFTEST)
     {
         const char *want = getenv("EDITOR_BACKEND");

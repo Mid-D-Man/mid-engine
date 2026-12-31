@@ -20,7 +20,7 @@ use mid_ecs::{
 };
 use mid_math::{Affine3, Quat, Vec3};
 use mid_name::{Name, WorldNames};
-use mid_prefab::{Prefab, PrefabError, Spawned};
+use mid_prefab::{Prefab, PrefabError, Scene, Spawned};
 use mid_reflect::{TypeRegistry, Value};
 
 use crate::components::{registry, Bob, BoxShape, CapsuleShape, PhysicsBody, Rgba, SphereShape};
@@ -734,6 +734,32 @@ impl EditorWorld {
         self.refresh();
         self.reveal(root);
         Ok(spawned)
+    }
+
+    /// Everything in the world as a scene called `name`, and how many
+    /// components the registry does not know and so were left out.
+    ///
+    /// # Errors
+    /// As [`Scene::capture`].
+    pub fn capture_scene(&mut self, name: &str) -> Result<(Scene, usize), PrefabError> {
+        // Brings the roots up to date, in the order the hierarchy lists them.
+        self.refresh();
+        let captured = Scene::capture(&self.app.world, &self.roots, name)?;
+        let left_out = captured.unregistered.iter().map(|(_, n)| n).sum();
+        Ok((captured.scene, left_out))
+    }
+
+    /// A world that holds what `scene` describes and nothing else.
+    ///
+    /// # Errors
+    /// As [`Scene::spawn`].
+    pub fn from_scene(scene: &Scene) -> Result<Self, PrefabError> {
+        let mut world = Self::demo(0);
+        scene.spawn(&mut world.app.world)?;
+        world.rebuild_all = true;
+        world.physics_stale = true;
+        world.refresh();
+        Ok(world)
     }
 
     /// `base`, or `base.001` and so on: the first that no entity is called.

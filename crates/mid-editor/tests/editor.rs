@@ -184,7 +184,7 @@ fn tapping_a_tab_switches_the_panel() {
     assert!(texts(&e).iter().any(|s| s == "Nothing selected."));
     tap_text(&mut e, "Project");
     assert_eq!(e.tab(), Tab::Project);
-    assert!(texts(&e).iter().any(|s| s.contains("demo.scene")));
+    assert!(texts(&e).iter().any(|s| s.contains("assets: none")));
     tap_text(&mut e, "Console");
     assert_eq!(e.tab(), Tab::Console);
     assert!(texts(&e).iter().any(|s| s.starts_with("fps ")));
@@ -1581,7 +1581,7 @@ fn the_gallery_shows_every_widget_without_scrolling_on_a_phone() {
         assert!(find_text(&e, s).is_some(), "{s}");
     }
     let (panel, u) = (e.areas().panel, e.unit());
-    let (_, y, size) = find_text(&e, "demo.scene (not saved)  |  assets: none yet").unwrap();
+    let (_, y, size) = find_text(&e, "assets: none yet").unwrap();
     assert!(y + size <= panel.y + panel.h, "the last line is whole");
     let bar = e.paint().items.iter().any(|i| {
         i.kind == KIND_RECT && (i.a - (panel.x + panel.w - 5.0 * u)).abs() < 0.01

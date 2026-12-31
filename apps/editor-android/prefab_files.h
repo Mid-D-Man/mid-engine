@@ -2,11 +2,13 @@
  * NOTICE: Full documentation, design decisions, and fix history for this file
  * live in docs/mid-editor.md, section "apps/editor-android/prefab_files.h"
  * ============================================================================
- * Where the host keeps the editor's prefab files, and the clipboard. The editor core does no I/O: it queues requests
- * (mid_editor_next_request) and takes the files back (mid_editor_load_prefab). To keep them somewhere else, this is the file to change.
+ * Where the host keeps the editor's prefab files and its project (the scene), and the clipboard. The editor core does no I/O: it queues requests
+ * (mid_editor_next_request) and takes the files back (mid_editor_load_prefab, mid_editor_load_scene). To keep them somewhere else, this is the
+ * file to change.
  * Included once, by main.c, after host_log.
  *
- * Android: <internal data path>/prefabs, private to the app. Desktop: the directory in EDITOR_PREFABS, or ./prefabs.
+ * Android: <internal data path>/prefabs and <internal data path>/project, private to the app. Desktop: the directories in EDITOR_PREFABS and
+ * EDITOR_PROJECT, or ./prefabs and ./project.
  *
  * Plain POSIX calls rather than fopen: raylib wraps fopen on Android, to read the APK's assets and to move writes under its own path.
  */
@@ -19,17 +21,21 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* A prefab file larger than this is left alone: it is not one the editor made. */
+/* A file larger than this is left alone: it is not one the editor made. 5000 cubes make a scene of about 3 MiB. */
 #define PREFAB_MAX_BYTES (1024 * 1024)
+#define SCENE_MAX_BYTES (16 * 1024 * 1024)
 
 static char g_prefab_dir[1024];
+static char g_project_dir[1024];
 
 static void prefab_dir_init(void) {
 #if defined(PLATFORM_ANDROID)
     snprintf(g_prefab_dir, sizeof g_prefab_dir, "%s/prefabs", GetAndroidApp()->activity->internalDataPath);
+    snprintf(g_project_dir, sizeof g_project_dir, "%s/project", GetAndroidApp()->activity->internalDataPath);
 #else
-    const char *dir = getenv("EDITOR_PREFABS");
+    const char *dir = getenv("EDITOR_PREFABS"), *project = getenv("EDITOR_PROJECT");
     snprintf(g_prefab_dir, sizeof g_prefab_dir, "%s", dir != NULL && dir[0] != '\0' ? dir : "prefabs");
+    snprintf(g_project_dir, sizeof g_project_dir, "%s", project != NULL && project[0] != '\0' ? project : "project");
 #endif
 }
 
@@ -41,14 +47,14 @@ static int prefab_path(char *out, size_t cap, const char *name) {
     return n > 0 && (size_t)n < cap;
 }
 
-/* The bytes of the file at `path` and their count, to be freed; NULL if it is not a regular file, is too large or cannot be read. */
-static char *prefab_read(const char *path, size_t *len) {
+/* The bytes of the file at `path` and their count, to be freed; NULL if it is not a regular file, is over `max` bytes or cannot be read. */
+static char *prefab_read(const char *path, size_t max, size_t *len) {
     struct stat st;
     char *data = NULL;
     size_t got = 0, size;
     int fd = open(path, O_RDONLY);
     if (fd < 0) return NULL;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size <= PREFAB_MAX_BYTES) {
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && (size_t)st.st_size <= max) {
         size = (size_t)st.st_size;
         data = (char *)malloc(size + 1u);
         while (data != NULL && got < size) {
@@ -102,7 +108,7 @@ static void prefab_files_load(MidEditor *ed) {
     if (count > 1) qsort(names, count, sizeof *names, prefab_by_name);
     for (i = 0; i < count; i++) {
         size_t len = 0;
-        char *text = prefab_path(path, sizeof path, names[i]) ? prefab_read(path, &len) : NULL;
+        char *text = prefab_path(path, sizeof path, names[i]) ? prefab_read(path, PREFAB_MAX_BYTES, &len) : NULL;
         (void)mid_editor_load_prefab(ed, names[i], strlen(names[i]), text, len);
         free(text);
         free(names[i]);
@@ -123,13 +129,9 @@ static int prefab_write_all(int fd, const char *data, size_t len) {
     return 1;
 }
 
-/* Writes beside the file and renames over it, so that a prefab is never left half written. */
-static int prefab_file_write(const char *name, const char *text, size_t len) {
-    char path[1400], tmp[1400];
+/* Writes `tmp`, syncs it and renames it over `path`, so that `path` is never left half written. */
+static int file_replace(const char *tmp, const char *path, const char *text, size_t len) {
     int fd, ok;
-    if (!prefab_path(path, sizeof path, name)) return 0;
-    if (mkdir(g_prefab_dir, 0700) != 0 && errno != EEXIST) return 0;
-    snprintf(tmp, sizeof tmp, "%s/.write.tmp", g_prefab_dir);
     fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) return 0;
     ok = prefab_write_all(fd, text, len) && fsync(fd) == 0;
@@ -137,6 +139,63 @@ static int prefab_file_write(const char *name, const char *text, size_t len) {
     ok = ok && rename(tmp, path) == 0;
     if (!ok) (void)unlink(tmp);
     return ok;
+}
+
+static int prefab_file_write(const char *name, const char *text, size_t len) {
+    char path[1400], tmp[1400];
+    if (!prefab_path(path, sizeof path, name)) return 0;
+    if (mkdir(g_prefab_dir, 0700) != 0 && errno != EEXIST) return 0;
+    snprintf(tmp, sizeof tmp, "%s/.write.tmp", g_prefab_dir);
+    return file_replace(tmp, path, text, len);
+}
+
+/* The path of `rel` in the project. Returns 0 for one that is empty, absolute, has a backslash or a "." or ".." part, or does not fit. */
+static int project_path(char *out, size_t cap, const char *rel) {
+    const char *part = rel;
+    int n;
+    if (strchr(rel, '\\') != NULL) return 0;
+    for (;;) {
+        size_t size = strcspn(part, "/");
+        if (size == 0 || (size == 1 && part[0] == '.') || (size == 2 && part[0] == '.' && part[1] == '.')) return 0;
+        if (part[size] == '\0') break;
+        part += size + 1;
+    }
+    n = snprintf(out, cap, "%s/%s", g_project_dir, rel);
+    return n > 0 && (size_t)n < cap;
+}
+
+/* Writes a file of the project, making the folders on the way. */
+static int project_file_write(const char *rel, const char *text, size_t len) {
+    char path[1400], tmp[1408];
+    char *slash;
+    if (!project_path(path, sizeof path, rel)) return 0;
+    if (mkdir(g_project_dir, 0700) != 0 && errno != EEXIST) return 0;
+    for (slash = strchr(path + strlen(g_project_dir) + 1, '/'); slash != NULL; slash = strchr(slash + 1, '/')) {
+        int made;
+        *slash = '\0';
+        made = mkdir(path, 0700) == 0 || errno == EEXIST;
+        *slash = '/';
+        if (!made) return 0;
+    }
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    return file_replace(tmp, path, text, len);
+}
+
+/* Hands the editor the saved scene, if there is one. One that cannot be read is named to it all the same, so that it asks before replacing it. */
+static void project_scene_load(MidEditor *ed) {
+    char path[1400], line[128];
+    char *text;
+    size_t len = 0;
+    double from;
+    if (!project_path(path, sizeof path, MID_EDITOR_SCENE_PATH)) return;
+    if (access(path, F_OK) != 0 && errno == ENOENT) return;
+    from = GetTime();
+    text = prefab_read(path, SCENE_MAX_BYTES, &len);
+    if (mid_editor_load_scene(ed, text, len)) {
+        snprintf(line, sizeof line, "scene: %u bytes read in %.0f ms", (unsigned)len, (GetTime() - from) * 1000.0);
+        host_log(ed, line);
+    }
+    free(text);
 }
 
 static int prefab_file_remove(const char *name) {
@@ -214,6 +273,9 @@ static void prefab_requests(MidEditor *ed) {
         case MID_REQUEST_REMOVE:
             if (!prefab_file_remove(r.file)) failed = "delete";
             break;
+        case MID_REQUEST_SAVE:
+            if (!project_file_write(r.file, r.text, r.text_len)) failed = "save";
+            break;
         case MID_REQUEST_COPY:
             if (!clipboard_set(r.text, r.text_len)) failed = "copy";
             break;
@@ -221,7 +283,7 @@ static void prefab_requests(MidEditor *ed) {
             break;
         }
         if (failed != NULL) {
-            snprintf(line, sizeof line, "prefabs: could not %s %s", failed, r.file);
+            snprintf(line, sizeof line, "files: could not %s %s", failed, r.file);
             host_log(ed, line);
         }
     }

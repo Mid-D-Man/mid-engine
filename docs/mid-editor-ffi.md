@@ -69,7 +69,11 @@ skips the shared declarations when the other has been included, `#ifndef MID_PAI
 **Decisions:** the build script checks the header against the built library's symbols in both
 directions, so a function cannot be added on one side and forgotten on the other.
 
-**Tests:** the two header tests in `tests/ffi.rs`, and the script check.
+**Tests:** the header tests in `tests/ffi.rs`, and the script check.
+
+**Scene files (2026-12-31).** `MID_REQUEST_SAVE` carries a path inside the project, unlike the other
+requests' plain file names. `mid_editor_load_scene` is called at start when `MID_EDITOR_SCENE_PATH`
+exists, with NULL text if the host cannot read it.
 
 ## Verification status
 

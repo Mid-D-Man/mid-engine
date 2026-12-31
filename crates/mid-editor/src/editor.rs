@@ -7,6 +7,7 @@
 
 mod interact;
 mod prefab_view;
+mod scene_view;
 
 use std::any::TypeId;
 use std::time::Instant;
@@ -22,6 +23,7 @@ use crate::hot::Hot;
 use crate::input::{Gesture, Phase, Tracker};
 use crate::inspect::{Row, Toggle};
 use crate::paint::{rgba, PaintList};
+use crate::level::LevelFile;
 use crate::prefabs::Shelf;
 use crate::stats::Stats;
 use crate::text::{fit, TextMeasure};
@@ -178,6 +180,16 @@ enum Action {
     PlacePrefab(u32),
     /// Copies the prefab's text.
     CopyPrefab(u32),
+    /// Writes the scene, asking first if the file there could not be read.
+    SaveScene,
+    /// Writes the scene over a file that could not be read.
+    ReplaceSceneFile,
+    /// Asks whether to go back to the saved scene.
+    AskLoadScene,
+    /// Puts the saved scene back.
+    LoadScene,
+    /// Copies the scene's text.
+    CopyScene,
     /// Asks whether to delete the prefab.
     AskDeletePrefab(u32),
     /// Deletes the prefab and its file.
@@ -192,6 +204,8 @@ enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Confirm {
     ResetScene,
+    LoadScene,
+    ReplaceSceneFile,
     DeletePrefab(u32),
 }
 
@@ -200,6 +214,8 @@ impl Confirm {
     fn action(self) -> Action {
         match self {
             Confirm::ResetScene => Action::ResetScene,
+            Confirm::LoadScene => Action::LoadScene,
+            Confirm::ReplaceSceneFile => Action::ReplaceSceneFile,
             Confirm::DeletePrefab(key) => Action::DeletePrefab(key),
         }
     }
@@ -211,6 +227,16 @@ impl Confirm {
                 "Reset the scene?".to_string(),
                 "What you added or changed is lost.",
                 "Reset",
+            ),
+            Confirm::LoadScene => (
+                "Load the saved scene?".to_string(),
+                "Changes since the last save are lost.",
+                "Load",
+            ),
+            Confirm::ReplaceSceneFile => (
+                "Replace the saved scene?".to_string(),
+                "That file could not be read. It is lost.",
+                "Replace",
             ),
             Confirm::DeletePrefab(key) => (
                 format!("Delete {}?", shelf.name_of(key).unwrap_or("the prefab")),
@@ -506,6 +532,8 @@ pub struct Editor {
     confirm: Option<Confirm>,
     /// The prefabs. Not part of the world: a reset keeps them.
     shelf: Shelf,
+    /// The scene's file.
+    level: LevelFile,
     /// What the project tab shows.
     project: ProjectView,
     /// A prefab whose row is to be scrolled into sight.
@@ -560,6 +588,7 @@ impl Editor {
             load: None,
             confirm: None,
             shelf: Shelf::default(),
+            level: LevelFile::default(),
             project: ProjectView::Widgets,
             reveal_prefab: None,
             press: None,
@@ -998,6 +1027,29 @@ impl Editor {
             Action::PlacePrefab(key) => self.place_prefab(key),
             Action::CopyPrefab(key) => self.copy_prefab(key),
             Action::AskDeletePrefab(key) => self.confirm = Some(Confirm::DeletePrefab(key)),
+            Action::SaveScene => {
+                if self.level.unreadable() {
+                    self.confirm = Some(Confirm::ReplaceSceneFile);
+                } else {
+                    self.save_scene();
+                }
+            }
+            Action::ReplaceSceneFile => {
+                self.confirm = None;
+                self.save_scene();
+            }
+            Action::AskLoadScene => {
+                if self.level.saved().is_some() {
+                    self.confirm = Some(Confirm::LoadScene);
+                } else {
+                    self.log("there is no saved scene yet".to_string());
+                }
+            }
+            Action::LoadScene => {
+                self.confirm = None;
+                self.load_saved_scene();
+            }
+            Action::CopyScene => self.copy_scene(),
             Action::DeletePrefab(key) => self.delete_prefab(key),
             Action::ToggleGrid => self.viewport.hide_grid = !self.viewport.hide_grid,
             Action::RunLoad => self.load = Some(self.time),
@@ -1511,6 +1563,11 @@ impl Editor {
                 let reveal = self.reveal_prefab.take();
                 prefab_view::paint_list(&mut ui, &self.shelf, &mut self.scroll, reveal, at);
             }
+            Tab::Project if self.project == ProjectView::Scene => {
+                ui.panel(p);
+                prefab_view::chips(&mut ui, inner, self.project);
+                scene_view::paint(&mut ui, &self.level, inner);
+            }
             Tab::Project => {
                 // Six of these fit the panel over the A13's navigation bar.
                 let (ts, rh) = (15.0 * u, 37.0 * u);
@@ -1646,7 +1703,7 @@ impl Editor {
                     13.0 * u,
                     DIM,
                     inner.w,
-                    "demo.scene (not saved)  |  assets: none yet",
+                    "assets: none yet",
                 );
                 ui.out.pop_clip();
                 ui.scrollbar(list, rows.extent(), offset);

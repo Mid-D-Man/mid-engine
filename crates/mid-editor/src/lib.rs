@@ -19,6 +19,7 @@ pub mod editor;
 mod hot;
 pub mod input;
 pub mod inspect;
+pub mod level;
 pub mod paint;
 mod physics;
 pub mod prefabs;
@@ -30,6 +31,7 @@ pub mod world;
 
 pub use editor::{Editor, Mode, Tab};
 pub use input::Phase;
+pub use level::SCENE_PATH;
 pub use paint::{PaintItem, PaintList};
 pub use prefabs::{HostRequest, Shelf};
 pub use text::{FixedWidth, TextMeasure};

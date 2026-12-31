@@ -34,6 +34,15 @@ pub enum HostRequest {
         /// The file's name.
         file: String,
     },
+    /// Keep `text` in the project file `path`, replacing what is there. The
+    /// path is relative to the project folder, with `/` between its parts;
+    /// folders on the way may not exist yet.
+    Save {
+        /// Where in the project.
+        path: String,
+        /// What it is to hold.
+        text: String,
+    },
     /// Put `text` on the clipboard.
     Copy {
         /// The text.
@@ -533,6 +542,7 @@ mod tests {
                             assert!(disk.remove(&file).is_some(), "{seed}: {file}");
                         }
                         HostRequest::Copy { .. } => {}
+                        HostRequest::Save { path, .. } => panic!("the shelf saved {path}"),
                     }
                 }
 

@@ -26,6 +26,7 @@ mid-reflect = { path = "../mid-reflect", features = ["math"] }
 mid-name    = { path = "../mid-name", version = "0.0.1" }
 # The editor keeps and places prefabs (docs/mid-editor.md, "prefabs.rs").
 mid-prefab  = { path = "../mid-prefab", version = "0.0.1" }
+mid-storage = { path = "../mid-storage", version = "0.0.1" }
 
 [features]
 # Forces mid-math's scalar vector backend, which is the one 32-bit ARM uses.

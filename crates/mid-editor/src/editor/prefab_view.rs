@@ -23,15 +23,22 @@ pub(super) enum ProjectView {
     Widgets,
     /// The prefabs.
     Prefabs,
+    /// The scene's file.
+    Scene,
 }
 
 impl ProjectView {
-    pub(super) const ALL: [ProjectView; 2] = [ProjectView::Widgets, ProjectView::Prefabs];
+    pub(super) const ALL: [ProjectView; 3] = [
+        ProjectView::Widgets,
+        ProjectView::Prefabs,
+        ProjectView::Scene,
+    ];
 
     pub(super) fn label(self) -> &'static str {
         match self {
             ProjectView::Widgets => "WIDGETS",
             ProjectView::Prefabs => "PREFABS",
+            ProjectView::Scene => "SCENE",
         }
     }
 }
@@ -65,7 +72,9 @@ impl Editor {
     /// The oldest thing the editor wants done that the host has not taken. A
     /// host takes them all after each frame and does them in order.
     pub fn next_request(&mut self) -> Option<HostRequest> {
-        self.shelf.next_request()
+        self.shelf
+            .next_request()
+            .or_else(|| self.level.next_request())
     }
 
     /// The prefabs the editor holds.

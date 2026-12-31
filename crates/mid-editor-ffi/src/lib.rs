@@ -57,13 +57,15 @@ pub const MID_REQUEST_WRITE: i32 = 1;
 pub const MID_REQUEST_REMOVE: i32 = 2;
 /// See [`MID_REQUEST_WRITE`].
 pub const MID_REQUEST_COPY: i32 = 3;
+/// See [`MID_REQUEST_WRITE`].
+pub const MID_REQUEST_SAVE: i32 = 4;
 
 /// One thing the editor asks of its host. See `mid_editor.h`.
 #[repr(C)]
 pub struct MidRequest {
     /// A `MID_REQUEST_*` value.
     pub kind: i32,
-    /// The file's name; empty for a copy.
+    /// The file's name; for a save, its path in the project; empty for a copy.
     pub file: *const c_char,
     /// Its length in bytes.
     pub file_len: usize,
@@ -307,6 +309,7 @@ pub unsafe extern "C" fn mid_editor_next_request(
         HostRequest::Write { file, text } => (MID_REQUEST_WRITE, file, text),
         HostRequest::Remove { file } => (MID_REQUEST_REMOVE, file, String::new()),
         HostRequest::Copy { text } => (MID_REQUEST_COPY, String::new(), text),
+        HostRequest::Save { path, text } => (MID_REQUEST_SAVE, path, text),
     };
     let (file_len, text_len) = (file.len(), text.len());
     let nul = |s: String| {
@@ -349,6 +352,27 @@ pub unsafe extern "C" fn mid_editor_load_prefab(
         Some(text) => read = e.load_prefab(file, text),
         // Not read, or not UTF-8: it is there all the same.
         None => e.leave_prefab_file(file),
+    });
+    i32::from(read)
+}
+
+/// Hands the editor the scene file the host holds, at start: 1 if the world
+/// now shows it, 0 if not. NULL `text` says there is a file that the host
+/// cannot read.
+///
+/// # Safety
+/// `editor` must be NULL or live; `text` must be NULL or point to `text_len`
+/// readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mid_editor_load_scene(
+    editor: *mut MidEditor,
+    text: *const c_char,
+    text_len: usize,
+) -> i32 {
+    let mut read = false;
+    with_editor(editor, |e| match host_text(text, text_len) {
+        Some(text) => read = e.load_scene(text),
+        None => e.leave_scene_file(),
     });
     i32::from(read)
 }

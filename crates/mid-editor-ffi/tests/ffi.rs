@@ -143,6 +143,7 @@ fn bad_calls_are_ignored_and_null_is_safe_everywhere() {
         assert_eq!(mid_editor_next_request(null, std::ptr::null_mut()), 0);
         let x = b"x".as_ptr().cast();
         assert_eq!(mid_editor_load_prefab(null, x, 1, x, 1), 0);
+        assert_eq!(mid_editor_load_scene(null, x, 1), 0);
     }
 }
 
@@ -256,6 +257,61 @@ fn prefab_files_go_out_and_come_back_through_the_c_api() {
 }
 
 #[test]
+fn the_scene_goes_out_and_comes_back_through_the_c_api() {
+    // SAFETY: `measure` is valid and `user` is NULL.
+    let h = unsafe { mid_editor_new(1080.0, 2408.0, Some(measure), std::ptr::null_mut()) };
+    // SAFETY: `h` is live.
+    unsafe { mid_editor_frame(h, 0.016) };
+    tap_text(h, "Project");
+    tap_text(h, "SCENE");
+    tap_text(h, "Save scene");
+    let (kind, path, text) = take(h).expect("the scene");
+    assert_eq!(
+        (kind, path.as_str()),
+        (MID_REQUEST_SAVE, mid_editor::SCENE_PATH)
+    );
+    let (kind, project, _) = take(h).expect("the project file");
+    assert_eq!((kind, project.as_str()), (MID_REQUEST_SAVE, "project.mdix"));
+    assert_eq!(take(h), None);
+
+    // A file the host could not read is left to be asked about.
+    // SAFETY: `h` is live and NULL is allowed.
+    assert_eq!(unsafe { mid_editor_load_scene(h, std::ptr::null(), 0) }, 0);
+
+    #[cfg(feature = "paint-cpu-mdix")]
+    {
+        // SAFETY: `measure` is valid and `user` is NULL.
+        let again = unsafe { mid_editor_new(1080.0, 2408.0, Some(measure), std::ptr::null_mut()) };
+        // SAFETY: `again` is live and the text is readable for its length.
+        unsafe {
+            assert_eq!(
+                mid_editor_load_scene(again, text.as_ptr().cast(), text.len()),
+                1
+            );
+            mid_editor_frame(again, 0.016);
+            assert_eq!(mid_editor_panic_count(again), 0);
+            mid_editor_free(again);
+        }
+    }
+    #[cfg(not(feature = "paint-cpu-mdix"))]
+    let _ = text;
+    // SAFETY: `h` is live and not used after.
+    unsafe {
+        assert_eq!(mid_editor_panic_count(h), 0);
+        mid_editor_free(h);
+    }
+}
+
+#[test]
+fn the_header_names_the_scene_where_the_editor_does() {
+    let define = format!(
+        "#define MID_EDITOR_SCENE_PATH \"{}\"",
+        mid_editor::SCENE_PATH
+    );
+    assert!(header().contains(&define), "{define}");
+}
+
+#[test]
 fn the_version_is_a_nul_terminated_string_that_never_changes() {
     let a = mid_editor_version();
     assert!(!a.is_null());
@@ -333,6 +389,7 @@ fn the_header_agrees_with_the_rust_paint_layout_and_constants() {
         ("MID_REQUEST_WRITE", MID_REQUEST_WRITE),
         ("MID_REQUEST_REMOVE", MID_REQUEST_REMOVE),
         ("MID_REQUEST_COPY", MID_REQUEST_COPY),
+        ("MID_REQUEST_SAVE", MID_REQUEST_SAVE),
     ] {
         let line = h.lines().find(|l| l.contains(name)).unwrap();
         assert!(line.contains(&format!("{name} = {value}")), "{name}");

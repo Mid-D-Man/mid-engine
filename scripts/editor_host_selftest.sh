@@ -28,7 +28,7 @@ CPU_FFI="$root/crates/mid-paint-cpu-ffi"
 SHOTS="$OUT/shots"
 SHOTS_CPU="$OUT/shots-cpu"
 EXPECTED=(01_initial 02_hierarchy_selected 03_inspector 04_console 05_console_1000_cubes 06_view_2d 07_play_mode 08_orbited
-    09_prefabs 10_prefab_placed 11_delete_asks)
+    09_prefabs 10_prefab_placed 11_delete_asks 12_scene_saved 13_load_asks 14_scene_loaded)
 
 log() { printf '\n== %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -58,19 +58,20 @@ cc -std=gnu99 -O1 -Wall -Wextra -Wno-unused-parameter -DPLATFORM_DESKTOP -DEDITO
 
 # One scripted session, with the editor painted by the backend named in $1 (gpu or cpu), screenshots into $2.
 run_session() {
-    local backend="$1" dir="$2" missing="" s prefabs="$OUT/prefabs-$1"
+    local backend="$1" dir="$2" missing="" s prefabs="$OUT/prefabs-$1" project="$OUT/project-$1"
     log "the scripted session on a software renderer, painted by the $backend path"
     # The prefab files the host finds at start: one the editor can read, written by hand, and one that is no prefab.
-    rm -rf "$prefabs"
+    rm -rf "$prefabs" "$project"
     mkdir -p "$prefabs"
     printf '%s\n' '// Brought to u by MidManStudio' '@CONFIG(' '  version -> "1.0.0"' '  features -> "data"' ')' '' '@DATA(' \
         '  name = "Seed"' '' '  nodes::' '    { id = "Seed", components = [] }' ')' >"$prefabs/Seed.prefab.mdix"
     printf 'not a prefab {\n' >"$prefabs/Broken.prefab.mdix"
     (
         cd "$HOST"
-        EDITOR_BACKEND="$backend" EDITOR_SHOTS="$dir" EDITOR_PREFABS="$prefabs" LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1024x1400x24" "$OUT/editor-host-selftest"
+        EDITOR_BACKEND="$backend" EDITOR_SHOTS="$dir" EDITOR_PREFABS="$prefabs" EDITOR_PROJECT="$project" LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a -s "-screen 0 1024x1400x24" "$OUT/editor-host-selftest"
     ) 2>&1 | tail -40
     [ "$(cat "$prefabs/Broken.prefab.mdix")" = 'not a prefab {' ] || die "$backend session: the editor changed a file it could not read"
+    [ -s "$project/scenes/main.scene.mdix" ] && [ -s "$project/project.mdix" ] || die "$backend session: no project was saved"
     for s in "${EXPECTED[@]}"; do
         if [ ! -s "$dir/$s.png" ]; then missing="$missing $s"; fi
     done

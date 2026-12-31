@@ -52,13 +52,17 @@ Set `run_tests` to `off` to go straight to the APK.
 - A tab strip and a panel: **Hierarchy** (the world's entity tree, children indented under their
   parent; tap a row to select; drag up or down in the panel to scroll), **Inspector** (the selected
   entity's name and number, then each of its components and their fields, read through reflection,
-  and a **Disable** or **Enable** button; drag to scroll), **Project** (the widgets the editor is built with, and the prefabs), **Console** (frame time, the time the core itself
+  and a **Disable** or **Enable** button; drag to scroll), **Project** (the widgets the editor is built with, the prefabs and the scene), **Console** (frame time, the time the core itself
   spent, paint item count, screen size, the last touch, the log, and chips that change the scene to
   12, 200, 1000 or 5000 cubes).
 - **Prefabs** (2026-12-27, `docs/mid-prefab.md`). **Make prefab** in the hierarchy's add menu keeps
   the selected entity and everything below it, named after it, and shows the Project tab's **PREFABS**
   list. A tap on a row places a copy in front of the camera; **Copy** puts its `.mdix` text on the
   clipboard; **Delete** asks first, then removes the prefab and its file. Placed copies stay.
+- **Scene** (the Project tab's **SCENE** view). **Save scene** writes everything in the world to
+  `scenes/main.scene.mdix` in the editor's project, and the editor opens that scene from then on.
+  **Load saved** asks, then goes back to it. **Copy text** puts the scene on the clipboard. Nothing is
+  saved by itself, and nothing is saved or loaded while playing.
 - **Play** runs the world's systems, which make the cubes bob and turn, and children move with
   their parent; **Edit** puts the world back as it was and holds still.
 - **Disable** (gap 6, 2026-12-11) hides the selected cube and everything below it from the viewport and
@@ -304,6 +308,44 @@ parent, spawned entities going while despawned ones return, the derived transfor
 and no others, a revived entity drawn where it was, roots despawned one after the other and a
 snapshot taken in another order, roots listed by slot, `new_id_of`, and a component that cannot be
 remapped for a live and for a revived entity.
+
+### `level.rs`
+
+**What it does:** `LevelFile`, the scene file as the editor knows it: its text, whether it could be
+read, and the writes and copies the host is asked for.
+
+**Decisions:**
+- The same arrangement as the shelf: the core does no I/O, keeps the text, and queues requests.
+  Loading needs no trip to the host.
+- A save writes the scene and then `project.mdix` naming it as the start scene, so the folder is a
+  project `mid_storage::ProjectRoot` can open. The scene goes first so that the project never names a
+  missing file. The editor does not read `project.mdix` back.
+- One scene, `scenes/main.scene.mdix`. Choosing among scenes waits for a file list and text entry.
+
+**Tests:** in the file.
+
+### `editor/scene_view.rs`
+
+**What it does:** the host's `load_scene` and `leave_scene_file`; saving, loading and copying; the
+**SCENE** view.
+
+**Decisions:**
+- A loaded scene replaces the world with a new one, so nothing of the old world is left behind. On an
+  error the world is as it was.
+- What a save writes is read back first, and not written unless it has as many entities. DixScript can
+  answer a text it does not like with success and no data, and this is the only saved copy.
+- A file that could not be read is not replaced without asking.
+- Nothing is saved while playing: the world then holds where play has moved things.
+- A scene with a component the registry does not know is not saved, since loading it would lose it.
+
+**Limits:**
+- In a release build on an x86-64 server, reading the text back and loading each took about 0.25 s for
+  1,000 cubes (528 KiB) and 2 s for 5,000 (2.6 MiB). The phone will be several times slower, and the
+  editor does not draw while it works. A scene that large is opened at start, before the first frame.
+- Android limits one clipboard write to under 1 MiB of its two-byte text, so **Copy text** fails for
+  large scenes, and the console says so.
+
+**Tests:** in the file.
 
 ### `prefabs.rs`
 
@@ -613,19 +655,22 @@ error, an unknown kind or a bad shape, or if a GPU session touched the backend.
 
 ### `apps/editor-android/prefab_files.h`
 
-**What it does:** where the prefab files are, reading them at start, writing and removing them, and
-the clipboard.
+**What it does:** where the prefab files and the project are, reading them at start, writing and
+removing them, and the clipboard.
 
 **Decisions:**
 - Android: `<internal data path>/prefabs`, private to the app, so no permission is needed. Desktop:
   `EDITOR_PREFABS`, or `./prefabs`.
 - A write goes to a temporary file, is synced and renamed over the old one.
+- The project is `<internal data path>/project` (desktop: `EDITOR_PROJECT`, or `./project`). A path in
+  it that is absolute or has a `..` part is refused here as well as in the core.
+- The console says how long the scene took to read at start.
 - POSIX calls, not `fopen`, which raylib wraps on Android.
 - raylib has no clipboard on Android, so the text goes through `ClipboardManager` by JNI.
 
 **Limits:**
-- Uninstalling the app deletes the prefabs. An update keeps them only if it is signed with the same
-  key (see "`.github/workflows/make-editor-key.yml`").
+- Uninstalling the app deletes the prefabs and the scene. An update keeps them only if it is signed
+  with the same key (see "`.github/workflows/make-editor-key.yml`").
 - Not run on a phone yet.
 
 **Tests:** the host self-test, on the desktop branch.
@@ -702,10 +747,12 @@ on GitHub.
 ### `scripts/editor_host_selftest.sh`
 
 **What it does:** builds raylib for the desktop, the Rust library with the CPU backend and the real
-host, runs the scripted session under Xvfb with Mesa's software renderer, and checks that eleven
+host, runs the scripted session under Xvfb with Mesa's software renderer, and checks that fourteen
 screenshots were written: the initial state, a hierarchy selection, the inspector, the console, 1000
-cubes, the 2D view, play mode, an orbited camera, and the three prefab screens. It gives each session a
-prefab directory with a good file and a broken one, and fails if the broken one changed. It runs the session twice, with raylib painting
+cubes, the 2D view, play mode, an orbited camera, the three prefab screens and the three scene screens.
+It gives each session a prefab directory with a good file and a broken one, and fails if the broken one
+changed, and an empty project directory, and fails if no project was saved there. The session saves the
+scene, adds a cube, loads the scene back, and opens a second editor on the saved file as a start does. It runs the session twice, with raylib painting
 (`shots/`) and with the CPU backend painting (`shots-cpu/`, `EDITOR_BACKEND=cpu`).
 
 **Decisions:** the screenshots are the review artifact. They show what the host actually drew, which
@@ -937,7 +984,7 @@ under wasm32 in node. Not run on CI or the phone, and the host self-test was not
 - A black band about 70 pixels high above the top bar on the A13 (the camera notch's row is not drawn). Portrait only, because
   raylib 6.0's Android backend ignores a configuration change.
 - Components for something other than cubes.
-- Scenes and project files.
+- More than one scene, new and rename, and a project's name and settings.
 - Nested prefabs, variants, overrides, and importing or exporting prefab files other than by the
   clipboard.
 - Rotation (a patch to raylib's Android backend, or a different native glue).

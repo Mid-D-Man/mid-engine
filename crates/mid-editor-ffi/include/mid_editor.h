@@ -97,11 +97,16 @@ void mid_editor_log(MidEditor *editor, const char *utf8, size_t len);
 enum {
     MID_REQUEST_WRITE = 1,  /* keep text in the prefab file, replacing what is there */
     MID_REQUEST_REMOVE = 2, /* delete the prefab file */
-    MID_REQUEST_COPY = 3    /* put text on the clipboard */
+    MID_REQUEST_COPY = 3,   /* put text on the clipboard */
+    MID_REQUEST_SAVE = 4    /* keep text in the project file, replacing what is there */
 };
 
-/* One thing the editor asks of its host. Both strings are UTF-8 with a NUL after the len bytes. file is a plain name, never a path, and is
- * empty for a copy; text is empty for a removal. */
+/* Where in the project folder the editor's scene is. At start, a host that has this file hands it to mid_editor_load_scene. */
+#define MID_EDITOR_SCENE_PATH "scenes/main.scene.mdix"
+
+/* One thing the editor asks of its host. Both strings are UTF-8 with a NUL after the len bytes. file is a plain name, never a path, except for
+ * a save, where it is a path relative to the project folder with '/' between parts that may not exist yet. It is empty for a copy; text is
+ * empty for a removal. */
 typedef struct MidRequest {
     int32_t kind;
     const char *file;
@@ -119,6 +124,11 @@ int32_t mid_editor_next_request(MidEditor *editor, MidRequest *out);
  * not: the console says why, and the editor never writes over that file. For a file the host itself cannot read, pass text = NULL, so that the
  * editor leaves it alone too. Reading .mdix needs the library built with mdix support; without it only JSON files are read. */
 int32_t mid_editor_load_prefab(MidEditor *editor, const char *file, size_t file_len, const char *text, size_t text_len);
+
+/* Hands the editor the scene file the host holds (MID_EDITOR_SCENE_PATH), at start; do not call it if there is none. Returns 1 if the world now
+ * shows it and 0 if not: the console says why, and the editor asks before writing over that file. For a file the host itself cannot read,
+ * pass text = NULL. Reading it needs the library built with mdix support. */
+int32_t mid_editor_load_scene(MidEditor *editor, const char *text, size_t text_len);
 
 /* How many panics were caught inside the library since the editor was
  * created. Nonzero means something is wrong and the log has the details. */
