@@ -40,8 +40,8 @@ pub struct SolverConfig {
 impl Default for SolverConfig {
     fn default() -> Self {
         Self {
-            velocity_iterations: 8,
-            substeps: 4,
+            velocity_iterations: 16,
+            substeps: 8,
             slop: 0.005,
             baumgarte: 0.25,
             max_correction_per_step: 0.15,

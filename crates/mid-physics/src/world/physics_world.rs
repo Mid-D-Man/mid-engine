@@ -337,13 +337,19 @@ impl PhysicsWorld {
                 for mf in &mut self.manifolds {
                     let ia = mf.body_a as usize;
                     let ib = mf.body_b as usize;
-                    let dp_a = self.bodies[ia].position - self.prev_positions[ia];
-                    let dp_b = self.bodies[ib].position - self.prev_positions[ib];
-                    let d_sep = (dp_b - dp_a).dot(mf.normal);
+                    let prev_a = self.prev_positions[ia];
+                    let prev_b = self.prev_positions[ib];
+                    let dp_a = self.bodies[ia].position - prev_a;
+                    let dp_b = self.bodies[ib].position - prev_b;
+                    let w_a = self.bodies[ia].angular_velocity;
+                    let w_b = self.bodies[ib].angular_velocity;
                     let cnt = mf.point_count as usize;
                     for cp in &mut mf.points[..cnt] {
-                        cp.point_a += dp_a;
-                        cp.point_b += dp_b;
+                        let da = dp_a + w_a.cross(cp.point_a - prev_a) * h;
+                        let db = dp_b + w_b.cross(cp.point_b - prev_b) * h;
+                        let d_sep = (db - da).dot(mf.normal);
+                        cp.point_a += da;
+                        cp.point_b += db;
                         cp.penetration = (cp.penetration - d_sep).max(0.0);
                     }
                 }
