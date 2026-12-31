@@ -2,7 +2,7 @@
 name        = "mid-cli"
 version     = "0.1.0"
 edition     = "2021"
-description = "The `mid` command line for Mid Engine: development-workflow commands with stable JSON output, built for scripts and AI. Standard library plus mid-reflect for JSON."
+description = "The `mid` command line for Mid Engine: development-workflow commands with stable JSON output, built for scripts and AI. Standard library plus mid-reflect for JSON and mid-storage for project files."
 publish     = false
 
 [lib]
@@ -13,8 +13,15 @@ path = "src/lib.rs"
 name = "mid"
 path = "src/main.rs"
 
+[features]
+default = []
+# `mid project check`, which reads .mdix files. Pulls in DixScript 1.0.0, which needs rustc 1.85.
+project = ["dep:mid-prefab", "mid-storage/dixscript", "mid-prefab/dixscript"]
+
 [dependencies]
 mid-reflect = { path = "../../crates/mid-reflect" }
+mid-storage = { path = "../../crates/mid-storage" }
+mid-prefab  = { path = "../../crates/mid-prefab", optional = true }
 
 # Standalone on purpose: its own workspace keeps the command line out of the
 # engine's workspace-wide builds and needs no change to the root Cargo.toml.

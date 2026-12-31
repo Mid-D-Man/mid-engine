@@ -110,7 +110,7 @@ A temporary folder for the tests.
 - Paths are case sensitive on Linux and Android and usually not on macOS or Windows.
 - `ProjectRoot::save` does not keep comments added by hand.
 - Reading has not been hardened against a file built to hang or to exhaust memory.
-- Nothing in the engine reads `project.mdix` yet: not the editor and not the `mid` command line.
+- The editor writes `project.mdix` and does not read it. `mid project check` reads it.
 
 ## CI and Workflows
 

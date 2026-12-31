@@ -6,6 +6,7 @@
 
 use mid_reflect::Value;
 use mid_storage::mdix::{read, DixValue};
+use mid_storage::StorageError;
 
 use crate::prefab::{Prefab, PrefabError};
 
@@ -41,7 +42,11 @@ fn from_dix(value: &DixValue) -> Value {
 /// The `@DATA` of a prefab or scene file as a [`Value`]. Reading is `mid_storage::mdix::read`, so a
 /// file that reaches outside its own text is refused.
 pub(crate) fn read_value(source: &str) -> Result<Value, PrefabError> {
-    let data = read(source).map_err(|e| PrefabError::Source(e.to_string()))?;
+    let data = read(source).map_err(|e| match e {
+        // Says "cannot read the file" itself.
+        StorageError::Source(why) => PrefabError::Source(why),
+        other => PrefabError::Source(other.to_string()),
+    })?;
     Ok(Value::Map(
         data.iter().map(|(k, v)| (k.clone(), from_dix(v))).collect(),
     ))
@@ -62,6 +67,14 @@ impl Prefab {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unreadable_file_is_said_to_be_one_once() {
+        let error = crate::Prefab::from_mdix("@DATA(\n  name = x y\n)\n")
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error.matches("cannot read the file").count(), 1, "{error}");
+    }
+
     use super::*;
     use crate::prefab::Node;
 

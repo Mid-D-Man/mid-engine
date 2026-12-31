@@ -18,6 +18,8 @@ pub mod check;
 pub mod deliver;
 pub mod docs_lint;
 pub mod doctor;
+pub mod new;
+pub mod project;
 pub mod test;
 
 /// `mid help`: the commands. `asked` is what the user typed, if anything.
@@ -32,7 +34,7 @@ pub fn help(asked: Option<&str>) -> Report {
             ("name", Value::from(*name)),
             ("summary", Value::from(*summary)),
         ]));
-        report = report.line(format!("  {name:<10} {summary}"));
+        report = report.line(format!("  {name:<13} {summary}"));
     }
     report = report.line("");
     report = report.line(

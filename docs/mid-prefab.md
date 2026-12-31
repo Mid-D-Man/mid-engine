@@ -211,6 +211,9 @@ the fuzz tests. It is built only for tests.
 - **A file with `@IMPORTS` read other files.** An import could name any path on the machine. Such a
   file is now refused, so a prefab that used one no longer loads.
 
+- **The reason a file could not be read began twice with "cannot read the file".** `read_value`
+  now passes DixScript's reason on alone.
+
 ### `capture.rs`
 - **Many things of one name were numbered in quadratic time.** Each search for a free id started
   again at `.001`.

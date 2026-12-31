@@ -2,7 +2,7 @@
 // NOTICE: Full documentation, design decisions, and fix history for this file
 // live in docs/mid-cli.md, section "lib.rs"
 // ============================================================================
-//! The `mid` command line: development-workflow commands with output a
+//! The `mid` command line: development-workflow and project commands with output a
 //! program can rely on. See `docs/mid-cli.md`.
 //!
 //! [`run`] takes the arguments, something that can run other programs, and a
@@ -66,6 +66,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("docs lint", "Check the documentation standard on changed files: NOTICE headers, doc sections, writing style"),
     ("apply", "Apply a delivery tarball with the mdix tool and verify every file is byte-identical"),
     ("deliver", "Build a delivery tarball from the files that differ from a base"),
+    ("new", "Make a project folder: project.mdix, an empty start scene and .gitignore"),
+    ("project check", "Load every scene and prefab of a project and report what does not (--features project)"),
     ("help", "List the commands"),
 ];
 
@@ -156,6 +158,16 @@ pub fn run(args: &[String], runner: &dyn Runner, env: &Env) -> RunResult {
                 EXIT_USAGE,
                 "usage",
                 "`mid docs` needs a subcommand: `lint`",
+            ),
+        },
+        "new" => cmds::new::run(tail, &repo_dir),
+        "project" => match tail.first().map(String::as_str) {
+            Some("check") => cmds::project::run(&tail[1..], &repo_dir),
+            _ => Report::error(
+                "project",
+                EXIT_USAGE,
+                "usage",
+                "`mid project` needs a subcommand: `check`",
             ),
         },
         "apply" => cmds::apply::run(tail, runner, env, &repo_dir),

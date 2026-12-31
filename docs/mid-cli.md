@@ -3,7 +3,7 @@
 ## Overview
 
 One binary, `mid`, so that the whole engine is usable from a terminal: the development workflow
-(check, test, documentation lint, delivering and applying changes) and, later, through a remote
+(check, test, documentation lint, delivering and applying changes), project files and, later, through a remote
 protocol, a running world (list entities, read and edit components, step the simulation).
 
 Two audiences, in this order: **scripts and AI**, then people. Every design choice favours output
@@ -15,7 +15,8 @@ need the remote protocol. The command line and an editor attached to a remote en
 two clients of that protocol (`docs/roadmap.md`, Decision 8). Both rely on `mid-reflect` to read and
 write a world by name, which keeps what the command line can do close to what the editor can do.
 
-**Status.** Phase 1 is built: `doctor`, `check`, `test`, `docs lint`, `apply` and `deliver`. The
+**Status.** Phase 1 is built: `doctor`, `check`, `test`, `docs lint`, `apply` and `deliver`. So are
+two project commands, `new` and `project check`. The
 world commands (phase 2 onward) are not built; the remote protocol (`docs/mid-remote.md`) and
 the ECS bridge they need are built (`docs/mid-ecs-reflect.md`).
 The crate lives in `tools/mid-cli` as its own workspace, so it adds nothing to the engine's root
@@ -41,9 +42,10 @@ removes a class of mistake and makes the next session cheaper.
    the full log). A tool that floods its caller gets truncated at the worst moment.
 5. **Self-describing.** `mid help` lists the commands; `mid help --json` lists them for a
    program.
-6. **Standard library plus `mid-reflect`.** Argument parsing is written by hand. JSON output uses
-   `mid-reflect`'s `Value`, so the crate has no external dependencies and does not carry a second
-   JSON writer.
+6. **No external dependencies unless asked for.** Argument parsing is written by hand. JSON output
+   uses `mid-reflect`'s `Value`, so there is no second JSON writer. `mid-storage`, for project
+   files, is standard library only. Reading `.mdix` needs DixScript, which is behind the `project`
+   feature.
 7. **No network unless the command says so.** None of the phase 1 commands touches one (`apply`
    runs `node`, which does not either).
 
@@ -57,13 +59,15 @@ removes a class of mistake and makes the next session cheaper.
 | `mid docs lint` | Checks the documentation standard on the files that changed | git | 1, built |
 | `mid apply <tarball>` | Applies a delivery tarball with the real mdix tool, then verifies every member is byte-identical in the repository | node, mdix | 1, built |
 | `mid deliver` | Builds a delivery tarball from the files that differ from a base | git, tar | 1, built |
+| `mid new <dir>` | Makes a project: `project.mdix`, an empty start scene, `.gitignore` | `mid-storage` | built |
+| `mid project check [dir]` | Loads every scene and prefab of the project that holds `dir` and reports what does not | a build with `--features project` | built |
 | `mid rpc call`, `mid rpc discover` | Raw calls to a running world | remote protocol | 2 |
 | `mid world start`, `entities`, `get`, `set`, `query`, `spawn`, `despawn`, `reparent`, `components`, `resources`, `schema`, `step` | The world commands; names follow the protocol's methods | remote protocol, reflection | 2 |
 | `mid world watch` | A stream of changes, as JSON lines | remote protocol, TCP | 3 |
 | `mid ci status`, `dispatch`, `results` | Reads and triggers workflow runs, and fetches the bench and test summaries they produce | a token, the network | 4 |
 | `mid bench [crate]` | Runs a bench locally and says plainly that real CI is the authoritative number | a toolchain | 4 |
-| `mid scene load`, `save`, `instantiate` | Scene operations | `mid-nodes`, reflection | 4 |
-| `mid new <template>` | Scaffolds a project, using `mdix-scaffold` | mdix | 4 |
+| `mid scene load`, `save`, `instantiate` | Scene operations on a running world | remote protocol | 4 |
+| `mid new --template <name>` | A project with more than the empty scene, using `mdix-scaffold` | mdix | 4 |
 | `mid explain <topic>` | Prints the relevant doc section for a crate or topic from `docs/` | nothing | 4 |
 
 ## Interface
@@ -80,10 +84,12 @@ removes a class of mistake and makes the next session cheaper.
 ## How it relates to what exists
 
 - **`mdix-scaffold`** is a Node tool (`node bin/mdix-scaffold.js generate ...`). `mid apply` calls
-  it rather than reimplementing it. DixScript-Rust needs Rust 1.80 or later, so the command line
-  does not depend on it, which keeps the binary buildable wherever the engine is.
+  it rather than reimplementing it. DixScript needs a newer Rust than the engine's floor, so a default
+  build does not depend on it, which keeps the binary buildable wherever the engine is.
 - **`mid-reflect`** gives the command line its `Value` and JSON writer. It is the only engine
   crate the phase 1 commands use.
+- **`mid-storage`** writes the files of `mid new`. With the `project` feature it and `mid-prefab`
+  read them.
 - **The remote protocol** (`mid-remote`, Decision 8, `docs/mid-remote.md`) is what `mid world`
   will speak. It is built; the `mid world` and `mid rpc` commands are not.
 - **AI skills.** The repositories carry skill files for assistants (`mdix-scaffold/ai/claude/`). A
@@ -352,10 +358,46 @@ and `target/` directories are **skipped**; everything else is delivered.
 
 **Tests:** `tests/deliver.rs` (11 tests, real temporary repositories and real `tar`).
 
+### `cmds/new.rs`
+
+**What it does:** `mid new <dir> [--name NAME] [--dry-run]`. It writes `project.mdix`,
+`scenes/main.scene.mdix` with nothing in it, and `.gitignore`. The name is the folder's unless
+`--name` says otherwise. `dir` is relative to `--repo` or the current folder.
+
+**Decisions:**
+- A folder that is a project is an error (exit 1). A scene file that is already there is kept, and
+  so is what `.gitignore` says.
+- The empty scene's text is written here, so that the command needs `mid-storage` only and builds on
+  Rust 1.75. A test in the `project` build compares it with `mid_prefab::Scene::to_mdix`.
+
+**Tests:** `tests/project.rs`.
+
+### `cmds/project.rs`
+
+**What it does:** `mid project check [dir] [--limit N]`. It finds the project that holds `dir`,
+reads `project.mdix`, then every `*.scene.mdix` and `*.prefab.mdix` under it, and reports counts and
+up to 20 problems. Exit 0 if there are none, 1 if there are, 3 if there is no project or the build
+has no `project` feature.
+
+**Decisions:**
+- `.mid/`, other hidden folders, `target/`, links to folders and projects inside the project are not
+  looked into.
+- A file whose name `mid_storage::ProjectPath` refuses is a problem: it could not be referred to on
+  every system.
+- A message is one line of at most 200 characters.
+
+**Limits:**
+- It checks the form of each file, not component names or values: those need the registry of the
+  game that wrote them.
+- Other `.mdix` files are not looked at.
+
+**Tests:** `tests/project.rs`. One runs the binary on unreadable files and checks that `--json` is
+still one line and nothing goes to stderr.
+
 ## Verification status
 
-- 92 tests pass on rustc 1.97.1: 18 unit, 9 basics, 22 apply, 11 deliver, 13 docs lint, 17
-  doctor, test and check with a scripted runner, and 2 that run real cargo.
+- 98 tests pass on rustc 1.101.0 and on 1.75.0, and 103 with `--features project` on 1.101.0:
+  the 92 of phase 1 and those of `tests/project.rs` (2026-12-31).
 - `clippy --no-deps --all-targets` and `rustfmt` are clean.
 - A real end-to-end run: `mid deliver` built a tarball of this change, and `mid apply` landed it on
   a fresh clone of `main` through the real mdix tool, with every member byte-identical.
@@ -368,7 +410,8 @@ and `target/` directories are **skipped**; everything else is delivered.
 ## CI and Workflows
 
 - `.github/workflows/mid-cli-test.yml` runs the formatting check, clippy and the tests on stable,
-  and the tests on Rust 1.75.0, from `tools/mid-cli`. Formatting and clippy do not fail the job,
+  both with and without `--features project`, and the tests on Rust 1.75.0 without it, from
+  `tools/mid-cli`. Formatting and clippy do not fail the job,
   as in the other crate workflows. A run starts on `workflow_dispatch`, or when a commit message
   or pull request title contains `--mid-cli` or `--mid-all`.
 

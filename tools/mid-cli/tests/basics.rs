@@ -35,6 +35,8 @@ fn help_lists_every_command() {
             "docs lint",
             "apply",
             "deliver",
+            "new",
+            "project check",
             "help"
         ]
     );
