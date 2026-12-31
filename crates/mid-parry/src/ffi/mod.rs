@@ -1,4 +1,4 @@
-// Added by Mid Engine (Apache-2.0): modular 3D f32 C-ABI boundary layer (FFI Step 1).
+// Added by Mid Engine (Apache-2.0): modular 3D f32 C-ABI boundary layer (FFI Step 2).
 //! Modular C-ABI boundary layer for `mid-parry` (3D `f32`).
 //!
 //! All exported functions follow the workspace FFI status convention:
@@ -14,13 +14,17 @@ use crate::math::{Pose, Vector};
 use mid_math::ffi::{CQuat, CVec3};
 use mid_math::Quat;
 
+pub mod point;
 pub mod queries;
 pub mod ray;
 pub mod shapes;
+pub mod sweep;
 
+pub use point::CPointProjection;
 pub use queries::CContact;
 pub use ray::{CRay3, CRayHit};
 pub use shapes::{CBall, CCapsule, CCone, CCuboid, CCylinder};
+pub use sweep::{CShapeCastHit, MidParryCastStatus};
 
 /// Status codes returned by `mid_parry_*` C-ABI functions.
 ///

@@ -25,13 +25,14 @@ pub mod world;
 pub use body::{integrate, PhysicsMaterial, RigidBody};
 pub use collision::{
     aabb_from_parry, aabb_to_parry, capsule_to_parry, collider_to_parry, generate_manifold,
-    obb_to_parry, parry_contact, parry_distance, parry_ray_cast, parry_world_aabb,
+    obb_to_parry, parry_cast_shapes, parry_contact, parry_distance, parry_intersects,
+    parry_project_point, parry_ray_cast, parry_world_aabb,
     sphere_to_parry, Collider, ColliderShape, ContactManifold, ContactPoint, ParryColliderShape,
     WorldObb, MAX_MANIFOLD_POINTS,
 };
 pub use math::{world_to_sim_origin, Real, SimScalar};
 pub use solver::{ContactSolver, PgsSolver, SolverConfig, TgsSoftSolver};
-pub use world::{PhysicsStats, PhysicsWorld};
+pub use world::{BodyHandle, PhysicsStats, PhysicsWorld};
 
 #[cfg(test)]
 mod tests {

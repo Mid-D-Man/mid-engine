@@ -6,4 +6,4 @@
 
 pub mod physics_world;
 
-pub use physics_world::{PhysicsStats, PhysicsWorld};
+pub use physics_world::{BodyHandle, PhysicsStats, PhysicsWorld};

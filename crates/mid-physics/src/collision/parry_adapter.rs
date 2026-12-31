@@ -8,13 +8,17 @@
 //!
 //! Boundary convention:
 //! - `mid-geom` remains the authoring, rendering, editor, and broadphase `AABB` crate.
-//! - `mid-parry` owns narrowphase contacts, distances, ray casts, and future BVH/manifold work.
+//! - `mid-parry` owns narrowphase contacts, distances, intersections, point projection,
+//!   ray casts, and linear shape casts (TOI).
 //! - `mid-physics` converts between them here without duplicating narrowphase geometry math.
 
 use mid_geom::{Capsule as GeomCapsule, Sphere as GeomSphere, AABB};
 use mid_math::{Pose3, Quat, Vec3};
 use mid_parry::bounding_volume::Aabb as ParryAabb;
-use mid_parry::query::{contact, distance, Contact, Ray, RayIntersection};
+use mid_parry::query::{
+    cast_shapes, contact, distance, intersection_test, Contact, PointProjection, Ray,
+    RayIntersection, ShapeCastHit, ShapeCastOptions,
+};
 use mid_parry::shape::{Ball, Capsule as ParryCapsule, Cuboid, Shape};
 
 use crate::collision::collider::{Collider, ColliderShape, WorldObb};
@@ -105,6 +109,23 @@ pub fn parry_world_aabb(collider: &Collider, body_pos: Vec3, body_rot: Quat) -> 
     aabb_from_parry(shape.as_shape().compute_aabb(&pose))
 }
 
+/// Tests whether two posed colliders intersect via `mid-parry`.
+#[inline]
+pub fn parry_intersects(
+    a: &Collider,
+    pos_a: Vec3,
+    rot_a: Quat,
+    b: &Collider,
+    pos_b: Vec3,
+    rot_b: Quat,
+) -> Option<bool> {
+    let (pose_a, shape_a) = collider_to_parry(a, pos_a, rot_a);
+    let (pose_b, shape_b) = collider_to_parry(b, pos_b, rot_b);
+    intersection_test(&pose_a, shape_a.as_shape(), &pose_b, shape_b.as_shape())
+        .ok()
+        .map(|r| r.intersecting)
+}
+
 /// Computes the minimum separating distance between two posed colliders via `mid-parry`.
 #[inline]
 pub fn parry_distance(
@@ -149,6 +170,19 @@ pub fn parry_contact(
     .flatten()
 }
 
+/// Projects a world-space point onto a posed collider via `mid-parry`.
+#[inline]
+pub fn parry_project_point(
+    collider: &Collider,
+    body_pos: Vec3,
+    body_rot: Quat,
+    point: Vec3,
+    solid: bool,
+) -> PointProjection {
+    let (pose, shape) = collider_to_parry(collider, body_pos, body_rot);
+    shape.as_shape().project_point(&pose, point, solid)
+}
+
 /// Casts a world-space ray against a posed collider via `mid-parry`.
 #[inline]
 pub fn parry_ray_cast(
@@ -165,6 +199,35 @@ pub fn parry_ray_cast(
     shape
         .as_shape()
         .cast_ray_and_get_normal(&pose, &ray, max_toi, solid)
+}
+
+/// Linearly sweeps two posed colliders via `mid-parry` to find time of impact.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn parry_cast_shapes(
+    a: &Collider,
+    pos_a: Vec3,
+    rot_a: Quat,
+    vel_a: Vec3,
+    b: &Collider,
+    pos_b: Vec3,
+    rot_b: Quat,
+    vel_b: Vec3,
+    options: ShapeCastOptions,
+) -> Option<ShapeCastHit> {
+    let (pose_a, shape_a) = collider_to_parry(a, pos_a, rot_a);
+    let (pose_b, shape_b) = collider_to_parry(b, pos_b, rot_b);
+    cast_shapes(
+        &pose_a,
+        vel_a,
+        shape_a.as_shape(),
+        &pose_b,
+        vel_b,
+        shape_b.as_shape(),
+        options,
+    )
+    .ok()
+    .flatten()
 }
 
 #[cfg(test)]
@@ -231,6 +294,50 @@ mod tests {
         .expect("overlapping spheres should produce contact");
         assert!(approx_eq(c.dist, -0.3, 1e-4));
         assert!(c.normal1.x > 0.99);
+    }
+
+    #[test]
+    fn parry_intersects_matches_overlap_and_separation() {
+        let b = Collider::box_half(Vec3::new(1.0, 1.0, 1.0));
+        let s = Collider::sphere(0.5);
+        assert_eq!(
+            parry_intersects(&b, Vec3::ZERO, Quat::IDENTITY, &s, Vec3::new(1.2, 0.0, 0.0), Quat::IDENTITY),
+            Some(true)
+        );
+        assert_eq!(
+            parry_intersects(&b, Vec3::ZERO, Quat::IDENTITY, &s, Vec3::new(3.0, 0.0, 0.0), Quat::IDENTITY),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn parry_project_point_finds_surface_and_interior() {
+        let b = Collider::box_half(Vec3::new(1.0, 2.0, 3.0));
+        let out = parry_project_point(&b, Vec3::ZERO, Quat::IDENTITY, Vec3::new(5.0, 0.0, 0.0), true);
+        assert!(!out.is_inside);
+        assert!(approx_eq(out.point.x, 1.0, 1e-4));
+
+        let inside = parry_project_point(&b, Vec3::ZERO, Quat::IDENTITY, Vec3::ZERO, true);
+        assert!(inside.is_inside);
+    }
+
+    #[test]
+    fn parry_cast_shapes_reports_time_of_impact() {
+        let s = Collider::sphere(1.0);
+        let b = Collider::box_half(Vec3::new(1.0, 2.0, 1.0));
+        let hit = parry_cast_shapes(
+            &s,
+            Vec3::ZERO,
+            Quat::IDENTITY,
+            Vec3::new(2.0, 0.0, 0.0),
+            &b,
+            Vec3::new(6.0, 0.0, 0.0),
+            Quat::IDENTITY,
+            Vec3::ZERO,
+            ShapeCastOptions::with_max_time_of_impact(10.0),
+        )
+        .expect("ball should hit box");
+        assert!(approx_eq(hit.time_of_impact, 2.0, 1e-3));
     }
 
     #[test]

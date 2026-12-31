@@ -12,6 +12,6 @@ pub use collider::{Collider, ColliderShape, WorldObb};
 pub use narrowphase::{generate_manifold, ContactManifold, ContactPoint, MAX_MANIFOLD_POINTS};
 pub use parry_adapter::{
     aabb_from_parry, aabb_to_parry, capsule_to_parry, collider_to_parry, obb_to_parry,
-    parry_contact, parry_distance, parry_ray_cast, parry_world_aabb, sphere_to_parry,
-    ParryColliderShape,
+    parry_cast_shapes, parry_contact, parry_distance, parry_intersects, parry_project_point,
+    parry_ray_cast, parry_world_aabb, sphere_to_parry, ParryColliderShape,
 };

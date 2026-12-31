@@ -5,7 +5,8 @@
 // crates/mid-physics/src/world/physics_world.rs
 //! Deterministic fixed-timestep [`PhysicsWorld`] wiring `mid-geom`'s
 //! [`DynamicBvh`], narrowphase manifold generation, real solver substeps,
-//! union-find sleep islands, and any [`ContactSolver`] (`TgsSoftSolver` or
+//! union-find sleep islands, generational [`BodyHandle`] tombstones,
+//! `mid-parry` spatial queries, and any [`ContactSolver`] (`TgsSoftSolver` or
 //! `PgsSolver`).
 //!
 //! Designed for zero steady-state allocations: BVH traversal stack, broadphase
@@ -13,13 +14,30 @@
 //! union-find buffers are reused across ticks.
 
 use mid_geom::{DynamicBvh, AABB};
-use mid_math::Vec3;
+use mid_math::{Quat, Vec3};
+use mid_parry::query::{PointProjection, RayIntersection, ShapeCastHit, ShapeCastOptions};
 
 use crate::body::{
     RigidBody, SLEEP_ANGULAR_SPEED_SQ, SLEEP_LINEAR_SPEED_SQ, SLEEP_TIME_THRESHOLD,
 };
-use crate::collision::{generate_manifold, Collider, ContactManifold};
+use crate::collision::{
+    generate_manifold, parry_cast_shapes, parry_project_point, parry_ray_cast, Collider,
+    ContactManifold,
+};
 use crate::solver::{ContactSolver, SolverConfig};
+
+const NULL_PROXY: u32 = u32::MAX;
+
+/// Generational handle identifying a body slot in [`PhysicsWorld`].
+///
+/// Survives removal of *other* bodies because removed slots become tombstones
+/// reused via a free-list (never swap-removed). Stale handles whose slot was
+/// removed or reused are rejected by matching `generation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct BodyHandle {
+    pub index: u32,
+    pub generation: u32,
+}
 
 /// Per-tick diagnostics exposed to `mid-editor` Play mode and CI benchmarks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +59,10 @@ pub struct PhysicsWorld {
     bodies: Vec<RigidBody>,
     colliders: Vec<Collider>,
     proxies: Vec<u32>,
+    active_proxies: Vec<u32>,
+    alive: Vec<bool>,
+    generations: Vec<u32>,
+    free_list: Vec<u32>,
     bvh_stack: Vec<u32>,
     candidate_pairs: Vec<(u32, u32)>,
     manifolds: Vec<ContactManifold>,
@@ -67,6 +89,10 @@ impl PhysicsWorld {
             bodies: Vec::new(),
             colliders: Vec::new(),
             proxies: Vec::new(),
+            active_proxies: Vec::new(),
+            alive: Vec::new(),
+            generations: Vec::new(),
+            free_list: Vec::new(),
             bvh_stack: Vec::with_capacity(64),
             candidate_pairs: Vec::with_capacity(128),
             manifolds: Vec::with_capacity(128),
@@ -83,6 +109,10 @@ impl PhysicsWorld {
         self.bodies.reserve(body_capacity);
         self.colliders.reserve(body_capacity);
         self.proxies.reserve(body_capacity);
+        self.active_proxies.reserve(body_capacity);
+        self.alive.reserve(body_capacity);
+        self.generations.reserve(body_capacity);
+        self.free_list.reserve(body_capacity);
         self.prev_positions.reserve(body_capacity);
         self.island_parent.reserve(body_capacity);
         self.island_rank.reserve(body_capacity);
@@ -126,11 +156,73 @@ impl PhysicsWorld {
         self.stats
     }
 
+    /// Returns the number of currently alive bodies (excluding removed tombstones).
+    pub fn alive_body_count(&self) -> usize {
+        self.active_proxies.len()
+    }
+
+    /// Returns `true` if `handle` refers to a currently alive body of the same generation.
+    #[inline]
+    pub fn is_alive(&self, handle: BodyHandle) -> bool {
+        let idx = handle.index as usize;
+        idx < self.alive.len()
+            && self.alive[idx]
+            && self.generations[idx] == handle.generation
+    }
+
+    /// Returns the live [`BodyHandle`] for a raw slot index, or `None` if dead or out of range.
+    #[inline]
+    pub fn handle_for_index(&self, index: u32) -> Option<BodyHandle> {
+        let idx = index as usize;
+        if idx < self.alive.len() && self.alive[idx] {
+            Some(BodyHandle {
+                index,
+                generation: self.generations[idx],
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Borrows the [`RigidBody`] referenced by `handle`, or `None` if stale.
+    #[inline]
+    pub fn get_body(&self, handle: BodyHandle) -> Option<&RigidBody> {
+        if self.is_alive(handle) {
+            Some(&self.bodies[handle.index as usize])
+        } else {
+            None
+        }
+    }
+
+    /// Mutably borrows the [`RigidBody`] referenced by `handle`, or `None` if stale.
+    #[inline]
+    pub fn get_body_mut(&mut self, handle: BodyHandle) -> Option<&mut RigidBody> {
+        if self.is_alive(handle) {
+            Some(&mut self.bodies[handle.index as usize])
+        } else {
+            None
+        }
+    }
+
+    /// Borrows the [`Collider`] referenced by `handle`, or `None` if stale.
+    #[inline]
+    pub fn get_collider(&self, handle: BodyHandle) -> Option<&Collider> {
+        if self.is_alive(handle) {
+            Some(&self.colliders[handle.index as usize])
+        } else {
+            None
+        }
+    }
+
     pub fn clear(&mut self) {
         self.bvh.clear();
         self.bodies.clear();
         self.colliders.clear();
         self.proxies.clear();
+        self.active_proxies.clear();
+        self.alive.clear();
+        self.generations.clear();
+        self.free_list.clear();
         self.candidate_pairs.clear();
         self.manifolds.clear();
         self.prev_positions.clear();
@@ -140,25 +232,249 @@ impl PhysicsWorld {
         self.stats = PhysicsStats::default();
     }
 
-    /// Inserts a body + collider pair and registers its dynamic BVH leaf.
-    pub fn add_body(&mut self, body: RigidBody, collider: Collider) -> u32 {
-        let id = self.bodies.len() as u32;
+    /// Inserts a body + collider pair and returns its generational [`BodyHandle`].
+    ///
+    /// Reuses a tombstone slot from `free_list` if one is available so slot
+    /// indices of surviving bodies never shift.
+    pub fn add_body_handle(&mut self, body: RigidBody, collider: Collider) -> BodyHandle {
         let aabb = collider.world_aabb(body.position, body.rotation);
-        let proxy = self.bvh.insert(aabb, id);
-        self.bodies.push(body);
-        self.colliders.push(collider);
-        self.proxies.push(proxy);
-        id
+        if let Some(id) = self.free_list.pop() {
+            let idx = id as usize;
+            let proxy = self.bvh.insert(aabb, id);
+            self.bodies[idx] = body;
+            self.colliders[idx] = collider;
+            self.proxies[idx] = proxy;
+            self.active_proxies.push(proxy);
+            self.alive[idx] = true;
+            BodyHandle {
+                index: id,
+                generation: self.generations[idx],
+            }
+        } else {
+            let id = self.bodies.len() as u32;
+            let proxy = self.bvh.insert(aabb, id);
+            self.bodies.push(body);
+            self.colliders.push(collider);
+            self.proxies.push(proxy);
+            self.active_proxies.push(proxy);
+            self.alive.push(true);
+            self.generations.push(0);
+            BodyHandle {
+                index: id,
+                generation: 0,
+            }
+        }
     }
 
-    /// Appends every body's fattened broadphase AABB for debug rendering.
+    /// Inserts a body + collider pair and registers its dynamic BVH leaf.
+    ///
+    /// Preserves the M1 `u32` slot-index return value used by `mid-editor` and tests.
+    pub fn add_body(&mut self, body: RigidBody, collider: Collider) -> u32 {
+        self.add_body_handle(body, collider).index
+    }
+
+    /// Removes a body identified by `handle`, leaving a tombstone so surviving
+    /// body indices remain stable. Returns `true` if the body was alive and removed.
+    pub fn remove_body(&mut self, handle: BodyHandle) -> bool {
+        if !self.is_alive(handle) {
+            return false;
+        }
+        let idx = handle.index as usize;
+        let proxy = self.proxies[idx];
+        if proxy != NULL_PROXY {
+            self.bvh.remove(proxy);
+            if let Some(pos) = self.active_proxies.iter().position(|&p| p == proxy) {
+                self.active_proxies.swap_remove(pos);
+            }
+            self.proxies[idx] = NULL_PROXY;
+        }
+        self.alive[idx] = false;
+        self.bodies[idx] = RigidBody::new_static(Vec3::ZERO);
+        self.generations[idx] = self.generations[idx].wrapping_add(1);
+        self.free_list.push(handle.index);
+        self.manifolds
+            .retain(|mf| mf.body_a != handle.index && mf.body_b != handle.index);
+        true
+    }
+
+    /// Appends every alive body's fattened broadphase AABB for debug rendering.
     pub fn collect_debug_aabbs(&self, out: &mut Vec<AABB>) {
         out.clear();
-        for &proxy in &self.proxies {
+        for &proxy in &self.active_proxies {
             if let Some(aabb) = self.bvh.fat_aabb(proxy) {
                 out.push(aabb);
             }
         }
+    }
+
+    /// Casts a world-space ray against all alive bodies via `mid-parry` and returns
+    /// the closest hit `(handle, intersection)`.
+    pub fn ray_cast(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_toi: f32,
+        solid: bool,
+    ) -> Option<(BodyHandle, RayIntersection)> {
+        if !origin.is_finite() || !dir.is_finite() || dir.length_sq() <= 1e-12 {
+            return None;
+        }
+        let mut best_toi = max_toi;
+        let mut best: Option<(BodyHandle, RayIntersection)> = None;
+        for i in 0..self.bodies.len() {
+            if !self.alive[i] {
+                continue;
+            }
+            let body = &self.bodies[i];
+            if let Some(hit) = parry_ray_cast(
+                &self.colliders[i],
+                body.position,
+                body.rotation,
+                origin,
+                dir,
+                best_toi,
+                solid,
+            ) {
+                if hit.time_of_impact < best_toi || best.is_none() {
+                    best_toi = hit.time_of_impact;
+                    best = Some((
+                        BodyHandle {
+                            index: i as u32,
+                            generation: self.generations[i],
+                        },
+                        hit,
+                    ));
+                }
+            }
+        }
+        best
+    }
+
+    /// Projects a world-space point onto every alive body via `mid-parry` and returns
+    /// the closest `(handle, projection)`.
+    pub fn project_point(&self, point: Vec3, solid: bool) -> Option<(BodyHandle, PointProjection)> {
+        if !point.is_finite() {
+            return None;
+        }
+        let mut best_dist_sq = f32::INFINITY;
+        let mut best: Option<(BodyHandle, PointProjection)> = None;
+        for i in 0..self.bodies.len() {
+            if !self.alive[i] {
+                continue;
+            }
+            let body = &self.bodies[i];
+            let proj = parry_project_point(
+                &self.colliders[i],
+                body.position,
+                body.rotation,
+                point,
+                solid,
+            );
+            let dist_sq = (proj.point - point).length_sq();
+            if dist_sq < best_dist_sq || best.is_none() {
+                best_dist_sq = dist_sq;
+                best = Some((
+                    BodyHandle {
+                        index: i as u32,
+                        generation: self.generations[i],
+                    },
+                    proj,
+                ));
+            }
+        }
+        best
+    }
+
+    /// Linearly sweeps `collider` along `vel` against all alive bodies via `mid-parry`
+    /// and returns the earliest `(handle, hit)`.
+    pub fn shape_cast(
+        &self,
+        collider: &Collider,
+        pos: Vec3,
+        rot: Quat,
+        vel: Vec3,
+        options: ShapeCastOptions,
+    ) -> Option<(BodyHandle, ShapeCastHit)> {
+        let swept_bounds = if options.max_time_of_impact.is_finite()
+            && options.max_time_of_impact >= 0.0
+            && options.max_time_of_impact <= 1.0e6
+            && vel.is_finite()
+        {
+            let start = collider.world_aabb(pos, rot);
+            let disp = vel * options.max_time_of_impact;
+            let end_min = start.min + disp;
+            let end_max = start.max + disp;
+            let pad = options.target_distance.max(0.0);
+            Some(AABB::new(
+                Vec3::new(
+                    start.min.x.min(end_min.x) - pad,
+                    start.min.y.min(end_min.y) - pad,
+                    start.min.z.min(end_min.z) - pad,
+                ),
+                Vec3::new(
+                    start.max.x.max(end_max.x) + pad,
+                    start.max.y.max(end_max.y) + pad,
+                    start.max.z.max(end_max.z) + pad,
+                ),
+            ))
+        } else {
+            None
+        };
+
+        let mut best_toi = options.max_time_of_impact;
+        let mut best: Option<(BodyHandle, ShapeCastHit)> = None;
+        for i in 0..self.bodies.len() {
+            if !self.alive[i] {
+                continue;
+            }
+            if let Some(ref region) = swept_bounds {
+                if let Some(fat) = self.bvh.fat_aabb(self.proxies[i]) {
+                    if !fat.intersects_aabb(region) {
+                        continue;
+                    }
+                }
+            }
+            let body = &self.bodies[i];
+            let local_opts = ShapeCastOptions {
+                max_time_of_impact: best_toi,
+                ..options
+            };
+            if let Some(hit) = parry_cast_shapes(
+                collider,
+                pos,
+                rot,
+                vel,
+                &self.colliders[i],
+                body.position,
+                body.rotation,
+                Vec3::ZERO,
+                local_opts,
+            ) {
+                if hit.time_of_impact < best_toi || best.is_none() {
+                    best_toi = hit.time_of_impact;
+                    best = Some((
+                        BodyHandle {
+                            index: i as u32,
+                            generation: self.generations[i],
+                        },
+                        hit,
+                    ));
+                }
+            }
+        }
+        best
+    }
+
+    /// Queries all alive body handles whose fattened broadphase AABBs overlap `region`.
+    pub fn query_aabb<F>(&self, region: &AABB, stack: &mut Vec<u32>, mut visitor: F)
+    where
+        F: FnMut(BodyHandle),
+    {
+        self.bvh.query_aabb(region, stack, |user_id| {
+            if let Some(handle) = self.handle_for_index(user_id) {
+                visitor(handle);
+            }
+        });
     }
 
     #[inline]
@@ -173,6 +489,9 @@ impl PhysicsWorld {
 
     #[inline]
     fn union_dynamic(&mut self, a: u32, b: u32) {
+        if !self.alive[a as usize] || !self.alive[b as usize] {
+            return;
+        }
         if self.bodies[a as usize].is_static() || self.bodies[b as usize].is_static() {
             return;
         }
@@ -231,6 +550,9 @@ impl PhysicsWorld {
         // 1. BVH leaf updates.
         let mut reinsertions: u32 = 0;
         for i in 0..n_bodies {
+            if !self.alive[i] {
+                continue;
+            }
             let body = &self.bodies[i];
             if body.is_static() || body.sleeping {
                 continue;
@@ -242,15 +564,21 @@ impl PhysicsWorld {
             }
         }
 
-        // 2. Broadphase canonical overlap pairs `(a < b)`.
-        self.bvh
-            .compute_overlap_pairs(&self.proxies, &mut self.bvh_stack, &mut self.candidate_pairs);
+        // 2. Broadphase canonical overlap pairs `(a < b)` over live proxies only.
+        self.bvh.compute_overlap_pairs(
+            &self.active_proxies,
+            &mut self.bvh_stack,
+            &mut self.candidate_pairs,
+        );
 
         // 3. Narrowphase manifold generation.
         self.manifolds.clear();
         for &(a_id, b_id) in &self.candidate_pairs {
             let ia = a_id as usize;
             let ib = b_id as usize;
+            if !self.alive[ia] || !self.alive[ib] {
+                continue;
+            }
             let body_a = &self.bodies[ia];
             let body_b = &self.bodies[ib];
             if body_a.is_static() && body_b.is_static() {
@@ -284,6 +612,9 @@ impl PhysicsWorld {
         self.island_min_timer.clear();
         self.island_min_timer.resize(n_bodies, f32::INFINITY);
         for i in 0..n_bodies {
+            if !self.alive[i] {
+                continue;
+            }
             let b = &self.bodies[i];
             if b.is_static() {
                 continue;
@@ -299,7 +630,7 @@ impl PhysicsWorld {
             }
         }
         for i in 0..n_bodies {
-            if self.bodies[i].is_static() {
+            if !self.alive[i] || self.bodies[i].is_static() {
                 continue;
             }
             let root = Self::find_root(&mut self.island_parent, i as u32) as usize;
@@ -314,8 +645,10 @@ impl PhysicsWorld {
         self.prev_positions.resize(n_bodies, Vec3::ZERO);
 
         for sub in 0..substeps {
-            for body in &mut self.bodies {
-                body.integrate_velocity(self.gravity, h);
+            for i in 0..n_bodies {
+                if self.alive[i] {
+                    self.bodies[i].integrate_velocity(self.gravity, h);
+                }
             }
             for i in 0..n_bodies {
                 self.prev_positions[i] = self.bodies[i].position;
@@ -328,8 +661,10 @@ impl PhysicsWorld {
                 sub == 0,
                 true,
             );
-            for body in &mut self.bodies {
-                body.integrate_position(h);
+            for i in 0..n_bodies {
+                if self.alive[i] {
+                    self.bodies[i].integrate_position(h);
+                }
             }
             // Refresh contact penetrations & contact arms between substeps so
             // TGS Soft actually integrates against updated geometry.
@@ -372,7 +707,11 @@ impl PhysicsWorld {
 
         // 7. Island-synchronized sleep update: every dynamic body in a connected
         //    component sleeps together once ALL members have been calm long enough.
-        for body in &mut self.bodies {
+        for i in 0..n_bodies {
+            if !self.alive[i] {
+                continue;
+            }
+            let body = &mut self.bodies[i];
             if body.is_static() || body.sleeping {
                 continue;
             }
@@ -388,6 +727,9 @@ impl PhysicsWorld {
         self.island_min_timer.clear();
         self.island_min_timer.resize(n_bodies, f32::INFINITY);
         for i in 0..n_bodies {
+            if !self.alive[i] {
+                continue;
+            }
             let b = &self.bodies[i];
             if b.is_static() {
                 continue;
@@ -399,9 +741,14 @@ impl PhysicsWorld {
             }
         }
 
+        let mut alive_count: u32 = 0;
         let mut active: u32 = 0;
         let mut sleeping: u32 = 0;
         for i in 0..n_bodies {
+            if !self.alive[i] {
+                continue;
+            }
+            alive_count += 1;
             if self.bodies[i].is_static() {
                 continue;
             }
@@ -419,7 +766,7 @@ impl PhysicsWorld {
         }
 
         self.stats = PhysicsStats {
-            body_count: n_bodies as u32,
+            body_count: alive_count,
             active_bodies: active,
             sleeping_bodies: sleeping,
             candidate_pairs: self.candidate_pairs.len() as u32,

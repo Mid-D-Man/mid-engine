@@ -1,11 +1,11 @@
 // crates/mid-parry/tests/ffi_header.rs
-// Added by Mid Engine (Apache-2.0): verifies ffi-smoke-test/mid_parry.h matches src/ffi/*.rs (FFI Step 1).
+// Added by Mid Engine (Apache-2.0): verifies ffi-smoke-test/mid_parry.h matches src/ffi/*.rs (FFI Step 2).
 //! Ensures the hand-written C header matches every exported `mid_parry_*` symbol,
 //! argument count, and `MID_PARRY_*` status constant in `src/ffi/`.
 
 use std::collections::BTreeMap;
 
-use mid_parry::ffi::MidParryStatus;
+use mid_parry::ffi::{MidParryCastStatus, MidParryStatus};
 
 const HEADER: &str = include_str!("../ffi-smoke-test/mid_parry.h");
 const SOURCES: &[(&str, &str)] = &[
@@ -13,6 +13,8 @@ const SOURCES: &[(&str, &str)] = &[
     ("shapes.rs", include_str!("../src/ffi/shapes.rs")),
     ("ray.rs", include_str!("../src/ffi/ray.rs")),
     ("queries.rs", include_str!("../src/ffi/queries.rs")),
+    ("point.rs", include_str!("../src/ffi/point.rs")),
+    ("sweep.rs", include_str!("../src/ffi/sweep.rs")),
 ];
 
 fn arg_count(args: &str) -> usize {
@@ -96,7 +98,7 @@ fn header_declares_exact_exported_functions() {
     let extra: Vec<_> = header.keys().filter(|k| !rust.contains_key(*k)).collect();
     assert!(missing.is_empty(), "exported by Rust but missing in mid_parry.h: {missing:?}");
     assert!(extra.is_empty(), "declared in mid_parry.h but not exported by Rust: {extra:?}");
-    assert_eq!(rust.len(), 16, "expected 16 Step 1 FFI exports, found {}", rust.len());
+    assert_eq!(rust.len(), 31, "expected 31 Step 2 FFI exports, found {}", rust.len());
 }
 
 #[test]
@@ -131,7 +133,41 @@ fn status_codes_match_enum() {
     }
     let defined = HEADER
         .lines()
-        .filter(|l| l.starts_with("#define MID_PARRY_") && !l.contains("MID_PARRY_H"))
+        .filter(|l| {
+            l.starts_with("#define MID_PARRY_")
+                && !l.contains("MID_PARRY_H")
+                && !l.starts_with("#define MID_PARRY_CAST_")
+        })
+        .count();
+    assert_eq!(defined, table.len());
+}
+
+#[test]
+fn cast_status_codes_match_enum() {
+    let table = [
+        ("MID_PARRY_CAST_OUT_OF_ITERATIONS", MidParryCastStatus::OutOfIterations as i32),
+        ("MID_PARRY_CAST_CONVERGED", MidParryCastStatus::Converged as i32),
+        ("MID_PARRY_CAST_FAILED", MidParryCastStatus::Failed as i32),
+        (
+            "MID_PARRY_CAST_PENETRATING_OR_WITHIN_TARGET",
+            MidParryCastStatus::PenetratingOrWithinTargetDist as i32,
+        ),
+    ];
+    for (name, want) in table {
+        let line = HEADER
+            .lines()
+            .find(|l| l.starts_with("#define ") && l.split_whitespace().nth(1) == Some(name))
+            .unwrap_or_else(|| panic!("{name} is not defined in mid_parry.h"));
+        let value: i32 = line
+            .split_whitespace()
+            .nth(2)
+            .and_then(|v| v.parse().ok())
+            .unwrap_or_else(|| panic!("{name} has no numeric value: {line}"));
+        assert_eq!(value, want, "{name}");
+    }
+    let defined = HEADER
+        .lines()
+        .filter(|l| l.starts_with("#define MID_PARRY_CAST_"))
         .count();
     assert_eq!(defined, table.len());
 }
