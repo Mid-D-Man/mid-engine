@@ -59,7 +59,7 @@ jobs:
         run: rustc --version && cargo --version && git --version && tar --version | head -1
 
       - name: Cache cargo registry
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index/
@@ -74,11 +74,19 @@ jobs:
         continue-on-error: true
 
       - name: Clippy
-        run: cargo clippy --no-deps --all-targets -- -D warnings
+        run: |
+          cargo clippy --no-deps --all-targets -- -D warnings
+          cargo clippy --no-deps --all-targets --features project -- -D warnings
         continue-on-error: true
 
       - name: Tests
         run: cargo test --no-fail-fast
+
+      # `mid project check` reads .mdix, which needs DixScript and so a newer
+      # Rust than the msrv job below has.
+      - name: Tests with the project commands
+        if: success() || failure()
+        run: cargo test --no-fail-fast --features project
 
   # The workspace floor: the command line promises to build and pass here.
   msrv:
@@ -99,7 +107,7 @@ jobs:
         run: rustc --version && cargo --version
 
       - name: Cache cargo registry
-        uses: actions/cache@v3
+        uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index/
