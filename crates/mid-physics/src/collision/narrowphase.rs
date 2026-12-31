@@ -458,10 +458,14 @@ fn clip_polygon_against_plane(
     let mut out_len = 0usize;
     let mut prev = input[input.len() - 1];
     let mut prev_dist = (prev.point - plane_point).dot(inward_normal);
+    // Small outward tolerance prevents floating-point jitter on flush coplanar
+    // edges (e.g. aligned stacked boxes) from clipping corners and mutating
+    // their feature IDs, which would otherwise miss the warm-start cache.
+    const CLIP_EPS: f32 = 1e-4;
     for &curr in input {
         let curr_dist = (curr.point - plane_point).dot(inward_normal);
-        let prev_in = prev_dist >= 0.0;
-        let curr_in = curr_dist >= 0.0;
+        let prev_in = prev_dist >= -CLIP_EPS;
+        let curr_in = curr_dist >= -CLIP_EPS;
         if prev_in && curr_in {
             if out_len < 8 {
                 output[out_len] = curr;

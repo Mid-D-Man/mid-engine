@@ -4,13 +4,17 @@
 // ============================================================================
 //! Shared configuration and trait interface for deterministic contact solvers.
 
+use mid_math::Vec3;
+
 use crate::body::RigidBody;
 use crate::collision::ContactManifold;
 
-/// Cached impulse entry keyed deterministically by `(body_a, body_b, feature_id)`.
+/// Cached impulse entry keyed deterministically by `(body_a, body_b, feature_id)`
+/// with last world-space `point_a` for spatial warm-start fallback across face/edge flips.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct CachedImpulse {
     pub key: (u32, u32, u32),
+    pub point_a: Vec3,
     pub jn: f32,
     pub jt1: f32,
     pub jt2: f32,
@@ -40,7 +44,7 @@ pub struct SolverConfig {
 impl Default for SolverConfig {
     fn default() -> Self {
         Self {
-            velocity_iterations: 24,
+            velocity_iterations: 16,
             substeps: 8,
             slop: 0.005,
             baumgarte: 0.25,

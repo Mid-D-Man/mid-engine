@@ -124,16 +124,32 @@ pub(crate) fn apply_positional_correction(
 }
 
 /// Deterministic lookup in a sorted `CachedImpulse` slice (no `HashMap`).
+/// Matches exact `(body_a, body_b, feature_id)` first; on a miss (e.g. a SAT
+/// reference-face flip `A <-> B` or edge clip on a resting contact), falls back
+/// to the closest cached contact for the same `(body_a, body_b)` within 4 cm.
 #[inline]
 pub(crate) fn lookup_cached_impulse(
     cache: &[crate::solver::traits::CachedImpulse],
     key: (u32, u32, u32),
+    point_a: Vec3,
 ) -> (f32, f32, f32) {
-    match cache.binary_search_by_key(&key, |entry| entry.key) {
-        Ok(idx) => {
-            let e = cache[idx];
-            (e.jn, e.jt1, e.jt2)
-        }
-        Err(_) => (0.0, 0.0, 0.0),
+    if let Ok(idx) = cache.binary_search_by_key(&key, |entry| entry.key) {
+        let e = cache[idx];
+        return (e.jn, e.jt1, e.jt2);
     }
+    const SPATIAL_MATCH_SQ: f32 = 0.04 * 0.04;
+    let start = cache.partition_point(|e| (e.key.0, e.key.1) < (key.0, key.1));
+    let mut best_d2 = SPATIAL_MATCH_SQ;
+    let mut best: Option<(f32, f32, f32)> = None;
+    for e in &cache[start..] {
+        if e.key.0 != key.0 || e.key.1 != key.1 {
+            break;
+        }
+        let d2 = (e.point_a - point_a).length_sq();
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best = Some((e.jn, e.jt1, e.jt2));
+        }
+    }
+    best.unwrap_or((0.0, 0.0, 0.0))
 }

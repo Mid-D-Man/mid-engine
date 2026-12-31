@@ -97,7 +97,7 @@ impl ContactSolver for PgsSolver {
                     };
                 }
                 let key = (mf.body_a, mf.body_b, cp.feature_id);
-                let (wj_n, wj_t1, wj_t2) = lookup_cached_impulse(&self.prev_cache, key);
+                let (wj_n, wj_t1, wj_t2) = lookup_cached_impulse(&self.prev_cache, key, cp.point_a);
                 if apply_bias && wj_n > 0.0 && self.restitution_bias[slot] == 0.0 {
                     self.normal_impulses[slot] = wj_n;
                     self.tangent1_impulses[slot] = wj_t1;
@@ -174,6 +174,7 @@ impl ContactSolver for PgsSolver {
                     if jn > 0.0 && self.restitution_bias[slot] == 0.0 {
                         self.curr_cache.push(CachedImpulse {
                             key: (mf.body_a, mf.body_b, cp.feature_id),
+                            point_a: cp.point_a,
                             jn,
                             jt1: self.tangent1_impulses[slot],
                             jt2: self.tangent2_impulses[slot],

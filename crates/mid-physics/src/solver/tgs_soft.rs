@@ -2,8 +2,9 @@
 // NOTICE: Full documentation, design decisions, and fix history for this file
 // live in docs/mid-physics.md, section "solver/tgs_soft.rs"
 // ============================================================================
-//! Substepped soft-constraint Temporal Gauss-Seidel (TGS Soft) contact solver
-//! with pre-solve restitution capture and deterministic feature-ID warm starting.
+//! Substepped soft-constraint (TGS Soft / Box2D v3 style) contact solver
+//! with pre-solve restitution capture, deterministic feature-ID + spatial
+//! warm starting, and separated normal/friction symmetric Gauss-Seidel sweeps.
 //!
 //! `PhysicsWorld::step` queries [`ContactSolver::requested_substeps`] and calls
 //! [`ContactSolver::solve_velocities_step`] once per real substep `h = dt / N`,
@@ -29,6 +30,7 @@ pub struct TgsSoftSolver {
     prev_cache: Vec<CachedImpulse>,
     curr_cache: Vec<CachedImpulse>,
     manifold_offsets: Vec<usize>,
+    sweep_parity: u32,
 }
 
 impl TgsSoftSolver {
@@ -49,6 +51,7 @@ impl ContactSolver for TgsSoftSolver {
     fn reset_cache(&mut self) {
         self.prev_cache.clear();
         self.curr_cache.clear();
+        self.sweep_parity = 0;
     }
 
     fn solve_velocities(
@@ -86,7 +89,8 @@ impl ContactSolver for TgsSoftSolver {
             self.restitution_bias.resize(total_pts, 0.0);
         }
 
-        // Pre-pass: capture restitution ONCE per tick and warm-start resting contacts.
+        // Pre-pass: record manifold slot offsets, capture restitution ONCE per tick,
+        // and warm-start resting contacts via exact feature-ID + spatial fallback.
         self.manifold_offsets.clear();
         self.manifold_offsets.reserve(manifolds.len());
         let mut slot = 0usize;
@@ -114,7 +118,8 @@ impl ContactSolver for TgsSoftSolver {
                     };
                 }
                 let key = (mf.body_a, mf.body_b, cp.feature_id);
-                let (wj_n, wj_t1, wj_t2) = lookup_cached_impulse(&self.prev_cache, key);
+                let (wj_n, wj_t1, wj_t2) =
+                    lookup_cached_impulse(&self.prev_cache, key, cp.point_a);
                 if apply_bias && wj_n > 0.0 && self.restitution_bias[slot] == 0.0 {
                     self.normal_impulses[slot] = wj_n;
                     self.tangent1_impulses[slot] = wj_t1;
@@ -144,35 +149,40 @@ impl ContactSolver for TgsSoftSolver {
             1
         };
 
+        let mf_len = manifolds.len();
+        let parity = self.sweep_parity as usize;
         for iter in 0..inner_iters {
-            let reverse = (iter & 1) == 1;
-            for step in 0..manifolds.len() {
-                let mi = if reverse {
-                    manifolds.len() - 1 - step
-                } else {
-                    step
-                };
+            let iter_u = iter as usize;
+            let rev_m = (iter_u & 1) == 1;
+            let rev_c = ((iter_u + parity) & 1) == 1;
+
+            // Pass A: solve ALL normal constraints first so corner 0 never induces
+            // an unbalanced intermediate tilt that triggers fake tangential friction.
+            for step in 0..mf_len {
+                let mi = if rev_m { mf_len - 1 - step } else { step };
                 let mf = &manifolds[mi];
-                let mut slot = self.manifold_offsets[mi];
                 let ia = mf.body_a as usize;
                 let ib = mf.body_b as usize;
                 if bodies[ia].is_static() && bodies[ib].is_static() {
                     continue;
                 }
+                let base_slot = self.manifold_offsets[mi];
                 let n = mf.normal;
-                let (t1, t2) = tangent_basis(n);
-                for cp in mf.active_points() {
+                let cnt = mf.point_count as usize;
+                for ci in 0..cnt {
+                    let k = if rev_c { cnt - 1 - ci } else { ci };
+                    let cp = &mf.points[k];
+                    let slot = base_slot + k;
+                    let rest_b = self.restitution_bias[slot];
+                    // Never let the zero-bias relaxation pass damp an active bounce.
+                    if !apply_bias && rest_b < 0.0 {
+                        continue;
+                    }
                     let r_a = cp.point_a - bodies[ia].position;
                     let r_b = cp.point_b - bodies[ib].position;
                     let rel_v =
                         bodies[ib].velocity_at_offset(r_b) - bodies[ia].velocity_at_offset(r_a);
                     let vn = rel_v.dot(n);
-                    let rest_b = self.restitution_bias[slot];
-                    // Never let the zero-bias relaxation pass damp an active bounce.
-                    if !apply_bias && rest_b < 0.0 {
-                        slot += 1;
-                        continue;
-                    }
                     let eff_n = effective_mass(&bodies[ia], &bodies[ib], r_a, r_b, n);
                     let old_jn = self.normal_impulses[slot];
 
@@ -192,8 +202,32 @@ impl ContactSolver for TgsSoftSolver {
                     let delta_jn = new_jn - old_jn;
                     self.normal_impulses[slot] = new_jn;
                     apply_pair_impulse(bodies, ia, ib, n * delta_jn, r_a, r_b);
+                }
+            }
 
-                    let max_jt = mf.friction * new_jn;
+            // Pass B: solve Coulomb tangent friction against the balanced normal impulses.
+            for step in 0..mf_len {
+                let mi = if rev_m { mf_len - 1 - step } else { step };
+                let mf = &manifolds[mi];
+                let ia = mf.body_a as usize;
+                let ib = mf.body_b as usize;
+                if bodies[ia].is_static() && bodies[ib].is_static() {
+                    continue;
+                }
+                let base_slot = self.manifold_offsets[mi];
+                let n = mf.normal;
+                let (t1, t2) = tangent_basis(n);
+                let cnt = mf.point_count as usize;
+                for ci in 0..cnt {
+                    let k = if rev_c { cnt - 1 - ci } else { ci };
+                    let cp = &mf.points[k];
+                    let slot = base_slot + k;
+                    if !apply_bias && self.restitution_bias[slot] < 0.0 {
+                        continue;
+                    }
+                    let r_a = cp.point_a - bodies[ia].position;
+                    let r_b = cp.point_b - bodies[ib].position;
+                    let max_jt = mf.friction * self.normal_impulses[slot];
                     let rel_v_after =
                         bodies[ib].velocity_at_offset(r_b) - bodies[ia].velocity_at_offset(r_a);
                     let eff_t1 = effective_mass(&bodies[ia], &bodies[ib], r_a, r_b, t1);
@@ -207,14 +241,13 @@ impl ContactSolver for TgsSoftSolver {
                     let new_t2 = (old_t2 - rel_v_after.dot(t2) * eff_t2).clamp(-max_jt, max_jt);
                     self.tangent2_impulses[slot] = new_t2;
                     apply_pair_impulse(bodies, ia, ib, t2 * (new_t2 - old_t2), r_a, r_b);
-
-                    slot += 1;
                 }
             }
         }
 
         // Persist sorted impulse cache for warm starting next substep/frame.
         if apply_bias {
+            self.sweep_parity = self.sweep_parity.wrapping_add(1);
             self.curr_cache.clear();
             let mut slot = 0usize;
             for mf in manifolds {
@@ -223,6 +256,7 @@ impl ContactSolver for TgsSoftSolver {
                     if jn > 0.0 && self.restitution_bias[slot] == 0.0 {
                         self.curr_cache.push(CachedImpulse {
                             key: (mf.body_a, mf.body_b, cp.feature_id),
+                            point_a: cp.point_a,
                             jn,
                             jt1: self.tangent1_impulses[slot],
                             jt2: self.tangent2_impulses[slot],
