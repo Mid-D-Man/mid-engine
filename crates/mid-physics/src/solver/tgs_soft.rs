@@ -28,6 +28,7 @@ pub struct TgsSoftSolver {
     restitution_bias: Vec<f32>,
     prev_cache: Vec<CachedImpulse>,
     curr_cache: Vec<CachedImpulse>,
+    manifold_offsets: Vec<usize>,
 }
 
 impl TgsSoftSolver {
@@ -86,8 +87,11 @@ impl ContactSolver for TgsSoftSolver {
         }
 
         // Pre-pass: capture restitution ONCE per tick and warm-start resting contacts.
+        self.manifold_offsets.clear();
+        self.manifold_offsets.reserve(manifolds.len());
         let mut slot = 0usize;
         for mf in manifolds {
+            self.manifold_offsets.push(slot);
             let ia = mf.body_a as usize;
             let ib = mf.body_b as usize;
             if bodies[ia].is_static() && bodies[ib].is_static() {
@@ -140,13 +144,19 @@ impl ContactSolver for TgsSoftSolver {
             1
         };
 
-        for _ in 0..inner_iters {
-            let mut slot = 0usize;
-            for mf in manifolds {
+        for iter in 0..inner_iters {
+            let reverse = (iter & 1) == 1;
+            for step in 0..manifolds.len() {
+                let mi = if reverse {
+                    manifolds.len() - 1 - step
+                } else {
+                    step
+                };
+                let mf = &manifolds[mi];
+                let mut slot = self.manifold_offsets[mi];
                 let ia = mf.body_a as usize;
                 let ib = mf.body_b as usize;
                 if bodies[ia].is_static() && bodies[ib].is_static() {
-                    slot += mf.point_count as usize;
                     continue;
                 }
                 let n = mf.normal;
