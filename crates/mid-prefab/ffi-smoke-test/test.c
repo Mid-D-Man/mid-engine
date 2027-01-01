@@ -27,6 +27,58 @@ static char *mdix_of(const MidEcsWorld *world, const char *name) {
     return text;
 }
 
+// A prefab nested in another, then an instance changed, applied, reverted,
+// saved as a variant and unpacked.
+static void linked_prefabs(void) {
+    char err[256] = "";
+    char buf[1024];
+    char id[33];
+    MidEcsWorld *world = mid_ecs_world_new();
+    uint64_t gun = mid_ecs_world_spawn(world);
+    uint64_t barrel = mid_ecs_world_spawn(world);
+    uint64_t tank = mid_ecs_world_spawn(world);
+    mid_ecs_world_set_parent(world, barrel, gun);
+    mid_name_set(world, gun, "Gun");
+    mid_name_set(world, barrel, "Barrel");
+    mid_name_set(world, tank, "Tank");
+
+    uint64_t placed = 0, root = 0, muzzle = 0;
+    CHECK(mid_prefab_capture(world, gun, "gun", NULL, err, sizeof err) == MID_ECS_OK, "capture the gun");
+    CHECK(mid_prefab_spawn(world, "gun", tank, &placed, err, sizeof err) == MID_ECS_OK, "place it on the tank");
+    CHECK(mid_prefab_capture_with(world, tank, "tank", MID_PREFAB_KEEP_LINKS, NULL, err, sizeof err) == MID_ECS_OK, "capture the tank, keeping the link");
+    CHECK(mid_prefab_id(world, "gun", id, sizeof id) == 32, "the gun has an ID");
+    CHECK(mid_prefab_to_json(world, "tank", buf, sizeof buf) > 0 && strstr(buf, id) != NULL, "the tank names it");
+    CHECK(strstr(buf, "Barrel") == NULL, "and holds no copy of it");
+
+    CHECK(mid_prefab_spawn(world, "tank", 0, &root, err, sizeof err) == MID_ECS_OK, "spawn the tank");
+    CHECK(mid_prefab_node(world, root, "Gun/Barrel", &muzzle) == MID_ECS_OK, "the nested barrel is addressed");
+    CHECK(mid_prefab_changes(world, root, buf, sizeof buf) > 0 && strstr(buf, "\"overrides\":[]") != NULL, "nothing changed yet");
+
+    mid_name_set(world, muzzle, "Muzzle");
+    CHECK(mid_prefab_changes(world, muzzle, buf, sizeof buf) > 0 && strstr(buf, "Muzzle") != NULL, "the rename is a change");
+    CHECK(mid_prefab_apply_targets(world, muzzle, MID_PREFAB_SCOPE_ENTITY, NULL, buf, sizeof buf) > 0 && strcmp(buf, "[{\"to\":\"own\"},{\"to\":\"nested\",\"at\":\"Gun\"}]") == 0, "it fits the tank or the gun");
+    CHECK(mid_prefab_revert(world, muzzle, MID_PREFAB_SCOPE_COMPONENT, "mid_name::Name", err, sizeof err) == 1, "revert it");
+    CHECK(mid_name_get(world, muzzle, buf, sizeof buf) == 6 && strcmp(buf, "Barrel") == 0, "Barrel again");
+
+    mid_name_set(world, muzzle, "Muzzle");
+    CHECK(mid_prefab_apply(world, root, MID_PREFAB_SCOPE_INSTANCE, NULL, MID_PREFAB_APPLY_NESTED, "Gun", err, sizeof err) == 1, "apply into the gun");
+    CHECK(mid_prefab_to_json(world, "gun", buf, sizeof buf) > 0 && strstr(buf, "Muzzle") != NULL, "the gun has the new name");
+    CHECK(mid_prefab_apply(world, root, MID_PREFAB_SCOPE_INSTANCE, NULL, 9, NULL, err, sizeof err) == MID_ECS_INVALID_ARGUMENT, "an unknown target is refused");
+
+    CHECK(mid_prefab_stale(world, "tank", buf, sizeof buf) == 2 && strcmp(buf, "[]") == 0, "nothing is stale");
+
+    CHECK(mid_ecs_world_despawn(world, muzzle) == MID_ECS_OK, "take the muzzle off");
+    CHECK(mid_prefab_save_variant(world, root, "stubby", err, sizeof err) == MID_ECS_OK, "save as a variant");
+    CHECK(mid_prefab_count(world) == 3, "three prefabs");
+    uint64_t stubby = 0, gone = 0;
+    CHECK(mid_prefab_spawn(world, "stubby", 0, &stubby, err, sizeof err) == MID_ECS_OK, "spawn the variant");
+    CHECK(mid_prefab_node(world, stubby, "Gun/Barrel", &gone) == MID_ECS_NOT_FOUND, "it has no barrel");
+
+    CHECK(mid_prefab_unpack(world, root, MID_PREFAB_UNPACK_COMPLETELY, err, sizeof err) == MID_ECS_OK, "unpack");
+    CHECK(mid_prefab_changes(world, root, buf, sizeof buf) == MID_ECS_NOT_FOUND, "no longer an instance");
+    mid_ecs_world_free(world);
+}
+
 int main(void) {
     printf("=== mid-prefab FFI: real C program against libmid_prefab ===\n\n");
 
@@ -97,6 +149,8 @@ int main(void) {
     free(text);
     mid_ecs_world_free(other);
     mid_ecs_world_free(world);
+
+    linked_prefabs();
 
     printf("\n=== %d check(s) failed ===\n", failures);
     return failures == 0 ? 0 : 1;

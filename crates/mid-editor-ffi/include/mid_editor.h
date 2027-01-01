@@ -122,7 +122,8 @@ int32_t mid_editor_next_request(MidEditor *editor, MidRequest *out);
 
 /* Hands the editor a prefab file the host holds; call it for each .mdix file at start. file is its plain name. Returns 1 if it was read and 0 if
  * not: the console says why, and the editor never writes over that file. For a file the host itself cannot read, pass text = NULL, so that the
- * editor leaves it alone too. Reading .mdix needs the library built with mdix support; without it only JSON files are read. */
+ * editor leaves it alone too. Reading .mdix needs the library built with mdix support; without it only JSON files are read.
+ * Loading can ask for files to be written: a file from before prefabs had IDs is given one. Take the requests after loading too. */
 int32_t mid_editor_load_prefab(MidEditor *editor, const char *file, size_t file_len, const char *text, size_t text_len);
 
 /* Hands the editor the scene file the host holds (MID_EDITOR_SCENE_PATH), at start; do not call it if there is none. Returns 1 if the world now

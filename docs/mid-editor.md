@@ -57,8 +57,17 @@ Set `run_tests` to `off` to go straight to the APK.
   12, 200, 1000 or 5000 cubes).
 - **Prefabs** (2026-12-27, `docs/mid-prefab.md`). **Make prefab** in the hierarchy's add menu keeps
   the selected entity and everything below it, named after it, and shows the Project tab's **PREFABS**
-  list. A tap on a row places a copy in front of the camera; **Copy** puts its `.mdix` text on the
-  clipboard; **Delete** asks first, then removes the prefab and its file. Placed copies stay.
+  list. A tap on a row places a copy in front of the camera; **Child**, shown while something is
+  selected, places one under it; **Copy** puts its `.mdix` text on the clipboard; **Delete** asks
+  first, naming the prefabs that need it, then removes the prefab and its file. Placed copies stay.
+  When the selection holds placed prefabs, **Make prefab** asks whether to keep the links or copy
+  everything in.
+- **Placed prefabs.** The inspector of one starts with a line naming the prefab and how much was
+  changed. A component that differs from what was spawned is marked **changed**, and a tap on the mark
+  offers to revert or apply that component. The **Prefab** button offers **Revert entity**, **Apply
+  entity**, **Revert all**, **Apply all**, **Save as variant**, **Unpack** and **Unpack completely**.
+  Apply asks where to write when there is more than one place: the prefab, a nested one, or the base
+  of a variant.
 - **Scene** (the Project tab's **SCENE** view). **Save scene** writes everything in the world to
   `scenes/main.scene.mdix` in the editor's project, and the editor opens that scene from then on.
   **Load saved** asks, then goes back to it. **Copy text** puts the scene on the clipboard. Nothing is
@@ -281,7 +290,10 @@ boxes to draw, the hierarchy rows and the play-mode snapshot.
   `Toggle { type_id, on }` when its type is toggleable (gap 6b, `docs/mid-ecs-toggle.md`). The demo
   registers `Bob` and `BoxShape` as toggleable.
 
-**Decisions:** those under "Decisions" above. Also: a mismatch of handles is possible because every
+**Decisions:** those under "Decisions" above. A comparison of a prefab instance with what was
+spawned is kept and reused, because every redraw of the inspector asks for it and it takes about
+2 ms for 512 nodes. Anything that may change the world throws it away, and play throws it away four
+times a second rather than every frame. Also: a mismatch of handles is possible because every
 `World` allocates entity numbers from zero, so an `Entity` from one world can equal one in another;
 nothing here mixes worlds, and the viewport tests use handles with a number the demo does not use.
 For disabling (2026-12-11): the boxes come from a query, so a disabled entity and its subtree are not
@@ -337,6 +349,8 @@ read, and the writes and copies the host is asked for.
 - A file that could not be read is not replaced without asking.
 - Nothing is saved while playing: the world then holds where play has moved things.
 - A scene with a component the registry does not know is not saved, since loading it would lose it.
+- A scene keeps the marks of placed prefabs, so a loaded one can still be reverted and applied.
+- Loading closes an open menu, whose items name entities of the world that was replaced.
 
 **Limits:**
 - In a release build on an x86-64 server, reading the text back and loading each took about 0.25 s for
@@ -350,7 +364,8 @@ read, and the writes and copies the host is asked for.
 ### `prefabs.rs`
 
 **What it does:** `Shelf`, the editor's prefabs and the file each is kept in, and the queue of
-`HostRequest`s (write a file, remove a file, copy text).
+`HostRequest`s (write a file, remove a file, copy text). The prefabs are held in a
+`mid_prefab::PrefabLibrary`.
 
 **Decisions:**
 - The editor core does no I/O. The host does the files and the clipboard, so another host changes
@@ -358,18 +373,29 @@ read, and the writes and copies the host is asked for.
 - The shelf is not part of the world, so resetting the scene or leaving play keeps the prefabs.
 - Files are `<name>.prefab.mdix`. Characters a file system may refuse are replaced, and names are
   compared without regard to case.
-- A file that could not be read is never written over. A second file with a taken prefab name is left
-  alone too.
+- A file that could not be read is never written over. A second file with a taken prefab name or
+  asset ID, or one that would make a prefab contain itself, is left alone too.
+- Every change to the library goes through `keep`, `remove` or `edit`, which write and remove exactly
+  the files whose prefabs differ afterwards. A failed change restores the library.
+- Reading writes back only what reading completed: a file without an asset ID, and one that names
+  another prefab without its ID. A file keeps its form, `.mdix` or JSON, until the prefab is changed
+  from the editor, which writes `.mdix`.
+- A new prefab whose file name is taken by something else gets a numbered one.
 
 **Tests:** in the file, and `tests/prefabs.rs`.
 
 ### `editor/prefab_view.rs`
 
 **What it does:** the editor's side of prefabs: making, placing, copying, deleting, the list on the
-Project tab, and the calls a host makes (`load_prefab`, `leave_prefab_file`, `next_request`).
+Project tab, the menus of a placed one (revert, apply, save as variant, unpack), and the calls a host
+makes (`load_prefab`, `leave_prefab_file`, `next_request`).
 
 **Decisions:**
 - Its own file, to keep changes to `editor.rs` small.
+- Apply writes at once when there is one place to write, and asks when there are more.
+- A variant is saved under the prefab's name made free (`Cube.001`), and the list scrolls to it.
+  There is no text entry to name it.
+- A prefab placed under an entity goes 1.5 units above it, so that it does not sit inside it.
 
 **Tests:** `tests/prefabs.rs` taps the screens.
 
@@ -381,7 +407,9 @@ it, and rebuilds the physics bodies, so that a copy placed during play falls lik
 **What it does:** `rows(world, registry, entity)` reads an entity through `World::reflect_entity` and
 turns each component into `Row`s: a header line, then the fields at one more level of indent. It
 follows the registered type information (`Kind`, `Ty`), so a new component shows up with no code
-here. A value is one line when it is a number, text, a boolean, a list of such, an entity, a color,
+here. On an entity of a prefab instance the first line names the prefab, with the number of changes
+and added entities on the root, and components that differ from what was spawned carry their type in
+`Row::changed`. `PrefabMember` and `PrefabInstance` themselves are not listed. A value is one line when it is a number, text, a boolean, a list of such, an entity, a color,
 or a struct of at most four plain numbers; anything else gets a line of its own and its fields
 below it, to a depth of six.
 
@@ -449,7 +477,8 @@ entity that holds one it does nothing and returns `false`, so nothing moved. A h
 runs the one open `NumberField`. A tap on a box opens it and the keypad. A sideways drag on a box
 scrubs it (50 UI units for a change of one) and writes on every move; an upright drag scrolls. What
 was typed is taken on **Done**, on a tap on anything that takes neither a press nor the focus, before
-any button, tab or row acts, and before a resize. **Esc** and a line that is not a number leave the
+any button, tab or row acts, and before a resize. A tap outside an open menu closes it, and a tap on
+a button records where it is, so that a menu opens beside it. **Esc** and a line that is not a number leave the
 value alone. A field whose entity dies is forgotten.
 
 **Fixes and problems:**
@@ -546,6 +575,8 @@ are what it shows, built on `mid-ui`'s own `Style` (padding, gap, radius), not o
 **Decisions:**
 - All text is ASCII, because the bundled font is loaded with the ASCII set.
 - A drag keeps controlling the viewport after the finger leaves it.
+- One menu can be open at a time, the hierarchy's add menu or a list of choices about a prefab, and
+  doing anything closes it.
 - `cancel_pointers` exists because a lost touch-up would otherwise leave a phantom finger.
 - The panel scrolls by pixels with a `ScrollState`: rows are clipped, a flick coasts, a touch on a
   coasting list stops it and presses nothing, and a bar at the right edge replaces the old
@@ -951,6 +982,10 @@ glue header. Not run on CI or the phone.
 `mid-paint-cpu` pass, 609 tests; all seven golden scenes re-pinned because the gizmo is in every viewport, the 2D one identical
 under wasm32 in node. Not run on CI or the phone, and the host self-test was not re-run here.
 
+**Nested prefabs and variants** (2027-01-01, on main `9f830d0`): `mid-editor` passes 300 tests with
+`mdix`, `mid-editor-ffi` 14 with `paint-cpu-mdix`. The host self-test passed on both paint paths.
+The Android host did not change. Not run on CI or the phone.
+
 ## CI and Workflows
 
 - `.github/workflows/editor-android.yml`, run by hand from the Actions tab. Jobs: `rust-tests` (host,
@@ -985,8 +1020,8 @@ under wasm32 in node. Not run on CI or the phone, and the host self-test was not
   raylib 6.0's Android backend ignores a configuration change.
 - Components for something other than cubes.
 - More than one scene, new and rename, and a project's name and settings.
-- Nested prefabs, variants, overrides, and importing or exporting prefab files other than by the
-  clipboard.
+- Naming a variant, renaming a prefab, bringing placed prefabs up to date when their prefab
+  changes, and importing or exporting prefab files other than by the clipboard.
 - Rotation (a patch to raylib's Android backend, or a different native glue).
 - Textures and lighting (the GPU backend step, `docs/roadmap.md`, Decision 12).
 

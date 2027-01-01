@@ -197,7 +197,11 @@ fn prefab_files_go_out_and_come_back_through_the_c_api() {
     assert_eq!(load(h, "Broken.mdix", Some(b"{ no")), 0);
     assert_eq!(load(h, "Bytes.mdix", Some(&[0xFF, 0xFE])), 0);
     assert_eq!(load(h, "Big.mdix", None), 0);
-    assert_eq!(take(h), None, "loading asks for nothing");
+    // The one that was read has no ID: it is given one and written back.
+    let (kind, file, text) = take(h).expect("a write");
+    assert_eq!((kind, file.as_str()), (MID_REQUEST_WRITE, "Box.mdix"));
+    assert!(text.contains("\"id\""), "{text}");
+    assert_eq!(take(h), None, "what could not be read is left alone");
 
     tap_text(h, "Cube");
     tap_text(h, "+");

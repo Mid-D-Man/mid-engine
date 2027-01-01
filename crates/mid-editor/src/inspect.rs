@@ -3,12 +3,15 @@
 // live in docs/mid-editor.md, section "inspect.rs"
 // ============================================================================
 //! The inspector's rows: an entity's components and their fields, read
-//! through reflection and turned into lines of text.
+//! through reflection and turned into lines of text. On a prefab instance, one
+//! line names the prefab, and the components that differ from what was spawned
+//! are marked.
 
 use std::any::TypeId;
 
 use mid_ecs::{Entity, World};
 use mid_name::WorldNames;
+use mid_prefab::{Change, Changes, INSTANCE_TYPE, MEMBER_TYPE};
 use mid_reflect::{Kind, Reflect, Registration, Ty, TypeRegistry, Value};
 
 /// How deep fields are followed before a value is shown as it is.
@@ -57,6 +60,9 @@ pub struct Row {
     /// The numbers of the line that can be edited, in the order `text` shows
     /// them. Empty for a line that is read only.
     pub numbers: Vec<Number>,
+    /// On the line of a component of a prefab instance that differs from what
+    /// was spawned, or that was taken away, the component's type.
+    pub changed: Option<TypeId>,
 }
 
 /// The state of a component that can be switched off, as a line shows it.
@@ -90,12 +96,22 @@ fn short(name: &str) -> &str {
 
 /// The rows for `entity`: every registered component it holds, then a line
 /// counting the ones that are not registered. Empty if it is not alive.
-pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> {
+pub fn rows(
+    world: &World,
+    registry: &TypeRegistry,
+    entity: Entity,
+    changes: Option<&Changes>,
+) -> Vec<Row> {
     let Some(reflection) = world.reflect_entity(registry, entity) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for (name, value) in &reflection.components {
+        // The engine's own notes on a prefab instance: `mark` says what they
+        // mean in one line.
+        if name == MEMBER_TYPE || name == INSTANCE_TYPE {
+            continue;
+        }
         let ty = Ty::Named(name.clone());
         if COLLAPSED.contains(&name.as_str()) {
             if let Some(text) = translation_text(world, registry, &ty, value) {
@@ -107,6 +123,7 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
                     toggle: toggle_of(world, registry, name, entity),
                     component: name.clone(),
                     numbers: Vec::new(),
+                    changed: None,
                 });
                 continue;
             }
@@ -127,6 +144,7 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
                 } else {
                     numbers(registry, name, &ty, value, "")
                 },
+                changed: None,
             }),
             None => {
                 out.push(Row {
@@ -137,6 +155,7 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
                     toggle: toggle_of(world, registry, name, entity),
                     component: name.clone(),
                     numbers: Vec::new(),
+                    changed: None,
                 });
                 let at = Part {
                     component: name,
@@ -155,9 +174,80 @@ pub fn rows(world: &World, registry: &TypeRegistry, entity: Entity) -> Vec<Row> 
             toggle: None,
             component: String::new(),
             numbers: Vec::new(),
+            changed: None,
         });
     }
+    if let Some(changes) = changes {
+        mark(registry, entity, changes, &mut out);
+    }
     out
+}
+
+/// On an entity of a prefab instance, `changes` being what differs from what
+/// was spawned: puts a line naming the prefab at the
+/// head of `rows`, marks the lines of the components that differ from what was
+/// spawned, and adds a line for each one that was taken away.
+fn mark(registry: &TypeRegistry, entity: Entity, changes: &Changes, rows: &mut Vec<Row>) {
+    let address = changes
+        .nodes
+        .iter()
+        .find(|(_, e)| *e == entity)
+        .map(|(address, _)| address.as_str());
+    let type_of = |name: &str| registry.get(name).map(|r| r.type_id());
+    let mine = changes
+        .overrides
+        .iter()
+        .filter(|o| Some(o.node.as_str()) == address);
+    for change in mine {
+        let Some(component) = change.change.component() else {
+            continue;
+        };
+        let header = rows
+            .iter_mut()
+            .find(|r| r.header && r.component == component);
+        if let Some(row) = header {
+            row.changed = type_of(component);
+        } else if matches!(change.change, Change::Remove { .. }) {
+            rows.push(Row {
+                indent: 0,
+                label: short(component).to_string(),
+                text: "removed".to_string(),
+                header: true,
+                toggle: None,
+                component: component.to_string(),
+                numbers: Vec::new(),
+                changed: type_of(component),
+            });
+        }
+    }
+    let head = Row {
+        indent: 0,
+        label: "Prefab".to_string(),
+        text: summary(changes, entity, address.is_none()),
+        header: true,
+        toggle: None,
+        component: String::new(),
+        numbers: Vec::new(),
+        changed: None,
+    };
+    rows.insert(0, head);
+}
+
+/// What the prefab line says: the prefab, and on its root how much of the
+/// instance was changed.
+fn summary(changes: &Changes, entity: Entity, added: bool) -> String {
+    let mut text = changes.prefab.clone();
+    if added {
+        text.push_str(", added");
+    } else if changes.root == entity {
+        if !changes.overrides.is_empty() {
+            text.push_str(&format!(", {} changed", changes.overrides.len()));
+        }
+        if !changes.added.is_empty() {
+            text.push_str(&format!(", {} added", changes.added.len()));
+        }
+    }
+    text
 }
 
 /// `field` under `path`.
@@ -293,6 +383,7 @@ fn fields(
                         } else {
                             Vec::new()
                         },
+                        changed: None,
                     }),
                     None => {
                         out.push(Row {
@@ -303,6 +394,7 @@ fn fields(
                             toggle: None,
                             component: part.component.to_string(),
                             numbers: Vec::new(),
+                            changed: None,
                         });
                         fields(world, registry, part, &field.ty, v, &at, indent + 1, out);
                     }
@@ -431,13 +523,13 @@ mod tests {
         let (mut w, r) = demo();
         let e = find(&w, "Cube");
         w.despawn(e);
-        assert!(rows(&w, &r, e).is_empty());
+        assert!(rows(&w, &r, e, None).is_empty());
     }
 
     #[test]
     fn components_are_headers_and_their_fields_are_not() {
         let (w, r) = demo();
-        let rows = rows(&w, &r, find(&w, "Cube.001"));
+        let rows = rows(&w, &r, find(&w, "Cube.001"), None);
         let headers: Vec<&str> = rows
             .iter()
             .filter(|r| r.header)
@@ -462,7 +554,7 @@ mod tests {
     #[test]
     fn simple_components_fit_on_their_header_line() {
         let (w, r) = demo();
-        let rows = rows(&w, &r, find(&w, "Cube.003"));
+        let rows = rows(&w, &r, find(&w, "Cube.003"), None);
         assert_eq!(text_of(&rows, "Name"), "Cube.003");
         assert_eq!(
             text_of(&rows, "ChildOf"),
@@ -474,14 +566,14 @@ mod tests {
     #[test]
     fn a_parent_lists_its_children_by_name() {
         let (w, r) = demo();
-        let rows = rows(&w, &r, find(&w, "Cube"));
+        let rows = rows(&w, &r, find(&w, "Cube"), None);
         assert_eq!(text_of(&rows, "Children"), "Cube.001, Cube.002");
     }
 
     #[test]
     fn vectors_and_quaternions_are_one_line_of_numbers() {
         let (w, r) = demo();
-        let rows = rows(&w, &r, find(&w, "Cube.004"));
+        let rows = rows(&w, &r, find(&w, "Cube.004"), None);
         assert_eq!(text_of(&rows, "translation"), "0.00  0.50  0.00");
         assert_eq!(text_of(&rows, "rotation"), "0.00  0.00  0.00  1.00");
         assert_eq!(text_of(&rows, "scale"), "1.00  1.00  1.00");
@@ -521,7 +613,7 @@ mod tests {
     #[test]
     fn a_derived_transform_is_one_line_with_its_position() {
         let (w, r) = demo();
-        let rows = rows(&w, &r, find(&w, "Cube.004"));
+        let rows = rows(&w, &r, find(&w, "Cube.004"), None);
         assert_eq!(text_of(&rows, "GlobalTransform"), "pos 0.00  0.50  0.00");
         assert!(
             rows.iter().all(|r| r.label != "x_axis"),
@@ -538,7 +630,7 @@ mod tests {
     #[test]
     fn the_floats_of_a_component_can_be_edited_and_nothing_else() {
         let (w, r) = demo();
-        let rows = rows(&w, &r, find(&w, "Cube.001"));
+        let rows = rows(&w, &r, find(&w, "Cube.001"), None);
         let paths = |label: &str| -> Vec<String> {
             rows.iter()
                 .find(|r| r.label == label)
@@ -573,7 +665,7 @@ mod tests {
     #[test]
     fn colors_show_as_hex() {
         let (w, r) = demo();
-        let rows = rows(&w, &r, find(&w, "Cube"));
+        let rows = rows(&w, &r, find(&w, "Cube"), None);
         assert_eq!(text_of(&rows, "color"), "#E57373FF");
     }
 
@@ -583,7 +675,7 @@ mod tests {
         let (mut w, r) = demo();
         let e = find(&w, "Cube");
         w.insert_static(e, Hidden);
-        let rows = rows(&w, &r, e);
+        let rows = rows(&w, &r, e, None);
         assert_eq!(rows.last().unwrap().label, "1 more not shown");
     }
 
@@ -596,7 +688,7 @@ mod tests {
         let stale = w.spawn();
         w.despawn(stale);
         w.get_static_mut::<mid_ecs::ChildOf>(child).unwrap().0 = stale;
-        let rows = rows(&w, &r, child);
+        let rows = rows(&w, &r, child, None);
         assert_eq!(text_of(&rows, "ChildOf"), "dead");
         let _ = two;
     }

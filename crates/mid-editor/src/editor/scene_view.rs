@@ -41,6 +41,8 @@ impl Editor {
     fn show(&mut self, scene: &Scene) -> Result<usize, PrefabError> {
         self.world = EditorWorld::from_scene(scene)?;
         self.selected = None;
+        // Its items name entities of the world that has gone.
+        self.choices = None;
         self.scroll.scroll_to(0.0);
         Ok(self.world.entity_count())
     }
@@ -299,6 +301,22 @@ mod tests {
         let text = save(&mut e);
         assert!(e.load_scene(&text), "{:?}", e.log);
         assert_eq!(marked(&e), before);
+    }
+
+    #[cfg(feature = "mdix")]
+    #[test]
+    fn loading_a_scene_closes_a_prefab_menu() {
+        let mut e = editor();
+        let text = save(&mut e);
+        let cube = e.world.find("Cube.001").unwrap();
+        e.perform(Action::MakePrefab(cube));
+        let key = e.shelf.key_of("Cube.001").unwrap();
+        e.perform(Action::PlacePrefab(key));
+        let copy = e.selected.unwrap();
+        e.perform(Action::PrefabMenu(copy));
+        assert!(e.choices.is_some());
+        assert!(e.load_scene(&text), "{:?}", e.log);
+        assert!(e.choices.is_none());
     }
 
     #[test]

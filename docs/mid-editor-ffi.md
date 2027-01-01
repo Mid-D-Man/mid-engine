@@ -52,7 +52,8 @@ source (every declared function is exported and the reverse; the enum values and
 **Prefabs:** `mid_editor_load_prefab` takes in a prefab file the host holds, and
 `mid_editor_next_request` hands out what the editor wants done (write, remove, copy). The strings of a
 `MidRequest` stay valid until the next call of that function or `mid_editor_free`. Reading `.mdix`
-needs the `paint-cpu-mdix` feature; without it only JSON prefab files are read.
+needs the `paint-cpu-mdix` feature; without it only JSON prefab files are read. Loading a file can
+itself ask for a write: a prefab without an asset ID is given one, and the file is written back.
 
 ### `include/mid_editor.h`
 

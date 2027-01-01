@@ -7,7 +7,9 @@
 Checks the whole prefab against the world's registry first, so an error spawns
 nothing. Then makes one entity per node, under a parent if one is given, and points
 handles between nodes at the new entities. A required component that a node neither
-lists nor removes is added with its default. Every entity gets a `PrefabMember`.
+lists nor removes is added with its default. Every entity gets a `PrefabMember`, and the
+root a `PrefabInstance` that records what was spawned. `Prefab::flatten` gives the nodes
+without spawning them.
 
 ## Example usage
 

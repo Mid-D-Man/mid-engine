@@ -1,10 +1,10 @@
 //! Prefabs in the editor, through the interface a host uses: taps, the
 //! requests the host takes, and the files it hands back.
 
-use mid_ecs::LocalTransform;
+use mid_ecs::{Entity, LocalTransform};
 use mid_editor::text::TextMeasure;
 use mid_editor::{Editor, FixedWidth, HostRequest, Phase, Tab};
-use mid_prefab::{Node, Prefab, PrefabMember};
+use mid_prefab::{Node, Prefab, PrefabInstance, PrefabMember};
 
 const W: f32 = 1080.0;
 const H: f32 = 2408.0;
@@ -81,14 +81,11 @@ fn names(e: &Editor) -> Vec<String> {
 }
 
 fn small(name: &str) -> String {
-    Prefab {
-        name: name.into(),
-        nodes: vec![Node {
-            id: "n".into(),
-            ..Node::default()
-        }],
-    }
-    .to_json()
+    let node = Node {
+        id: "n".into(),
+        ..Node::default()
+    };
+    Prefab::new(name, vec![node]).to_json()
 }
 
 #[test]
@@ -184,6 +181,8 @@ fn a_prefab_of_a_placed_copy_keeps_the_node_ids() {
     tap_text(&mut e, "Hierarchy");
     tap_text(&mut e, "+");
     tap_text(&mut e, "Make prefab");
+    assert_eq!(names(&e), ["Cube"], "a placed copy: it asks first");
+    tap_text(&mut e, "Copy everything in");
     assert_eq!(e.selected(), Some(copy));
     assert_eq!(names(&e), ["Cube", "Cube.012"]);
     let ids = |name: &str| -> Vec<String> {
@@ -373,4 +372,255 @@ fn a_copy_placed_while_playing_falls_like_any_added_shape() {
     }
     let end = e.world().position_of(copy).unwrap()[1];
     assert!(end < start - 1.0, "from {start} to {end}");
+}
+
+// ── placed instances ────────────────────────────────────────────────────────
+
+/// Tall enough that the whole inspector of one entity is in sight.
+const TALL: f32 = 4800.0;
+
+/// A `Cube` prefab and one copy of it, selected, with its inspector showing.
+#[track_caller]
+fn placed() -> (Editor, Entity) {
+    let mut e = editor(W, TALL);
+    make(&mut e, "Cube");
+    tap_text(&mut e, "Cube");
+    let copy = e.selected().unwrap();
+    tap_text(&mut e, "Inspector");
+    requests(&mut e);
+    (e, copy)
+}
+
+fn half_x(e: &Editor, id: Entity) -> f64 {
+    let rows = e.world().inspect(id);
+    let mut numbers = rows.iter().flat_map(|r| &r.numbers);
+    numbers.find(|n| n.path == "half.x").unwrap().value
+}
+
+/// Types `to` into the first half extent of the selected box.
+#[track_caller]
+fn set_half_x(e: &mut Editor, to: &str) {
+    tap_text(e, "0.50");
+    tap_text(e, to);
+    tap_text(e, "Done");
+}
+
+/// Whether the console has a line with `s` in it. The inspector shows again
+/// afterwards.
+#[track_caller]
+fn logged(e: &mut Editor, s: &str) -> bool {
+    tap_text(e, "Console");
+    let found = texts(e).iter().any(|line| line.contains(s));
+    tap_text(e, "Inspector");
+    found
+}
+
+/// Places another copy of the prefab `name` from the project tab.
+#[track_caller]
+fn place_another(e: &mut Editor, name: &str) -> Entity {
+    tap_text(e, "Project");
+    tap_text(e, name);
+    e.selected().unwrap()
+}
+
+#[test]
+fn a_changed_component_is_marked_and_the_mark_puts_it_back() {
+    let (mut e, copy) = placed();
+    assert!(!shown(&e, "changed"));
+    set_half_x(&mut e, "2");
+    assert_eq!(half_x(&e, copy), 2.0);
+    assert!(shown(&e, "Cube, 1 changed"), "{:?}", texts(&e));
+    tap_text(&mut e, "changed");
+    assert!(shown(&e, "Apply BoxShape"));
+    tap_text(&mut e, "Revert BoxShape");
+    assert_eq!(half_x(&e, copy), 0.5);
+    assert!(!shown(&e, "changed"));
+    assert!(!shown(&e, "Apply BoxShape"), "the menu is gone");
+    assert!(logged(&mut e, "reverted 1 on Cube.012"));
+    assert_eq!(requests(&mut e), [], "nothing to write");
+}
+
+#[test]
+fn the_prefab_button_offers_what_can_be_done_and_a_tap_outside_closes_it() {
+    let (mut e, _) = placed();
+    tap_text(&mut e, "Prefab");
+    for item in [
+        "Revert entity",
+        "Apply entity",
+        "Revert all",
+        "Apply all",
+        "Save as variant",
+        "Unpack",
+        "Unpack completely",
+    ] {
+        assert!(shown(&e, item), "{item}");
+    }
+    tap(&mut e, (10.0, 400.0, 10.0));
+    assert!(!shown(&e, "Revert all"));
+    // Only an instance has the button.
+    tap_text(&mut e, "Hierarchy");
+    tap_text(&mut e, "Cube.007");
+    tap_text(&mut e, "Inspector");
+    assert!(!shown(&e, "Prefab"), "{:?}", texts(&e));
+}
+
+#[test]
+fn applying_writes_the_prefab_and_the_next_copy_has_it() {
+    let (mut e, copy) = placed();
+    set_half_x(&mut e, "2");
+    requests(&mut e);
+    tap_text(&mut e, "Prefab");
+    tap_text(&mut e, "Apply all");
+    assert!(!shown(&e, "changed"), "{:?}", texts(&e));
+    let written = e.prefabs().get("Cube").unwrap().to_mdix();
+    assert_eq!(
+        requests(&mut e),
+        [HostRequest::Write {
+            file: "Cube.prefab.mdix".into(),
+            text: written
+        }]
+    );
+    assert!(logged(&mut e, "applied 1"));
+    let next = place_another(&mut e, "Cube");
+    assert_ne!(next, copy);
+    assert_eq!(half_x(&e, next), 2.0);
+}
+
+#[test]
+fn a_variant_is_saved_and_applying_to_it_then_asks_where() {
+    let (mut e, copy) = placed();
+    set_half_x(&mut e, "2");
+    tap_text(&mut e, "Prefab");
+    tap_text(&mut e, "Save as variant");
+    assert_eq!(names(&e), ["Cube", "Cube.001"]);
+    let variant = e.prefabs().get("Cube.001").unwrap();
+    assert_eq!(variant.base.as_ref().unwrap().name, "Cube");
+    assert!(shown(&e, "Cube.001"), "the instance says what it is of now");
+    assert!(!shown(&e, "changed"), "{:?}", texts(&e));
+    assert!(matches!(
+        &requests(&mut e)[..],
+        [HostRequest::Write { file, .. }] if file == "Cube.001.prefab.mdix"
+    ));
+
+    tap_text(&mut e, "2.00"); // the height it was placed at comes first
+    tap_text(&mut e, "Esc");
+    let at = *found(&e, "2.00").last().unwrap();
+    tap(&mut e, at);
+    tap_text(&mut e, "3");
+    tap_text(&mut e, "Done");
+    assert_eq!(half_x(&e, copy), 3.0);
+    tap_text(&mut e, "Prefab");
+    tap_text(&mut e, "Apply all");
+    assert_eq!(requests(&mut e), [], "it asks first");
+    assert!(shown(&e, "Into Cube.001"));
+    tap_text(&mut e, "Into base Cube");
+    // The base takes the value and the variant stops overriding it.
+    let mut written: Vec<String> = requests(&mut e)
+        .into_iter()
+        .filter_map(|r| match r {
+            HostRequest::Write { file, .. } => Some(file),
+            _ => None,
+        })
+        .collect();
+    written.sort();
+    assert_eq!(written, ["Cube.001.prefab.mdix", "Cube.prefab.mdix"]);
+    assert!(e.prefabs().get("Cube.001").unwrap().overrides.is_empty());
+    assert_eq!(half_x(&e, copy), 3.0);
+    assert!(!shown(&e, "changed"), "{:?}", texts(&e));
+    let next = place_another(&mut e, "Cube");
+    assert_eq!(half_x(&e, next), 3.0);
+}
+
+#[test]
+fn unpacking_leaves_ordinary_entities() {
+    let (mut e, copy) = placed();
+    let before = e.world().entity_count();
+    tap_text(&mut e, "Prefab");
+    tap_text(&mut e, "Unpack");
+    assert!(!shown(&e, "Prefab"), "{:?}", texts(&e));
+    let world = e.world().world();
+    assert!(world.get::<PrefabInstance>(copy).is_none());
+    assert!(world.get::<PrefabMember>(copy).is_none());
+    assert_eq!(e.world().entity_count(), before);
+    assert!(logged(&mut e, "unpacked Cube.012"));
+}
+
+#[test]
+fn a_prefab_made_of_a_placed_copy_can_keep_the_link() {
+    let (mut e, _) = placed();
+    tap_text(&mut e, "Hierarchy");
+    tap_text(&mut e, "+");
+    tap_text(&mut e, "Make prefab");
+    tap_text(&mut e, "Keep links");
+    assert_eq!(names(&e), ["Cube", "Cube.012"]);
+    let made = e.prefabs().get("Cube.012").unwrap();
+    assert_eq!(made.base.as_ref().unwrap().name, "Cube");
+    assert!(made.nodes.is_empty());
+    assert!(shown(&e, "variant"), "{:?}", texts(&e));
+}
+
+#[test]
+fn child_is_offered_only_with_a_selection() {
+    let mut e = editor(W, TALL);
+    assert!(e.load_prefab("Box.prefab.mdix", &small("Box")));
+    e.frame(0.016);
+    tap_text(&mut e, "Project");
+    tap_text(&mut e, "PREFABS");
+    assert!(shown(&e, "Box"));
+    assert!(!shown(&e, "Child"));
+    tap_text(&mut e, "Hierarchy");
+    tap_text(&mut e, "Cube.007");
+    tap_text(&mut e, "Project");
+    assert!(shown(&e, "Child"));
+}
+
+#[test]
+fn a_prefab_placed_under_the_selection_is_nested_in_what_is_made_of_it() {
+    let mut e = editor(W, TALL);
+    make(&mut e, "Cube");
+    tap_text(&mut e, "Hierarchy");
+    tap_text(&mut e, "Cube.007");
+    let holder = e.selected().unwrap();
+    tap_text(&mut e, "Project");
+    tap_text(&mut e, "Child");
+    let copy = e.selected().unwrap();
+    assert_ne!(copy, holder);
+    let world = e.world().world();
+    assert_eq!(world.parent(copy), Some(holder));
+    let at = world
+        .get_static::<LocalTransform>(copy)
+        .unwrap()
+        .translation;
+    assert_eq!([at.x, at.y, at.z], [0.0, 1.5, 0.0]);
+
+    make(&mut e, "Cube.007");
+    assert_eq!(names(&e), ["Cube"], "it asks first");
+    tap_text(&mut e, "Keep links");
+    assert_eq!(names(&e), ["Cube", "Cube.007"]);
+    let outer = e.prefabs().get("Cube.007").unwrap();
+    let nested = outer.nodes.iter().find_map(|n| n.prefab.as_ref()).unwrap();
+    assert_eq!(nested.name, "Cube");
+
+    // Deleting the inner one names who needs it.
+    tap_text(&mut e, "Delete");
+    assert!(shown(&e, "Delete Cube?"));
+    assert!(shown(&e, "Needed by Cube.007."), "{:?}", texts(&e));
+    tap_text(&mut e, "Cancel");
+    assert_eq!(names(&e), ["Cube", "Cube.007"]);
+}
+
+#[test]
+fn the_prefab_menu_fits_the_screen_both_ways_up() {
+    for (w, h) in [(W, H), (H, W)] {
+        let mut e = editor(w, h);
+        make(&mut e, "Cube");
+        tap_text(&mut e, "Cube");
+        tap_text(&mut e, "Inspector");
+        tap_text(&mut e, "Prefab");
+        for item in ["Revert entity", "Unpack completely"] {
+            let (x, y, size) = *found(&e, item).first().expect(item);
+            assert!(x >= 0.0 && y >= 0.0, "{item} at {x} {y}");
+            assert!(x < w && y + size <= h, "{item} at {x} {y} of {w} x {h}");
+        }
+    }
 }

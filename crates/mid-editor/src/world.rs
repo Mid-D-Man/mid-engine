@@ -8,6 +8,7 @@
 //! snapshot that play mode restores.
 
 use std::any::TypeId;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ use mid_ecs::{
 };
 use mid_math::{Affine3, Quat, Vec3};
 use mid_name::{Name, WorldNames};
-use mid_prefab::{Prefab, PrefabError, Scene, Spawned};
+use mid_prefab::{Changes, Prefab, PrefabError, PrefabInstance, PrefabLibrary, Scene, Spawned};
 use mid_reflect::{TypeRegistry, Value};
 
 use crate::components::{registry, Bob, BoxShape, CapsuleShape, PhysicsBody, Rgba, SphereShape};
@@ -39,6 +40,10 @@ const DERIVED: [&str; 3] = [
 ];
 const CHILD_OF: &str = "mid_ecs::ChildOf";
 const CHILDREN: &str = "mid_ecs::Children";
+
+/// Seconds of play after which a kept comparison of a prefab instance is
+/// thrown away.
+const COMPARE_EVERY: f32 = 0.25;
 
 /// Seconds the world has been playing; advanced by the play-mode system.
 #[derive(Default)]
@@ -328,6 +333,12 @@ pub struct EditorWorld {
     /// Set by the one wholesale rewrite, the play-mode restore: rebuild
     /// everything at the next refresh without asking the stamps.
     rebuild_all: bool,
+    /// The last comparison of a prefab instance, by its root, with what was
+    /// spawned. Kept because every redraw of the inspector asks for it and
+    /// comparing takes time in proportion to the instance.
+    compared: RefCell<Option<(Entity, Option<Changes>)>>,
+    /// How long it has been since play last threw the comparison away.
+    compared_for: f32,
     #[cfg(test)]
     rebuilt: Rebuilt,
 }
@@ -384,6 +395,8 @@ impl EditorWorld {
             composed: ChangeTracker::new(),
             viewed: ChangeTracker::new(),
             rebuild_all: false,
+            compared: RefCell::new(None),
+            compared_for: 0.0,
             #[cfg(test)]
             rebuilt: Rebuilt::default(),
         };
@@ -402,6 +415,7 @@ impl EditorWorld {
     /// changed since the last one: borrowing the world and changing nothing
     /// costs nothing.
     pub fn world_mut(&mut self) -> &mut World {
+        self.touched();
         &mut self.app.world
     }
 
@@ -622,6 +636,7 @@ impl EditorWorld {
     /// added before, so that they do not hide each other. Added while playing,
     /// it is gone again when play ends.
     pub fn add(&mut self, shape: NewShape, parent: Option<Entity>, position: [f32; 3]) -> Entity {
+        self.touched();
         let parent = parent.filter(|p| self.app.world.is_alive(*p));
         let name = self.free_name(shape.name());
         let aside = 1.25 * (self.added % 6) as f32;
@@ -682,36 +697,57 @@ impl EditorWorld {
 
     /// `entity` and everything under it as a prefab called `name`, and how
     /// many of their components the registry does not know and so were left
-    /// out.
+    /// out. With `links`, prefabs placed under it stay links to that library,
+    /// and an instance becomes a variant; without, everything is copied in.
     ///
     /// # Errors
-    /// As [`Prefab::capture`].
+    /// As [`Prefab::capture`] and [`PrefabLibrary::capture_linked`].
     pub fn capture_prefab(
         &self,
         entity: Entity,
         name: &str,
+        links: Option<&PrefabLibrary>,
     ) -> Result<(Prefab, usize), PrefabError> {
-        let captured = Prefab::capture(&self.app.world, entity, name)?;
+        let captured = match links {
+            Some(library) => library.capture_linked(&self.app.world, entity, name)?,
+            None => Prefab::capture(&self.app.world, entity, name)?,
+        };
         let left_out = captured.unregistered.iter().map(|(_, n)| n).sum();
         Ok((captured.prefab, left_out))
     }
 
-    /// Places a copy of `prefab` at the top level and gives it rows. Its root
-    /// goes at `position`, set aside as [`Self::add`] sets entities aside,
-    /// with the turn and scale the prefab has; if another entity has the
-    /// root's name, the root gets a free one. Placed while playing, it is
-    /// gone again when play ends.
+    /// Whether `entity` or anything under it was placed from a prefab.
+    pub fn holds_prefab(&self, entity: Entity) -> bool {
+        let world = &self.app.world;
+        std::iter::once(entity)
+            .chain(world.descendants(entity))
+            .any(|e| world.get::<PrefabInstance>(e).is_some())
+    }
+
+    /// Places a copy of `prefab`, taking what it is built from out of
+    /// `library`, and gives it rows. Under a `parent` its root goes at
+    /// `position` in the parent's space; at the top level it goes at
+    /// `position`, set aside as [`Self::add`] sets entities aside. It keeps
+    /// the turn and scale the prefab has, and gets a free name if another
+    /// entity has its own. Placed while playing, it is gone again when play
+    /// ends.
     ///
     /// # Errors
-    /// As [`Prefab::spawn`]; the world is not changed.
+    /// As [`Prefab::spawn_from`]; the world is not changed.
     pub fn spawn_prefab(
         &mut self,
+        library: &PrefabLibrary,
         prefab: &Prefab,
+        parent: Option<Entity>,
         position: [f32; 3],
     ) -> Result<Spawned, PrefabError> {
-        let spawned = prefab.spawn(&mut self.app.world, None)?;
+        self.touched();
+        let spawned = prefab.spawn_from(&mut self.app.world, library, parent)?;
         let root = spawned.root;
-        let aside = 1.25 * (self.added % 6) as f32;
+        let aside = match parent {
+            Some(_) => 0.0,
+            None => 1.25 * (self.added % 6) as f32,
+        };
         if let Some(local) = self.app.world.get_static_mut::<LocalTransform>(root) {
             local.translation = Vec3::new(position[0] + aside, position[1], position[2]);
         }
@@ -762,6 +798,17 @@ impl EditorWorld {
         Ok(world)
     }
 
+    /// Runs `change`, something a prefab does to an instance, on the world,
+    /// and rebuilds what is derived from it.
+    pub fn change_prefabs<T>(&mut self, change: impl FnOnce(&mut World) -> T) -> T {
+        self.touched();
+        let done = change(&mut self.app.world);
+        self.rebuild_all = true;
+        self.physics_stale = true;
+        self.refresh();
+        done
+    }
+
     /// `base`, or `base.001` and so on: the first that no entity is called.
     fn free_name(&self, base: &str) -> String {
         let world = &self.app.world;
@@ -775,6 +822,7 @@ impl EditorWorld {
     /// Takes `entity` and everything under it out of the world. `false` if it
     /// is not alive.
     pub fn delete(&mut self, entity: Entity) -> bool {
+        self.touched();
         if !self.app.world.despawn(entity) {
             return false;
         }
@@ -804,6 +852,7 @@ impl EditorWorld {
     /// drawing it, play stops moving it, and so for everything below it. It
     /// stays in the hierarchy. `false` if it is not alive.
     pub fn set_disabled(&mut self, entity: Entity, disabled: bool) -> bool {
+        self.touched();
         self.physics_stale = true;
         self.world_mut().set_disabled(entity, disabled)
     }
@@ -831,6 +880,7 @@ impl EditorWorld {
         type_id: TypeId,
         enabled: bool,
     ) -> Result<bool, ToggleError> {
+        self.touched();
         self.physics_stale = true;
         self.world_mut()
             .set_component_enabled_by_type(entity, type_id, enabled)
@@ -857,6 +907,7 @@ impl EditorWorld {
     /// switched off takes the value and stays off. `false` if the entity or
     /// the component is gone, or the value does not fit; nothing changes then.
     pub fn set_number(&mut self, entity: Entity, component: &str, path: &str, value: f64) -> bool {
+        self.touched();
         self.physics_stale = true;
         self.app
             .world
@@ -867,12 +918,29 @@ impl EditorWorld {
     /// The inspector's rows for `entity`: each registered component and its
     /// fields, read through reflection.
     pub fn inspect(&self, entity: Entity) -> Vec<Row> {
-        inspect::rows(&self.app.world, &self.registry, entity)
+        let world = &self.app.world;
+        let root = mid_prefab::instance_root(world, entity);
+        let mut kept = self.compared.borrow_mut();
+        if let Some(root) = root {
+            if kept.as_ref().map(|(of, _)| *of) != Some(root) {
+                *kept = Some((root, mid_prefab::changes(world, root).ok()));
+            }
+        }
+        let changes = root
+            .and(kept.as_ref())
+            .and_then(|(_, changes)| changes.as_ref());
+        inspect::rows(world, &self.registry, entity, changes)
+    }
+
+    /// Forgets the kept comparison: something may have changed the world.
+    fn touched(&mut self) {
+        *self.compared.get_mut() = None;
     }
 
     /// Starts playing: keeps the world's state so [`Self::exit_play`] can put
     /// it back, and restarts the clock. Does nothing if already playing.
     pub fn enter_play(&mut self) {
+        self.touched();
         if self.snapshot.is_some() {
             return;
         }
@@ -889,6 +957,13 @@ impl EditorWorld {
     pub fn step(&mut self, dt: f32) {
         if self.snapshot.is_none() {
             return;
+        }
+        // What moves while playing is compared a few times a second rather
+        // than every frame.
+        self.compared_for += dt;
+        if self.compared_for >= COMPARE_EVERY {
+            self.compared_for = 0.0;
+            self.touched();
         }
         if std::mem::take(&mut self.physics_stale) {
             // What was edited or added has to be composed before it is read.
@@ -915,6 +990,7 @@ impl EditorWorld {
     /// Stops playing and puts the world back as it was when play began.
     /// `None` if the world was not playing.
     pub fn exit_play(&mut self) -> Option<RestoreReport> {
+        self.touched();
         let snapshot = self.snapshot.take()?;
         self.physics = None;
         let report = self.restore(snapshot);
@@ -2812,5 +2888,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_comparison_is_kept_until_something_may_have_changed_the_world() {
+        let mut w = EditorWorld::demo(12);
+        let cube = w.find("Cube").unwrap();
+        let (prefab, _) = w.capture_prefab(cube, "Cube", None).unwrap();
+        let mut library = PrefabLibrary::default();
+        library.insert(prefab).unwrap();
+        let prefab = library.get("Cube").unwrap();
+        let root = w
+            .spawn_prefab(&library, prefab, None, [0.0; 3])
+            .unwrap()
+            .root;
+        let head = |w: &EditorWorld| w.inspect(root)[0].text.clone();
+        assert_eq!(head(&w), "Cube");
+
+        // Each way of writing throws the comparison away.
+        assert!(w.set_number(root, "mid_editor::BoxShape", "half.x", 2.0));
+        assert_eq!(head(&w), "Cube, 1 changed");
+        let child = w.world().children(root)[0];
+        w.delete(child);
+        assert_eq!(head(&w), "Cube, 2 changed");
+
+        // Play moves things every frame: the comparison follows a few times a
+        // second.
+        w.enter_play();
+        let before = head(&w);
+        w.step(0.1);
+        assert_eq!(head(&w), before, "kept");
+        w.step(0.2);
+        assert_ne!(head(&w), before, "compared again");
     }
 }

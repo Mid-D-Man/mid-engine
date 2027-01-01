@@ -4,9 +4,8 @@
 
 ## What it does
 
-Reads `.mdix` text into a `Prefab`, written by the engine or by hand. The text is run
-as any `.mdix` file is, `@IMPORTS` included, so do not give it text from a source you
-do not trust. DixScript 1.0.0 needs rustc 1.85.
+Reads `.mdix` text into a `Prefab`, written by the engine or by hand. Text with
+`@IMPORTS`, `@DLM` or `@SECURITY` is refused. DixScript 1.0.0 needs rustc 1.85.
 
 ## Example usage
 

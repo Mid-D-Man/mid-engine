@@ -9,7 +9,8 @@
 //! with the engine's components, `Name` and [`PrefabMember`]; a registry that a
 //! Rust host installed is used as it is. Prefabs live in the world's
 //! [`PrefabLibrary`](crate::PrefabLibrary) and are named, not handed out as
-//! pointers, so there is nothing to free.
+//! pointers, so there is nothing to free. A function that works on an instance
+//! takes any entity of it.
 #![allow(unsafe_code)]
 
 use std::ffi::CStr;
@@ -21,11 +22,15 @@ use mid_ecs::ffi::{MidEcsStatus, MidEcsWorld};
 use mid_ecs::reflect::register_core_components;
 use mid_ecs::{Entity, World};
 use mid_name::register_name;
-use mid_reflect::TypeRegistry;
+use mid_reflect::{TypeRegistry, Value};
 
+use crate::apply::ApplyTo;
+use crate::instance::Scope;
 use crate::library::WorldPrefabs;
 use crate::member::{register, PrefabMember};
 use crate::prefab::{Prefab, PrefabError};
+use crate::resolve::Stale;
+use crate::unpack::Unpack;
 
 const OK: i32 = MidEcsStatus::Ok as i32;
 const NULL_POINTER: i32 = MidEcsStatus::NullPointer as i32;
@@ -34,13 +39,29 @@ const NOT_FOUND: i32 = MidEcsStatus::NotFound as i32;
 const BUFFER_TOO_SMALL: i32 = MidEcsStatus::BufferTooSmall as i32;
 const INVALID: i32 = MidEcsStatus::InvalidArgument as i32;
 
+/// The flag of [`mid_prefab_capture_with`].
+const KEEP_LINKS: u32 = 1;
+/// What an instance operation is about.
+const SCOPE_INSTANCE: u32 = 0;
+const SCOPE_ENTITY: u32 = 1;
+const SCOPE_COMPONENT: u32 = 2;
+/// Where [`mid_prefab_apply`] writes.
+const APPLY_OWN: u32 = 0;
+const APPLY_BASE: u32 = 1;
+const APPLY_NESTED: u32 = 2;
+/// How far [`mid_prefab_unpack`] goes.
+const UNPACK_ONE_LEVEL: u32 = 0;
+const UNPACK_COMPLETELY: u32 = 1;
+
 fn guard(f: impl FnOnce() -> i32) -> i32 {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(MidEcsStatus::InternalPanic as i32)
 }
 
 fn status(error: &PrefabError) -> i32 {
     match error {
-        PrefabError::NoRegistry | PrefabError::NoSuchPrefab(_) => NOT_FOUND,
+        PrefabError::NoRegistry | PrefabError::NoSuchPrefab(_) | PrefabError::NotAnInstance(_) => {
+            NOT_FOUND
+        }
         PrefabError::NotAlive(_) => NOT_ALIVE,
         _ => INVALID,
     }
@@ -113,9 +134,9 @@ fn ensure_types(world: &mut World) -> Result<(), PrefabError> {
 }
 
 /// Reads `root` and everything below it into the prefab called `name`,
-/// replacing any of that name. `*out_left_out`, if not NULL, gets the number of
-/// components left out because the registry does not know them: from C, that is
-/// every component C registered itself.
+/// replacing any of that name. Placed prefabs are copied in. `*out_left_out`,
+/// if not NULL, gets the number of components left out because the registry
+/// does not know them: from C, that is every component C registered itself.
 ///
 /// Returns `Ok` (0), or a negative `MidEcsStatus`: `NullPointer` (null `world`
 /// or `name`), `NotAlive`, `InvalidArgument` (`name` is not UTF-8, or is
@@ -134,6 +155,30 @@ pub unsafe extern "C" fn mid_prefab_capture(
     err: *mut c_char,
     err_capacity: usize,
 ) -> i32 {
+    // SAFETY: the same contract.
+    unsafe { mid_prefab_capture_with(world, root, name, 0, out_left_out, err, err_capacity) }
+}
+
+/// [`mid_prefab_capture`] with `flags`. With `MID_PREFAB_KEEP_LINKS` a placed
+/// prefab stays a link, and an instance as `root` makes a variant of its
+/// prefab.
+///
+/// Returns as [`mid_prefab_capture`], with `InvalidArgument` also for a flag
+/// that is not known or a prefab that would contain itself, and `NotFound` for
+/// a placed prefab the world does not hold.
+///
+/// # Safety
+/// As [`mid_prefab_capture`].
+#[no_mangle]
+pub unsafe extern "C" fn mid_prefab_capture_with(
+    world: *mut MidEcsWorld,
+    root: u64,
+    name: *const c_char,
+    flags: u32,
+    out_left_out: *mut u32,
+    err: *mut c_char,
+    err_capacity: usize,
+) -> i32 {
     if world.is_null() || name.is_null() {
         return NULL_POINTER;
     }
@@ -145,8 +190,17 @@ pub unsafe extern "C" fn mid_prefab_capture(
             Ok(name) => name,
             Err(code) => return code,
         };
-        let captured =
-            ensure_types(world).and_then(|()| world.capture_prefab(Entity::from_ffi(root), name));
+        if flags & !KEEP_LINKS != 0 {
+            return INVALID;
+        }
+        let root = Entity::from_ffi(root);
+        let captured = ensure_types(world).and_then(|()| {
+            if flags & KEEP_LINKS != 0 {
+                world.capture_prefab_linked(root, name)
+            } else {
+                world.capture_prefab(root, name)
+            }
+        });
         match captured {
             Ok(left_out) => {
                 if !out_left_out.is_null() {
@@ -478,6 +532,360 @@ pub unsafe extern "C" fn mid_prefab_load_mdix(
     unsafe { load(world, text, err, err_capacity, read_mdix) }
 }
 
+/// The scope of an instance operation, from what C passes.
+///
+/// # Safety
+/// `component` is NULL or a NUL-terminated string.
+unsafe fn read_scope(
+    world: &World,
+    entity: u64,
+    scope: u32,
+    component: *const c_char,
+) -> Result<(Entity, Scope), i32> {
+    let entity = Entity::from_ffi(entity);
+    if !world.is_alive(entity) {
+        return Err(NOT_ALIVE);
+    }
+    let scope = match scope {
+        SCOPE_INSTANCE => Scope::Instance,
+        SCOPE_ENTITY => Scope::Entity(entity),
+        SCOPE_COMPONENT => {
+            if component.is_null() {
+                return Err(NULL_POINTER);
+            }
+            // SAFETY: not NULL, so NUL-terminated by contract.
+            Scope::Component(entity, unsafe { read_text(component) }?.to_string())
+        }
+        _ => return Err(INVALID),
+    };
+    Ok((entity, scope))
+}
+
+/// A count or an error, as an `i32`.
+///
+/// # Safety
+/// As [`report`].
+unsafe fn counted(count: Result<usize, PrefabError>, err: *mut c_char, err_capacity: usize) -> i32 {
+    match count {
+        Ok(count) => i32::try_from(count).unwrap_or(i32::MAX),
+        // SAFETY: the same contract.
+        Err(error) => unsafe { report(&error, err, err_capacity) },
+    }
+}
+
+/// Copies what changed on the instance `entity` is part of as JSON, and a NUL,
+/// into `out_buf`; a NULL `out_buf` returns the length. The form is
+/// `{root, prefab, overrides, added, nodes: [{node, entity}]}`.
+///
+/// Returns the length, or `NullPointer`, `NotAlive`, `NotFound` (not part of an
+/// instance) or `BufferTooSmall` (nothing is written).
+///
+/// # Safety
+/// `world` must be a live handle, and `out_buf` NULL or valid for
+/// `out_buf_capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mid_prefab_changes(
+    world: *const MidEcsWorld,
+    entity: u64,
+    out_buf: *mut c_char,
+    out_buf_capacity: usize,
+) -> i32 {
+    if world.is_null() {
+        return NULL_POINTER;
+    }
+    guard(|| {
+        // SAFETY: `world` is live and not shared during the call.
+        let world = unsafe { &*world }.world();
+        let entity = Entity::from_ffi(entity);
+        if !world.is_alive(entity) {
+            return NOT_ALIVE;
+        }
+        match world.prefab_changes(entity) {
+            // SAFETY: the caller guarantees `out_buf`.
+            Ok(changes) => unsafe {
+                write_text(&changes.to_value().to_json(), out_buf, out_buf_capacity)
+            },
+            Err(error) => status(&error),
+        }
+    })
+}
+
+/// Puts back what `scope` chooses of the instance `entity` is part of, the way
+/// it was spawned, and returns how many changes and added entities that was.
+/// `component` is read only with `MID_PREFAB_SCOPE_COMPONENT`.
+///
+/// Returns the count, or `NullPointer`, `NotAlive`, `NotFound` (not part of an
+/// instance) or `InvalidArgument`, with the reason in `err`.
+///
+/// # Safety
+/// `world` must be a live handle no other thread is using, `component` NULL or
+/// a NUL-terminated string, and `err` NULL or valid for `err_capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mid_prefab_revert(
+    world: *mut MidEcsWorld,
+    entity: u64,
+    scope: u32,
+    component: *const c_char,
+    err: *mut c_char,
+    err_capacity: usize,
+) -> i32 {
+    if world.is_null() {
+        return NULL_POINTER;
+    }
+    guard(|| {
+        // SAFETY: `world` is live and not shared during the call.
+        let world = unsafe { &mut *world }.world_mut();
+        // SAFETY: `component` is as the caller promised.
+        let (entity, scope) = match unsafe { read_scope(world, entity, scope, component) } {
+            Ok(read) => read,
+            Err(code) => return code,
+        };
+        // SAFETY: `err` is as the caller promised.
+        unsafe { counted(world.revert_prefab(entity, &scope), err, err_capacity) }
+    })
+}
+
+/// Copies, as a JSON list, the places [`mid_prefab_apply`] can write what
+/// `scope` chooses: `{"to":"own"}`, `{"to":"base"}` or
+/// `{"to":"nested","at":"..."}`. It is empty when nothing is to be written.
+///
+/// Returns as [`mid_prefab_changes`], with `InvalidArgument` for a scope that
+/// does not fit.
+///
+/// # Safety
+/// As [`mid_prefab_changes`]; `component` is NULL or a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn mid_prefab_apply_targets(
+    world: *const MidEcsWorld,
+    entity: u64,
+    scope: u32,
+    component: *const c_char,
+    out_buf: *mut c_char,
+    out_buf_capacity: usize,
+) -> i32 {
+    if world.is_null() {
+        return NULL_POINTER;
+    }
+    guard(|| {
+        // SAFETY: `world` is live and not shared during the call.
+        let world = unsafe { &*world }.world();
+        // SAFETY: `component` is as the caller promised.
+        let (entity, scope) = match unsafe { read_scope(world, entity, scope, component) } {
+            Ok(read) => read,
+            Err(code) => return code,
+        };
+        match world.prefab_apply_targets(entity, &scope) {
+            Ok(targets) => {
+                let list = Value::List(targets.iter().map(ApplyTo::to_value).collect());
+                // SAFETY: the caller guarantees `out_buf`.
+                unsafe { write_text(&list.to_json(), out_buf, out_buf_capacity) }
+            }
+            Err(error) => status(&error),
+        }
+    })
+}
+
+/// Writes what `scope` chooses of the instance `entity` is part of into a
+/// prefab, and returns how many changes and added nodes that was. `to` is a
+/// `MID_PREFAB_APPLY_*` value, and `at`, read only with
+/// `MID_PREFAB_APPLY_NESTED`, is the address of the nested prefab.
+///
+/// Returns the count, or `NullPointer`, `NotAlive`, `NotFound` (not part of an
+/// instance, or its prefab is gone) or `InvalidArgument`, with the reason in
+/// `err`. Nothing changes on an error.
+///
+/// # Safety
+/// As [`mid_prefab_revert`]; `at` is NULL or a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn mid_prefab_apply(
+    world: *mut MidEcsWorld,
+    entity: u64,
+    scope: u32,
+    component: *const c_char,
+    to: u32,
+    at: *const c_char,
+    err: *mut c_char,
+    err_capacity: usize,
+) -> i32 {
+    if world.is_null() {
+        return NULL_POINTER;
+    }
+    guard(|| {
+        // SAFETY: `world` is live and not shared during the call.
+        let world = unsafe { &mut *world }.world_mut();
+        // SAFETY: `component` is as the caller promised.
+        let (entity, scope) = match unsafe { read_scope(world, entity, scope, component) } {
+            Ok(read) => read,
+            Err(code) => return code,
+        };
+        let to = match to {
+            APPLY_OWN => ApplyTo::Own,
+            APPLY_BASE => ApplyTo::Base,
+            APPLY_NESTED if at.is_null() => return NULL_POINTER,
+            // SAFETY: not NULL, so NUL-terminated by contract.
+            APPLY_NESTED => match unsafe { read_text(at) } {
+                Ok(at) => ApplyTo::Nested(at.to_string()),
+                Err(code) => return code,
+            },
+            _ => return INVALID,
+        };
+        // SAFETY: `err` is as the caller promised.
+        unsafe { counted(world.apply_prefab(entity, &scope, &to), err, err_capacity) }
+    })
+}
+
+/// Turns the instance `entity` is part of into ordinary entities, one level or
+/// completely (`MID_PREFAB_UNPACK_*`).
+///
+/// Returns `Ok` (0), or `NullPointer`, `NotAlive`, `NotFound` (not part of an
+/// instance) or `InvalidArgument`, with the reason in `err`.
+///
+/// # Safety
+/// `world` must be a live handle no other thread is using, and `err` NULL or
+/// valid for `err_capacity` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mid_prefab_unpack(
+    world: *mut MidEcsWorld,
+    entity: u64,
+    how: u32,
+    err: *mut c_char,
+    err_capacity: usize,
+) -> i32 {
+    if world.is_null() {
+        return NULL_POINTER;
+    }
+    guard(|| {
+        // SAFETY: `world` is live and not shared during the call.
+        let world = unsafe { &mut *world }.world_mut();
+        let entity = Entity::from_ffi(entity);
+        if !world.is_alive(entity) {
+            return NOT_ALIVE;
+        }
+        let how = match how {
+            UNPACK_ONE_LEVEL => Unpack::OneLevel,
+            UNPACK_COMPLETELY => Unpack::Completely,
+            _ => return INVALID,
+        };
+        match world.unpack_prefab(entity, how) {
+            Ok(()) => OK,
+            // SAFETY: `err` is as the caller promised.
+            Err(error) => unsafe { report(&error, err, err_capacity) },
+        }
+    })
+}
+
+/// Saves the instance `entity` is part of as a variant of its prefab called
+/// `name`, and makes the instance one of the variant.
+///
+/// Returns `Ok` (0), or `NullPointer`, `NotAlive`, `NotFound` (not part of an
+/// instance, or its prefab is gone) or `InvalidArgument`, with the reason in
+/// `err`. Nothing changes on an error.
+///
+/// # Safety
+/// As [`mid_prefab_capture`].
+#[no_mangle]
+pub unsafe extern "C" fn mid_prefab_save_variant(
+    world: *mut MidEcsWorld,
+    entity: u64,
+    name: *const c_char,
+    err: *mut c_char,
+    err_capacity: usize,
+) -> i32 {
+    if world.is_null() || name.is_null() {
+        return NULL_POINTER;
+    }
+    guard(|| {
+        // SAFETY: `world` is live and not shared during the call.
+        let world = unsafe { &mut *world }.world_mut();
+        // SAFETY: `name` is NUL-terminated.
+        let name = match unsafe { read_text(name) } {
+            Ok(name) => name,
+            Err(code) => return code,
+        };
+        let entity = Entity::from_ffi(entity);
+        if !world.is_alive(entity) {
+            return NOT_ALIVE;
+        }
+        match world.save_prefab_variant(entity, name) {
+            Ok(()) => OK,
+            // SAFETY: `err` is as the caller promised.
+            Err(error) => unsafe { report(&error, err, err_capacity) },
+        }
+    })
+}
+
+/// Copies, as a JSON list of `{node, message}`, what the prefab called `name`
+/// changes that is no longer there. Spawning skips those and keeps them in the
+/// prefab.
+///
+/// Returns the length, or `NullPointer`, `InvalidArgument`, `NotFound` (this
+/// prefab, or one it is built from) or `BufferTooSmall` (nothing is written).
+///
+/// # Safety
+/// `world` must be a live handle no other thread is using, `name` a
+/// NUL-terminated string and `out_buf` NULL or valid for `out_buf_capacity`
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn mid_prefab_stale(
+    world: *mut MidEcsWorld,
+    name: *const c_char,
+    out_buf: *mut c_char,
+    out_buf_capacity: usize,
+) -> i32 {
+    if world.is_null() || name.is_null() {
+        return NULL_POINTER;
+    }
+    guard(|| {
+        // SAFETY: `world` is live and not shared during the call.
+        let world = unsafe { &mut *world }.world_mut();
+        // SAFETY: `name` is NUL-terminated.
+        let name = match unsafe { read_text(name) } {
+            Ok(name) => name,
+            Err(code) => return code,
+        };
+        if let Err(error) = ensure_types(world) {
+            return status(&error);
+        }
+        let found = world
+            .prefabs()
+            .and_then(|library| library.get(name).map(|prefab| (library, prefab)));
+        let Some((library, prefab)) = found else {
+            return NOT_FOUND;
+        };
+        match prefab.flatten(world, Some(library)) {
+            Ok(flat) => {
+                let list = Value::List(flat.stale.iter().map(Stale::to_value).collect());
+                // SAFETY: the caller guarantees `out_buf`.
+                unsafe { write_text(&list.to_json(), out_buf, out_buf_capacity) }
+            }
+            Err(error) => status(&error),
+        }
+    })
+}
+
+/// Copies the asset ID of the prefab called `name`, 32 hex digits, and a NUL
+/// into `out_buf`; a NULL `out_buf` returns the length. The ID stays with the
+/// prefab when it is renamed.
+///
+/// Returns the length, or `NullPointer`, `InvalidArgument`, `NotFound` or
+/// `BufferTooSmall` (nothing is written).
+///
+/// # Safety
+/// As [`mid_prefab_to_mdix`].
+#[no_mangle]
+pub unsafe extern "C" fn mid_prefab_id(
+    world: *const MidEcsWorld,
+    name: *const c_char,
+    out_buf: *mut c_char,
+    out_buf_capacity: usize,
+) -> i32 {
+    fn id(prefab: &Prefab) -> String {
+        prefab.id.map(|id| id.to_string()).unwrap_or_default()
+    }
+    // SAFETY: the same contract.
+    unsafe { text_of(world, name, out_buf, out_buf_capacity, id) }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
@@ -647,6 +1055,329 @@ mod tests {
                 NULL_POINTER
             );
 
+            mid_ecs::ffi::mid_ecs_world_free(world);
+        }
+    }
+
+    /// The JSON a length-then-copy function gives.
+    fn json(read: impl Fn(*mut c_char, usize) -> i32) -> Value {
+        Value::from_json(&text(read).unwrap()).unwrap()
+    }
+
+    fn list(value: &Value) -> &[Value] {
+        match value {
+            Value::List(items) => items,
+            other => panic!("not a list: {other:?}"),
+        }
+    }
+
+    fn keys(value: &Value, key: &str) -> Vec<String> {
+        list(value.get(key).unwrap())
+            .iter()
+            .map(|v| v.get("node").unwrap().as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn an_instance_is_changed_reverted_applied_and_unpacked_through_c() {
+        let mut inner = World::new();
+        let gun = inner.spawn_named("Gun").unwrap();
+        let barrel = inner.spawn_named("Barrel").unwrap();
+        inner.set_parent(barrel, gun).unwrap();
+        let tank = inner.spawn_named("Tank").unwrap();
+        let world = MidEcsWorld::from_world(inner);
+        let (gun_name, tank_name, heavy, none) = (c("gun"), c("tank"), c("heavy"), c("none"));
+        let (gun_node, barrel_node) = (c("Gun"), c("Gun/Barrel"));
+        let name_type = c("mid_name::Name");
+        let mut err = [0 as c_char; 256];
+        let err = err.as_mut_ptr();
+        // SAFETY: `world` is live until the free at the end, and every pointer
+        // is to a value that outlives the call.
+        unsafe {
+            let capture = |root: u64, name: &CString, flags| {
+                mid_prefab_capture_with(
+                    world,
+                    root,
+                    name.as_ptr(),
+                    flags,
+                    ptr::null_mut(),
+                    err,
+                    256,
+                )
+            };
+            let spawn = |name: &CString, parent: u64| {
+                let mut root = 0;
+                let code = mid_prefab_spawn(world, name.as_ptr(), parent, &mut root, err, 256);
+                assert_eq!(code, OK);
+                root
+            };
+            let node = |root: u64, id: &CString| {
+                let mut entity = 0;
+                assert_eq!(mid_prefab_node(world, root, id.as_ptr(), &mut entity), OK);
+                entity
+            };
+            let changes = |entity: u64| json(|b, n| mid_prefab_changes(world, entity, b, n));
+            let id_of = |name: &CString| text(|b, n| mid_prefab_id(world, name.as_ptr(), b, n));
+            let mdix_of = |name: &CString| {
+                text(|b, n| mid_prefab_to_mdix(world, name.as_ptr(), b, n)).unwrap()
+            };
+            let rename = |entity: u64, name: &str| {
+                let world = &mut *world;
+                world
+                    .world_mut()
+                    .set_name(Entity::from_ffi(entity), name)
+                    .unwrap();
+            };
+            let named = |entity: u64| {
+                let world = &*world;
+                world
+                    .world()
+                    .name_of(Entity::from_ffi(entity))
+                    .map(str::to_string)
+            };
+
+            assert_eq!(capture(gun.as_ffi(), &gun_name, 0), OK);
+            spawn(&gun_name, tank.as_ffi());
+            assert_eq!(capture(tank.as_ffi(), &tank_name, KEEP_LINKS), OK);
+            assert!(mdix_of(&tank_name).contains("prefab"), "a link");
+            assert!(!mdix_of(&tank_name).contains("Barrel"), "not a copy");
+            let gun_id = id_of(&gun_name).unwrap();
+            assert_eq!(gun_id.len(), 32);
+            assert!(mdix_of(&tank_name).contains(&gun_id), "named by ID");
+            assert_eq!(id_of(&none), Err(NOT_FOUND));
+
+            let root = spawn(&tank_name, 0);
+            let gun = node(root, &gun_node);
+            let barrel = node(root, &barrel_node);
+            let now = changes(barrel);
+            assert_eq!(now.get("root"), Some(&Value::from_u64(root)));
+            assert_eq!(now.get("prefab"), Some(&Value::Str("tank".into())));
+            assert!(list(now.get("overrides").unwrap()).is_empty());
+            assert_eq!(list(now.get("nodes").unwrap()).len(), 3);
+
+            // A rename inside the nested prefab, and what can be done with it.
+            rename(barrel, "Muzzle");
+            assert_eq!(keys(&changes(root), "overrides"), ["Gun/Barrel"]);
+            let targets = json(|b, n| {
+                mid_prefab_apply_targets(world, barrel, SCOPE_COMPONENT, name_type.as_ptr(), b, n)
+            });
+            let want = r#"[{"to":"own"},{"to":"nested","at":"Gun"}]"#;
+            assert_eq!(targets, Value::from_json(want).unwrap());
+            let nothing =
+                json(|b, n| mid_prefab_apply_targets(world, gun, SCOPE_ENTITY, ptr::null(), b, n));
+            assert!(list(&nothing).is_empty());
+
+            let reverted = mid_prefab_revert(world, barrel, SCOPE_ENTITY, ptr::null(), err, 256);
+            assert_eq!(reverted, 1);
+            assert_eq!(named(barrel).as_deref(), Some("Barrel"));
+
+            rename(barrel, "Muzzle");
+            let applied = mid_prefab_apply(
+                world,
+                root,
+                SCOPE_INSTANCE,
+                ptr::null(),
+                APPLY_NESTED,
+                gun_node.as_ptr(),
+                err,
+                256,
+            );
+            assert_eq!(applied, 1);
+            assert!(mdix_of(&gun_name).contains("Muzzle"));
+            assert!(!mdix_of(&tank_name).contains("Muzzle"));
+            assert!(list(changes(root).get("overrides").unwrap()).is_empty());
+
+            // A removed node, saved as a variant.
+            assert_eq!(mid_ecs::ffi::mid_ecs_world_despawn(world, barrel), OK);
+            assert_eq!(
+                mid_prefab_save_variant(world, root, heavy.as_ptr(), err, 256),
+                OK
+            );
+            assert_ne!(id_of(&heavy), id_of(&tank_name));
+            assert_eq!(
+                changes(root).get("prefab"),
+                Some(&Value::Str("heavy".into()))
+            );
+            let light = spawn(&heavy, 0);
+            let mut found = 0;
+            assert_eq!(
+                mid_prefab_node(world, light, barrel_node.as_ptr(), &mut found),
+                NOT_FOUND
+            );
+
+            assert_eq!(
+                mid_prefab_unpack(world, root, UNPACK_ONE_LEVEL, err, 256),
+                OK
+            );
+            assert_eq!(
+                changes(root).get("prefab"),
+                Some(&Value::Str("tank".into()))
+            );
+            assert_eq!(
+                mid_prefab_unpack(world, root, UNPACK_COMPLETELY, err, 256),
+                OK
+            );
+            assert_eq!(
+                mid_prefab_changes(world, root, ptr::null_mut(), 0),
+                NOT_FOUND
+            );
+            assert_eq!(
+                mid_prefab_unpack(world, root, UNPACK_COMPLETELY, err, 256),
+                NOT_FOUND
+            );
+
+            mid_ecs::ffi::mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn stale_overrides_are_listed_through_c() {
+        let world = MidEcsWorld::from_world(World::new());
+        let base = c(r#"{"name":"base","nodes":[{"id":"a","components":[]}]}"#);
+        let variant =
+            c(r#"{"name":"v","base":"base","overrides":[{"node":"gone","remove":true}]}"#);
+        let orphan = c(r#"{"name":"orphan","base":"missing"}"#);
+        let (v, plain, lost, none) = (c("v"), c("base"), c("orphan"), c("none"));
+        // SAFETY: as above.
+        unsafe {
+            for prefab in [&base, &variant, &orphan] {
+                let code = mid_prefab_load_json(world, prefab.as_ptr(), ptr::null_mut(), 0);
+                assert_eq!(code, OK);
+            }
+            let stale = |name: &CString| text(|b, n| mid_prefab_stale(world, name.as_ptr(), b, n));
+            let listed = Value::from_json(&stale(&v).unwrap()).unwrap();
+            assert_eq!(list(&listed).len(), 1);
+            assert_eq!(listed.to_json().matches("gone").count(), 2, "{listed:?}");
+            assert_eq!(stale(&plain).as_deref(), Ok("[]"));
+            assert_eq!(stale(&lost), Err(NOT_FOUND));
+            assert_eq!(stale(&none), Err(NOT_FOUND));
+            // It still spawns.
+            let mut root = 0;
+            assert_eq!(
+                mid_prefab_spawn(world, v.as_ptr(), 0, &mut root, ptr::null_mut(), 0),
+                OK
+            );
+            mid_ecs::ffi::mid_ecs_world_free(world);
+        }
+    }
+
+    #[test]
+    fn instance_functions_refuse_what_they_cannot_read() {
+        let mut inner = World::new();
+        let plain = inner.spawn();
+        let world = MidEcsWorld::from_world(inner);
+        let (name, component, not_utf8) = (c("p"), c("mid_name::Name"), CString::new(vec![0xff]));
+        let not_utf8 = not_utf8.unwrap();
+        let plain = plain.as_ffi();
+        let null = ptr::null::<c_char>();
+        // A second copy of the handle, to reach the world between calls.
+        let handle = world;
+        // SAFETY: as above.
+        unsafe {
+            let revert = |entity, scope, component| {
+                mid_prefab_revert(world, entity, scope, component, ptr::null_mut(), 0)
+            };
+            let apply = |entity, scope, to, at| {
+                mid_prefab_apply(world, entity, scope, null, to, at, ptr::null_mut(), 0)
+            };
+            // Without a registry there is no instance yet.
+            assert_eq!(revert(plain, SCOPE_INSTANCE, null), NOT_FOUND);
+            assert_eq!(
+                mid_prefab_capture(
+                    world,
+                    plain,
+                    name.as_ptr(),
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    0
+                ),
+                OK
+            );
+            let mut root = 0;
+            assert_eq!(
+                mid_prefab_spawn(world, name.as_ptr(), 0, &mut root, ptr::null_mut(), 0),
+                OK
+            );
+
+            assert_eq!(revert(plain, SCOPE_INSTANCE, null), NOT_FOUND);
+            assert_eq!(revert(0, SCOPE_INSTANCE, null), NOT_ALIVE);
+            assert_eq!(revert(root, 3, null), INVALID);
+            assert_eq!(revert(root, SCOPE_COMPONENT, null), NULL_POINTER);
+            assert_eq!(revert(root, SCOPE_COMPONENT, not_utf8.as_ptr()), INVALID);
+            assert_eq!(revert(root, SCOPE_COMPONENT, component.as_ptr()), 0);
+            assert_eq!(revert(root, SCOPE_INSTANCE, null), 0);
+
+            assert_eq!(apply(root, SCOPE_INSTANCE, 3, null), INVALID);
+            assert_eq!(
+                apply(root, SCOPE_INSTANCE, APPLY_NESTED, null),
+                NULL_POINTER
+            );
+            assert_eq!(
+                apply(root, SCOPE_INSTANCE, APPLY_NESTED, not_utf8.as_ptr()),
+                INVALID
+            );
+            assert_eq!(apply(root, SCOPE_INSTANCE, APPLY_OWN, null), 0);
+            assert_eq!(apply(0, SCOPE_INSTANCE, APPLY_OWN, null), NOT_ALIVE);
+
+            let unpack = |entity, how| mid_prefab_unpack(world, entity, how, ptr::null_mut(), 0);
+            assert_eq!(unpack(root, 2), INVALID);
+            assert_eq!(unpack(0, UNPACK_ONE_LEVEL), NOT_ALIVE);
+            assert_eq!(unpack(plain, UNPACK_ONE_LEVEL), NOT_FOUND);
+
+            let save = |entity, name: *const c_char| {
+                mid_prefab_save_variant(world, entity, name, ptr::null_mut(), 0)
+            };
+            assert_eq!(save(root, null), NULL_POINTER);
+            assert_eq!(save(root, not_utf8.as_ptr()), INVALID);
+            assert_eq!(save(0, name.as_ptr()), NOT_ALIVE);
+            assert_eq!(save(plain, name.as_ptr()), NOT_FOUND);
+            // Over its own prefab it would contain itself.
+            assert_eq!(save(root, name.as_ptr()), INVALID);
+            assert_eq!(mid_prefab_count(world), 1);
+            // The root's name is where it was put, not a change to apply.
+            (&mut *handle)
+                .world_mut()
+                .set_name(Entity::from_ffi(root), "placed")
+                .unwrap();
+            assert_eq!(apply(root, SCOPE_INSTANCE, APPLY_OWN, null), 0);
+
+            let capture = |flags| {
+                mid_prefab_capture_with(
+                    world,
+                    plain,
+                    name.as_ptr(),
+                    flags,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    0,
+                )
+            };
+            assert_eq!(capture(2), INVALID);
+            assert_eq!(capture(KEEP_LINKS), OK);
+
+            assert_eq!(
+                mid_prefab_changes(ptr::null(), root, ptr::null_mut(), 0),
+                NULL_POINTER
+            );
+            assert_eq!(mid_prefab_changes(world, 0, ptr::null_mut(), 0), NOT_ALIVE);
+            assert_eq!(
+                mid_prefab_apply_targets(world, root, 7, null, ptr::null_mut(), 0),
+                INVALID
+            );
+            assert_eq!(
+                mid_prefab_apply_targets(world, plain, SCOPE_INSTANCE, null, ptr::null_mut(), 0),
+                NOT_FOUND
+            );
+
+            // Its prefab gone, an instance can still be reverted, not applied.
+            assert_eq!(mid_prefab_remove(world, name.as_ptr()), OK);
+            assert_eq!(revert(root, SCOPE_INSTANCE, null), 0);
+            (&mut *handle)
+                .world_mut()
+                .set_name(Entity::from_ffi(root), "changed")
+                .unwrap();
+            assert_eq!(apply(root, SCOPE_INSTANCE, APPLY_OWN, null), NOT_FOUND);
+            assert_eq!(save(root, name.as_ptr()), NOT_FOUND);
             mid_ecs::ffi::mid_ecs_world_free(world);
         }
     }

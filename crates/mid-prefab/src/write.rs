@@ -15,8 +15,10 @@ use std::fmt::Write as _;
 
 use mid_reflect::Value;
 use mid_storage::mdix::{quote, HEADER};
+use mid_storage::AssetId;
 
 use crate::prefab::{Node, Prefab, FORMAT_VERSION};
+use crate::reference::{Change, Override, PrefabRef};
 
 /// How many lists and maps may sit inside one another in a `value`. DixScript
 /// allows twelve levels, and a node's own wrapping uses three.
@@ -154,12 +156,66 @@ fn write_names(out: &mut String, key: &str, names: &[String]) {
     out.push(']');
 }
 
+/// A component's or an override's value: `value` when DixScript keeps it,
+/// `json` when it does not, nothing for the type's default.
+fn write_data(out: &mut String, value: Option<&Value>) {
+    match value {
+        None => {}
+        Some(value) if fits(value, 0) => {
+            out.push_str(", value = ");
+            write_value(out, value, false);
+        }
+        Some(value) => {
+            out.push_str(", json = ");
+            quote(out, &value.to_json());
+        }
+    }
+}
+
+/// `"name"`, or `{ id = "..", name = ".." }` when there is an ID.
+fn write_reference(out: &mut String, reference: &PrefabRef) {
+    match reference.id {
+        None => quote(out, &reference.name),
+        Some(id) => {
+            let _ = write!(out, "{{ id = \"{id}\", name = ");
+            quote(out, &reference.name);
+            out.push_str(" }");
+        }
+    }
+}
+
+fn write_override(out: &mut String, one: &Override) {
+    out.push_str("    { node = ");
+    quote(out, &one.node);
+    if let Some(component) = one.change.component() {
+        out.push_str(", type = ");
+        quote(out, component);
+    }
+    match &one.change {
+        Change::Field { path, value, .. } => {
+            out.push_str(", field = ");
+            quote(out, path);
+            write_data(out, Some(value));
+        }
+        Change::Set { value, .. } => write_data(out, value.as_ref()),
+        Change::Remove { .. } | Change::RemoveNode => out.push_str(", remove = true"),
+        Change::Switch { on, .. } => {
+            let _ = write!(out, ", off = {}", !on);
+        }
+    }
+    out.push_str(" }\n");
+}
+
 fn write_node(out: &mut String, node: &Node) {
     out.push_str("    { id = ");
     quote(out, &node.id);
     if let Some(parent) = &node.parent {
         out.push_str(", parent = ");
         quote(out, parent);
+    }
+    if let Some(prefab) = &node.prefab {
+        out.push_str(", prefab = ");
+        write_reference(out, prefab);
     }
     write_names(out, "off", &node.off);
     write_names(out, "removed", &node.removed);
@@ -168,17 +224,7 @@ fn write_node(out: &mut String, node: &Node) {
         out.push_str(if i > 0 { ",\n      " } else { "\n      " });
         out.push_str("{ type = ");
         quote(out, name);
-        match value {
-            None => {}
-            Some(value) if fits(value, 0) => {
-                out.push_str(", value = ");
-                write_value(out, value, false);
-            }
-            Some(value) => {
-                out.push_str(", json = ");
-                quote(out, &value.to_json());
-            }
-        }
+        write_data(out, value.as_ref());
         out.push_str(" }");
     }
     if !node.components.is_empty() {
@@ -187,19 +233,44 @@ fn write_node(out: &mut String, node: &Node) {
     out.push_str("] }\n");
 }
 
-/// `format_version`, `name` and the nodes as `.mdix` text: the form of a prefab and of a scene.
+/// `format_version`, `name` and the nodes as `.mdix` text: the form of a scene.
 pub(crate) fn document(name: &str, nodes: &[Node]) -> String {
+    render(name, None, None, &[], nodes)
+}
+
+/// A scene, or with the last three a prefab that may take from others.
+fn render(
+    name: &str,
+    id: Option<AssetId>,
+    base: Option<&PrefabRef>,
+    overrides: &[Override],
+    nodes: &[Node],
+) -> String {
     let mut out = String::from(HEADER);
-    let _ = write!(
-        out,
-        "@DATA(\n  format_version = {FORMAT_VERSION}\n  name = "
-    );
+    let _ = write!(out, "@DATA(\n  format_version = {FORMAT_VERSION}");
+    if let Some(id) = id {
+        let _ = write!(out, "\n  id = \"{id}\"");
+    }
+    out.push_str("\n  name = ");
     quote(&mut out, name);
-    // A group with no entries is a syntax error, so an empty list is spelled out.
+    if let Some(base) = base {
+        out.push_str("\n  base = ");
+        write_reference(&mut out, base);
+    }
+    // A group with no entries is a syntax error, so an empty list is spelled
+    // out, before any group that would otherwise take the line.
     if nodes.is_empty() {
-        out.push_str("\n  nodes = []\n");
-    } else {
-        out.push_str("\n\n  nodes::\n");
+        out.push_str("\n  nodes = []");
+    }
+    out.push('\n');
+    if !overrides.is_empty() {
+        out.push_str("\n  overrides::\n");
+        for one in overrides {
+            write_override(&mut out, one);
+        }
+    }
+    if !nodes.is_empty() {
+        out.push_str("\n  nodes::\n");
         for node in nodes {
             write_node(&mut out, node);
         }
@@ -212,23 +283,31 @@ impl Prefab {
     /// The prefab as `.mdix` text. The same prefab always gives the same text.
     #[must_use]
     pub fn to_mdix(&self) -> String {
-        document(&self.name, &self.nodes)
+        render(
+            &self.name,
+            self.id,
+            self.base.as_ref(),
+            &self.overrides,
+            &self.nodes,
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use mid_storage::AssetId;
+
     use super::*;
 
     fn written(value: Value) -> String {
-        let prefab = Prefab {
-            name: "p".into(),
-            nodes: vec![Node {
+        let prefab = Prefab::new(
+            "p",
+            vec![Node {
                 id: "n".into(),
                 components: vec![("t".into(), Some(value))],
                 ..Node::default()
             }],
-        };
+        );
         let text = prefab.to_mdix();
         let start = text.find("type = \"t\", ").unwrap() + "type = \"t\", ".len();
         let end = text[start..].rfind(" }\n    ] }").unwrap() + start;
@@ -241,9 +320,9 @@ mod tests {
 
     #[test]
     fn a_whole_file_reads_like_this() {
-        let prefab = Prefab {
-            name: "Orc".into(),
-            nodes: vec![
+        let prefab = Prefab::new(
+            "Orc",
+            vec![
                 Node {
                     id: "Orc".into(),
                     components: vec![("a::Tag".into(), None)],
@@ -257,7 +336,7 @@ mod tests {
                     ..Node::default()
                 },
             ],
-        };
+        );
         let expected = concat!(
             "// Brought to u by MidManStudio\n",
             "@CONFIG(\n  version -> \"1.0.0\"\n  features -> \"data\"\n)\n\n",
@@ -269,6 +348,54 @@ mod tests {
             ")\n",
         );
         assert_eq!(prefab.to_mdix(), expected);
+    }
+
+    #[test]
+    fn a_variant_reads_like_this() {
+        let id = |n| AssetId::from_u128(n).unwrap();
+        let change = |change| Override::new("Gun/Barrel", change);
+        let t = || "t".to_string();
+        let prefab = Prefab {
+            name: "Red".into(),
+            id: Some(id(2)),
+            base: Some(PrefabRef {
+                id: Some(id(1)),
+                name: "Tank".into(),
+            }),
+            overrides: vec![
+                change(Change::Field {
+                    component: t(),
+                    path: "a.b".into(),
+                    value: Value::Int(1),
+                }),
+                change(Change::Set {
+                    component: t(),
+                    value: None,
+                }),
+                change(Change::Remove { component: t() }),
+                change(Change::Switch {
+                    component: t(),
+                    on: false,
+                }),
+                change(Change::RemoveNode),
+            ],
+            nodes: Vec::new(),
+        };
+        let expected = concat!(
+            "@DATA(\n  format_version = 1\n",
+            "  id = \"00000000000000000000000000000002\"\n",
+            "  name = \"Red\"\n",
+            "  base = { id = \"00000000000000000000000000000001\", name = \"Tank\" }\n",
+            "  nodes = []\n",
+            "\n  overrides::\n",
+            "    { node = \"Gun/Barrel\", type = \"t\", field = \"a.b\", value = 1 }\n",
+            "    { node = \"Gun/Barrel\", type = \"t\" }\n",
+            "    { node = \"Gun/Barrel\", type = \"t\", remove = true }\n",
+            "    { node = \"Gun/Barrel\", type = \"t\", off = true }\n",
+            "    { node = \"Gun/Barrel\", remove = true }\n",
+            ")\n",
+        );
+        assert_eq!(prefab.to_mdix(), format!("{HEADER}{expected}"));
     }
 
     #[test]

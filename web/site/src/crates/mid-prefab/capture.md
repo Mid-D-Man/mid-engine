@@ -7,7 +7,8 @@
 Reads an entity and everything below it. Every registered component is kept. Node ids
 come from the entities' names, with `.001` and so on for twins. A handle that points
 outside the subtree is written as dead. Components the registry does not know are
-left out and counted in `Captured::unregistered`. The world is not changed.
+left out and counted in `Captured::unregistered`. Placed prefabs are copied in; see
+[`compose`](compose.md) to keep them linked. The world is not changed.
 
 ## Example usage
 

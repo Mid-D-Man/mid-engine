@@ -6,11 +6,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mid_ecs::{described_handle, ClonePlan, Entity, EntityMapper, HandleVisitor, World};
+use mid_ecs::{described_handle, ClonePlan, Entity, World};
 use mid_name::WorldNames;
-use mid_reflect::{Reflect, ReflectError, Value};
+use mid_reflect::{Reflect, Value};
 
-use crate::member::{PrefabMember, MEMBER_TYPE};
+use crate::live::{Live, Terms};
+use crate::member::PrefabMember;
 use crate::prefab::{Node, Prefab, PrefabError};
 
 /// The transforms the engine computes from the local ones. A file lists them
@@ -27,41 +28,8 @@ pub struct Captured {
     pub unregistered: Vec<(String, usize)>,
 }
 
-/// Turns the handles in a value into node ids. A handle to an entity outside
-/// the subtree becomes dead.
-struct ToIds<'a> {
-    index: &'a HashMap<Entity, usize>,
-    ids: &'a [String],
-}
-
-impl EntityMapper for ToIds<'_> {
-    /// For a type that maps its own handles: the number is kept as the
-    /// handle of the node, since there is no place to write an id.
-    fn map_entity(&mut self, entity: Entity) -> Entity {
-        match self.index.get(&entity) {
-            Some(&i) => described_handle(i),
-            None => Entity::dead(),
-        }
-    }
-}
-
-impl HandleVisitor for ToIds<'_> {
-    fn visit(&mut self, value: &mut Value) -> Result<(), ReflectError> {
-        let entity = Entity::from_value(value)?;
-        *value = match self.index.get(&entity) {
-            Some(&i) => Value::Str(self.ids[i].clone()),
-            None => Entity::dead().to_value(),
-        };
-        Ok(())
-    }
-
-    fn mapper(&mut self) -> &mut dyn EntityMapper {
-        self
-    }
-}
-
 /// An id is not empty and has no `/`.
-fn id_from(text: &str) -> String {
+pub(crate) fn id_from(text: &str) -> String {
     let id = text.replace('/', "_");
     if id.is_empty() {
         "Node".to_string()
@@ -74,7 +42,11 @@ fn id_from(text: &str) -> String {
 /// `want` already ends in is replaced rather than added to. `next` keeps the
 /// number to try for each name, so that a level of same-named things is not
 /// counted from the start every time.
-fn unused(used: &mut HashSet<String>, next: &mut HashMap<String, u32>, want: String) -> String {
+pub(crate) fn unused(
+    used: &mut HashSet<String>,
+    next: &mut HashMap<String, u32>,
+    want: String,
+) -> String {
     if used.insert(want.clone()) {
         return want;
     }
@@ -99,6 +71,14 @@ fn unused(used: &mut HashSet<String>, next: &mut HashMap<String, u32>, want: Str
     }
 }
 
+/// The id an entity spawned from a prefab was given: the last part of its
+/// node's address.
+pub(crate) fn member_id(world: &World, entity: Entity) -> Option<String> {
+    let member = world.get::<PrefabMember>(entity)?;
+    let id = member.node.rsplit('/').next().unwrap_or_default();
+    Some(id_from(id))
+}
+
 /// An entity spawned from a prefab keeps its node id; the others take their
 /// name, or `Node`.
 fn node_ids(world: &World, entities: &[Entity]) -> Vec<String> {
@@ -106,8 +86,7 @@ fn node_ids(world: &World, entities: &[Entity]) -> Vec<String> {
     let mut ids: Vec<Option<String>> = entities
         .iter()
         .map(|&entity| {
-            let member = world.get::<PrefabMember>(entity)?;
-            let id = id_from(&member.node);
+            let id = member_id(world, entity)?;
             used.insert(id.clone()).then_some(id)
         })
         .collect();
@@ -126,85 +105,40 @@ pub(crate) type LeftOut = Vec<(String, usize)>;
 
 /// The nodes of `roots` and everything below them, root after root, and what was left out. One id
 /// index spans them all, so a handle from under one root to under another is kept. `keep_mark`
-/// writes [`PrefabMember`] as any other component.
+/// writes [`PrefabMember`] and [`PrefabInstance`](crate::PrefabInstance) as any other component.
 pub(crate) fn read_nodes(
     world: &World,
     roots: &[Entity],
     keep_mark: bool,
 ) -> Result<(Vec<Node>, LeftOut), PrefabError> {
     let registry = world.type_registry().ok_or(PrefabError::NoRegistry)?;
-    let member_known = registry.get(MEMBER_TYPE).is_some();
     let plan = ClonePlan::new(registry);
-    let mut set = Vec::new();
-    for &root in roots {
-        let base = set.len();
-        let below = world
-            .describe_subtree(&plan, root)
-            .map_err(|_| PrefabError::NotAlive(root))?;
-        set.extend(below.into_iter().map(|(entity, mut described)| {
-            described.parent = described.parent.map(|p| p + base);
-            (entity, described)
-        }));
-    }
+    let live = Live::read(world, &plan, registry, roots, keep_mark)?;
+    let ids = node_ids(world, &live.entities);
 
-    let entities: Vec<Entity> = set.iter().map(|(entity, _)| *entity).collect();
-    let ids = node_ids(world, &entities);
-    let index: HashMap<Entity, usize> = entities
-        .iter()
-        .enumerate()
-        .map(|(i, &entity)| (entity, i))
-        .collect();
-    if index.len() != entities.len() {
-        return Err(PrefabError::Invalid(
-            "a root is listed twice or is below another root".into(),
-        ));
-    }
+    let handle = |e: Entity| match live.index.get(&e) {
+        Some(&i) => Value::Str(ids[i].clone()),
+        None => Entity::dead().to_value(),
+    };
+    // A type with its own mapping has nowhere to write an id: the number is
+    // kept as the handle of the node.
+    let number = |e: Entity| match live.index.get(&e) {
+        Some(&i) => described_handle(i),
+        None => Entity::dead(),
+    };
+    let terms = Terms {
+        handle: &handle,
+        number: &number,
+    };
 
-    let mut nodes = Vec::with_capacity(set.len());
+    let mut nodes = Vec::with_capacity(ids.len());
     let mut unregistered = Vec::new();
-    for (i, (entity, described)) in set.into_iter().enumerate() {
-        let mut components = Vec::new();
-        for (type_name, mut value) in described.components {
-            if type_name == MEMBER_TYPE && !keep_mark {
-                continue;
-            }
-            if DERIVED.contains(&type_name.as_str()) {
-                components.push((type_name, None));
-                continue;
-            }
-            let mut visitor = ToIds {
-                index: &index,
-                ids: &ids,
-            };
-            plan.schema()
-                .visit_named(&type_name, &mut value, &mut visitor)
-                .map_err(|e| PrefabError::BadValue {
-                    node: ids[i].clone(),
-                    component: type_name.clone(),
-                    message: e.to_string(),
-                })?;
-            components.push((type_name, Some(value)));
+    for (i, described) in live.described.iter().enumerate() {
+        if described.unregistered > 0 {
+            unregistered.push((ids[i].clone(), described.unregistered));
         }
-
-        // A mark that is not to be written is no loss when the registry does not know it either.
-        let marked = !keep_mark && !member_known && world.get::<PrefabMember>(entity).is_some();
-        let left_out = described.unregistered.saturating_sub(usize::from(marked));
-        if left_out > 0 {
-            unregistered.push((ids[i].clone(), left_out));
-        }
-
-        let keep = |list: Vec<String>| -> Vec<String> {
-            list.into_iter()
-                .filter(|n| keep_mark || n != MEMBER_TYPE)
-                .collect()
-        };
-        nodes.push(Node {
-            id: ids[i].clone(),
-            parent: described.parent.map(|p| ids[p].clone()),
-            components,
-            off: keep(described.off),
-            removed: keep(described.without),
-        });
+        let parent = described.parent.map(|p| ids[p].clone());
+        nodes.push(live.node(&plan, i, ids[i].clone(), parent, &terms)?);
     }
     Ok((nodes, unregistered))
 }
@@ -218,15 +152,15 @@ impl Prefab {
     /// and one that points outside it as a dead handle. A component that
     /// something requires and the entity no longer has is listed as removed.
     ///
+    /// The result is a plain prefab: prefabs placed in the subtree are copied
+    /// in. [`Prefab::capture_linked`] keeps them as links.
+    ///
     /// # Errors
     /// [`PrefabError::NoRegistry`], [`PrefabError::NotAlive`], or
     /// [`PrefabError::Invalid`] for an empty `name`.
     pub fn capture(world: &World, root: Entity, name: &str) -> Result<Captured, PrefabError> {
         let (nodes, unregistered) = read_nodes(world, &[root], false)?;
-        let prefab = Prefab {
-            name: name.to_string(),
-            nodes,
-        };
+        let prefab = Prefab::new(name, nodes);
         prefab.validate()?;
         Ok(Captured {
             prefab,
@@ -240,6 +174,7 @@ mod tests {
     use mid_ecs::{GlobalTransform, LocalTransform};
 
     use super::*;
+    use crate::member::MEMBER_TYPE;
     use crate::testing::{world, Follow, Health, RawLink, Tag, Target, Unregistered};
 
     fn named(world: &mut World, name: &str, parent: Option<Entity>) -> Entity {

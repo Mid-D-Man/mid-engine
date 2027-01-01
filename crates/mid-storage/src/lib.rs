@@ -8,6 +8,8 @@
 //! [`ProjectPath`], written with [`write_atomic`] and, for `.mdix`, read through `mdix::read`
 //! (feature `dixscript`), which refuses a file that reaches outside its own text.
 //!
+//! [`AssetId`] is the name a file is known by when it is renamed or moved.
+//!
 //! Using the engine as a library needs none of this.
 //!
 //! ```
@@ -21,6 +23,7 @@
 
 mod atomic;
 mod error;
+mod id;
 pub mod mdix;
 mod path;
 mod project;
@@ -31,6 +34,7 @@ mod testing;
 
 pub use atomic::write_atomic;
 pub use error::StorageError;
+pub use id::{AssetId, ParseAssetIdError};
 pub use path::ProjectPath;
 pub use project::{Project, FORMAT_VERSION, SCENE_SUFFIX};
 pub use root::{ProjectRoot, CACHE_DIR, PROJECT_FILE};

@@ -71,7 +71,7 @@ fn a_captured_prefab_is_kept_returned_and_spawned() {
         "world.spawn_prefab",
         &format!(r#"{{"name":"tank","parent":{}}}"#, id(holder)),
     );
-    assert_eq!(keys(&spawned), ["entity", "nodes", "skipped"]);
+    assert_eq!(keys(&spawned), ["entity", "nodes", "skipped", "stale"]);
     let copy = entity_in(&spawned, "entity");
     assert_ne!(copy, root);
     assert_eq!(f.world.parent(copy), Some(holder));
@@ -172,8 +172,13 @@ fn refusals_have_their_codes_and_spawn_nothing() {
         ),
         (
             "world.add_prefab",
-            r#"{"prefab":{"name":"p","base":"q","nodes":[{"id":"a"}]}}"#.to_string(),
+            r#"{"prefab":{"format_version":2,"name":"p","nodes":[{"id":"a"}]}}"#.to_string(),
             code::REFUSED,
+        ),
+        (
+            "world.spawn_prefab",
+            r#"{"prefab":{"name":"p","base":"q"}}"#.to_string(),
+            code::NOT_PRESENT,
         ),
         (
             "world.capture_prefab",
@@ -211,6 +216,14 @@ fn a_type_the_world_keeps_in_the_other_storage_is_refused_and_not_a_panic() {
     f.world.insert(entity, Health { current: 1, max: 1 });
     let params = r#"{"prefab":{"name":"p","nodes":[{"id":"a","components":[{"type":"test::Health","value":{"current":1,"max":1}}]}]}}"#;
     assert_eq!(f.code("world.spawn_prefab", params), code::REFUSED);
+
+    // Nor when it comes in through a nested prefab or a base.
+    f.ok("world.add_prefab", params);
+    let nesting =
+        r#"{"prefab":{"name":"n","nodes":[{"id":"a"},{"id":"b","parent":"a","prefab":"p"}]}}"#;
+    assert_eq!(f.code("world.spawn_prefab", nesting), code::REFUSED);
+    let variant = r#"{"prefab":{"name":"v","base":"p"}}"#;
+    assert_eq!(f.code("world.spawn_prefab", variant), code::REFUSED);
 }
 
 #[test]
@@ -226,4 +239,220 @@ fn a_world_without_a_registry_says_so() {
         assert!(reply.contains(&code::NO_REGISTRY.to_string()), "{reply}");
     }
     assert_eq!(world.entity_count(), 1);
+}
+
+/// A `tank` that links a `gun` with a `Barrel`, and one spawned copy: its
+/// root, gun and barrel.
+fn linked(f: &mut Fixture) -> (Entity, Entity, Entity) {
+    let gun = f.named("Gun", None);
+    f.named("Barrel", Some(gun));
+    f.ok("world.capture_prefab", r#"{"entity":"Gun","name":"gun"}"#);
+    f.world.despawn(gun);
+    let tank = f.named("Tank", None);
+    f.ok(
+        "world.spawn_prefab",
+        &format!(r#"{{"name":"gun","parent":{}}}"#, id(tank)),
+    );
+    let captured = f.ok(
+        "world.capture_prefab",
+        r#"{"entity":"Tank","name":"tank","keep_links":true}"#,
+    );
+    let text = captured.get("prefab").unwrap().to_json();
+    assert!(text.contains(r#""prefab":{"id":"#), "a link: {text}");
+    assert!(!text.contains("Barrel"), "not a copy: {text}");
+    f.world.despawn(tank);
+
+    let spawned = f.ok("world.spawn_prefab", r#"{"name":"tank"}"#);
+    let root = entity_in(&spawned, "entity");
+    let nodes = spawned.get("nodes").unwrap().as_list().unwrap();
+    let node = |wanted: &str| {
+        let found = nodes
+            .iter()
+            .find(|n| n.get("id").unwrap().as_str() == Some(wanted));
+        entity_in(found.expect(wanted), "entity")
+    };
+    (root, node("Gun"), node("Gun/Barrel"))
+}
+
+fn changed_nodes(f: &mut Fixture, entity: Entity) -> Vec<String> {
+    let changes = f.ok(
+        "world.prefab_changes",
+        &format!(r#"{{"entity":{}}}"#, id(entity)),
+    );
+    let list = changes.get("overrides").unwrap().as_list().unwrap();
+    list.iter()
+        .map(|o| o.get("node").unwrap().as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn an_instance_is_listed_reverted_applied_saved_and_unpacked() {
+    let mut f = fixture();
+    let (root, gun, barrel) = linked(&mut f);
+    let changes = f.ok(
+        "world.prefab_changes",
+        &format!(r#"{{"entity":{}}}"#, id(barrel)),
+    );
+    assert_eq!(
+        keys(&changes),
+        ["root", "prefab", "overrides", "added", "nodes"]
+    );
+    assert_eq!(entity_in(&changes, "root"), root);
+    assert_eq!(changes.get("prefab"), Some(&Value::from("tank")));
+    assert_eq!(changed_nodes(&mut f, root), [] as [&str; 0]);
+
+    f.world.set_name(barrel, "Muzzle").unwrap();
+    assert_eq!(changed_nodes(&mut f, root), ["Gun/Barrel"]);
+    let one = format!(r#"{{"entity":{},"scope":"entity"}}"#, id(barrel));
+    assert_eq!(
+        f.ok("world.prefab_apply_targets", &one).to_json(),
+        r#"{"targets":[{"to":"own"},{"to":"nested","at":"Gun"}]}"#
+    );
+    let named = format!(
+        r#"{{"entity":{},"scope":"component","component":"mid_name::Name"}}"#,
+        id(barrel)
+    );
+    // A change elsewhere, which the scope of one component leaves alone.
+    f.world.set_name(gun, "Cannon").unwrap();
+    assert_eq!(
+        f.ok("world.revert_prefab", &named).to_json(),
+        r#"{"reverted":1}"#
+    );
+    assert_eq!(f.world.name_of(barrel), Some("Barrel"));
+    assert_eq!(f.world.name_of(gun), Some("Cannon"));
+    let cannon = format!(r#"{{"entity":{},"scope":"entity"}}"#, id(gun));
+    assert_eq!(
+        f.ok("world.revert_prefab", &cannon).to_json(),
+        r#"{"reverted":1}"#
+    );
+    assert_eq!(f.world.name_of(gun), Some("Gun"));
+
+    f.world.set_name(barrel, "Muzzle").unwrap();
+    let into_gun = format!(r#"{{"entity":{},"into":"nested","at":"Gun"}}"#, id(root));
+    assert_eq!(
+        f.ok("world.apply_prefab", &into_gun).to_json(),
+        r#"{"applied":1}"#
+    );
+    let gun_text = f.ok("world.get_prefab", r#"{"name":"gun"}"#);
+    assert!(gun_text.get("prefab").unwrap().to_json().contains("Muzzle"));
+    assert_eq!(changed_nodes(&mut f, root), [] as [&str; 0]);
+
+    f.world.despawn(barrel);
+    let save = format!(r#"{{"entity":{},"name":"stubby"}}"#, id(root));
+    let saved = f.ok("world.save_prefab_variant", &save);
+    assert_eq!(keys(&saved), ["prefab", "mdix"]);
+    let base = saved.get("prefab").unwrap().get("base").unwrap();
+    assert_eq!(base.get("name"), Some(&Value::from("tank")));
+    assert_eq!(names(&mut f).to_json(), r#"["gun","stubby","tank"]"#);
+
+    let whole = format!(r#"{{"entity":{}}}"#, id(root));
+    assert_eq!(f.ok("world.unpack_prefab", &whole), Value::Null);
+    let changes = f.ok("world.prefab_changes", &whole);
+    assert_eq!(changes.get("prefab"), Some(&Value::from("tank")));
+    let all = format!(r#"{{"entity":{},"completely":true}}"#, id(root));
+    assert_eq!(f.ok("world.unpack_prefab", &all), Value::Null);
+    assert_eq!(f.code("world.prefab_changes", &whole), code::NOT_PRESENT);
+
+    let stale = f.ok(
+        "world.spawn_prefab",
+        r#"{"prefab":{"name":"s","base":"tank","overrides":[{"node":"gone","remove":true}]}}"#,
+    );
+    let listed = stale.get("stale").unwrap().as_list().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].get("node"), Some(&Value::from("gone")));
+}
+
+#[test]
+fn instance_methods_refuse_what_they_cannot_read() {
+    let mut f = fixture();
+    let (root, ..) = linked(&mut f);
+    let plain = f.world.spawn();
+    let gone = f.world.spawn();
+    f.world.despawn(gone);
+    let count = f.world.entity_count();
+
+    let methods = [
+        "world.prefab_changes",
+        "world.revert_prefab",
+        "world.prefab_apply_targets",
+        "world.apply_prefab",
+        "world.unpack_prefab",
+        "world.save_prefab_variant",
+    ];
+    for method in methods {
+        for (entity, expected) in [(gone, code::ENTITY_NOT_ALIVE), (plain, code::NOT_PRESENT)] {
+            let name = if method.ends_with("variant") {
+                r#","name":"x""#
+            } else {
+                ""
+            };
+            let params = format!(r#"{{"entity":{}{name}}}"#, id(entity));
+            assert_eq!(f.code(method, &params), expected, "{method} {params}");
+        }
+    }
+
+    for (method, extra, expected) in [
+        (
+            "world.revert_prefab",
+            r#""scope":"nope""#,
+            code::INVALID_PARAMS,
+        ),
+        ("world.revert_prefab", r#""scope":1"#, code::INVALID_PARAMS),
+        (
+            "world.revert_prefab",
+            r#""scope":"component""#,
+            code::INVALID_PARAMS,
+        ),
+        (
+            "world.revert_prefab",
+            r#""component":"mid_name::Name""#,
+            code::INVALID_PARAMS,
+        ),
+        (
+            "world.apply_prefab",
+            r#""into":"nested""#,
+            code::INVALID_PARAMS,
+        ),
+        ("world.apply_prefab", r#""at":"Gun""#, code::INVALID_PARAMS),
+        (
+            "world.apply_prefab",
+            r#""into":"elsewhere""#,
+            code::INVALID_PARAMS,
+        ),
+        (
+            "world.unpack_prefab",
+            r#""completely":"yes""#,
+            code::INVALID_PARAMS,
+        ),
+        (
+            "world.save_prefab_variant",
+            r#""name":"tank""#,
+            code::BAD_VALUE,
+        ),
+    ] {
+        let params = format!(r#"{{"entity":{},{extra}}}"#, id(root));
+        assert_eq!(f.code(method, &params), expected, "{method} {params}");
+    }
+    assert_eq!(f.world.entity_count(), count);
+
+    // A target that cannot take the change is refused, and nothing moves.
+    f.world.set_name(root, "Moved").unwrap();
+    let placement = format!(r#"{{"entity":{}}}"#, id(root));
+    assert_eq!(
+        f.ok("world.apply_prefab", &placement).to_json(),
+        r#"{"applied":0}"#,
+        "the root's name is where it was put"
+    );
+    let extra = f.named("Extra", Some(root));
+    let wrong = format!(r#"{{"entity":{},"into":"base"}}"#, id(extra));
+    assert_eq!(f.code("world.apply_prefab", &wrong), code::BAD_VALUE);
+    assert_eq!(changed_nodes(&mut f, root), [] as [&str; 0]);
+    f.ok("world.remove_prefab", r#"{"name":"tank"}"#);
+    assert_eq!(f.code("world.apply_prefab", &placement), code::NOT_PRESENT);
+    assert_eq!(
+        f.ok("world.revert_prefab", &placement).to_json(),
+        r#"{"reverted":1}"#,
+        "the added one goes"
+    );
+    assert!(!f.world.is_alive(extra));
 }

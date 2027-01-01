@@ -30,9 +30,10 @@ use crate::text::{fit, TextMeasure};
 use crate::viewport::{Viewport, SELECTED};
 use crate::world::{NewShape, EditorWorld, HierarchyRow};
 use mid_ecs::Entity;
+use mid_prefab::{ApplyTo, Unpack};
 
 use interact::{ActiveField, FieldId};
-use prefab_view::ProjectView;
+use prefab_view::{About, ProjectView};
 
 // The look follows the flecs explorer: a near-black window, grey-blue cards with rounded corners and a gap between them, a dark blue
 // selected row, dark input fields with green numbers. The values are sampled from a screenshot of it (docs/mid-editor.md, "The look").
@@ -172,12 +173,31 @@ enum Action {
     ResetScene,
     /// Takes the entity and what is under it out of the world.
     Delete(Entity),
-    /// Keeps the entity and what is under it as a prefab.
+    /// Keeps the entity and what is under it as a prefab, asking about links
+    /// if there is something to ask.
     MakePrefab(Entity),
+    /// The same, keeping placed prefabs as links (`true`) or copying them in.
+    MakePrefabAs(Entity, bool),
     /// Shows the widgets or the prefabs on the project tab.
     ShowProject(ProjectView),
     /// Places a copy of the prefab this key stands for.
     PlacePrefab(u32),
+    /// Places one under the selection.
+    PlaceChildPrefab(u32),
+    /// Opens the choices for the instance the entity is part of.
+    PrefabMenu(Entity),
+    /// Opens the choices for one changed component.
+    ComponentMenu(Entity, TypeId),
+    /// Puts back what was spawned.
+    Revert(Entity, About),
+    /// Writes changes into a prefab, asking which if there is a choice.
+    AskApply(Entity, About),
+    /// Writes them into the target of this index.
+    Apply(Entity, About, usize),
+    /// Saves the instance as a variant.
+    SaveVariant(Entity),
+    /// Turns the instance into ordinary entities.
+    Unpack(Entity, Unpack),
     /// Copies the prefab's text.
     CopyPrefab(u32),
     /// Writes the scene, asking first if the file there could not be read.
@@ -220,29 +240,47 @@ impl Confirm {
         }
     }
 
-    /// The question, what it costs, and the button that says yes.
-    fn words(self, shelf: &Shelf) -> (String, &'static str, &'static str) {
+    /// The question, what it costs in one or two lines, and the button that
+    /// says yes.
+    fn words(self, shelf: &Shelf) -> (String, [String; 2], &'static str) {
         match self {
             Confirm::ResetScene => (
                 "Reset the scene?".to_string(),
-                "What you added or changed is lost.",
+                [
+                    "What you added or changed is lost.".to_string(),
+                    String::new(),
+                ],
                 "Reset",
             ),
             Confirm::LoadScene => (
                 "Load the saved scene?".to_string(),
-                "Changes since the last save are lost.",
+                [
+                    "Changes since the last save are lost.".to_string(),
+                    String::new(),
+                ],
                 "Load",
             ),
             Confirm::ReplaceSceneFile => (
                 "Replace the saved scene?".to_string(),
-                "That file could not be read. It is lost.",
+                [
+                    "That file could not be read. It is lost.".to_string(),
+                    String::new(),
+                ],
                 "Replace",
             ),
-            Confirm::DeletePrefab(key) => (
-                format!("Delete {}?", shelf.name_of(key).unwrap_or("the prefab")),
-                "Its file goes. Placed copies stay.",
-                "Delete",
-            ),
+            Confirm::DeletePrefab(key) => {
+                let name = shelf.name_of(key).unwrap_or("the prefab");
+                let users = shelf.library().dependants(name);
+                let used = match users.as_slice() {
+                    [] => String::new(),
+                    users => format!("Needed by {}.", users.join(", ")),
+                };
+                (
+                    format!("Delete {name}?"),
+                    ["Its file goes. Placed copies stay.".to_string(), used],
+                    "Delete",
+                )
+            }
         }
     }
 }
@@ -517,9 +555,16 @@ pub struct Editor {
     field: Option<ActiveField>,
     /// How much of each edge of the screen the system draws over.
     insets: Insets<f32>,
-    /// Whether the hierarchy's add menu is open, and what its items do.
+    /// Whether the hierarchy's add menu is open, and what the items of the
+    /// menu that shows do.
     menu: bool,
     menu_items: Vec<Action>,
+    /// A menu of choices about a prefab, if one is open.
+    choices: Option<Vec<(String, Action)>>,
+    /// Where the button that was last tapped is: choices open beside it.
+    anchor: Area,
+    /// Where the changes of the last apply that asked can go.
+    targets: Vec<ApplyTo>,
     /// An entity whose row is to be scrolled into sight.
     reveal: Option<Entity>,
     /// How many cubes the scene was last made with: what a reset goes back to.
@@ -582,6 +627,9 @@ impl Editor {
             insets: Insets::ZERO,
             menu: false,
             menu_items: Vec::new(),
+            choices: None,
+            anchor: Area::default(),
+            targets: Vec::new(),
             reveal: None,
             demo_count: 12,
             speed: Slider::new(1.0, 0.0, 2.0).with_step(0.05),
@@ -792,6 +840,7 @@ impl Editor {
         // The nodes are about to be replaced: end what holds on to them.
         self.finish_edit();
         self.menu = false;
+        self.choices = None;
         self.cancel_pointers();
         let before = self.unit;
         self.unit = Self::unit_for(width, height);
@@ -923,8 +972,9 @@ impl Editor {
     fn perform(&mut self, action: Action) {
         // Nothing typed is lost to whatever the action does.
         self.finish_edit();
-        // Anything done closes the add menu.
+        // Anything done closes the menu that is open.
         let was_open = std::mem::take(&mut self.menu);
+        self.choices = None;
         match action {
             Action::SetMode(m) => {
                 self.mode = m;
@@ -1019,12 +1069,21 @@ impl Editor {
                     self.log(format!("deleted {name}"));
                 }
             }
-            Action::MakePrefab(e) => self.make_prefab(e),
+            Action::MakePrefab(e) => self.ask_make_prefab(e),
+            Action::MakePrefabAs(e, keep_links) => self.make_prefab(e, keep_links),
             Action::ShowProject(view) => {
                 self.project = view;
                 self.scroll.scroll_to(0.0);
             }
-            Action::PlacePrefab(key) => self.place_prefab(key),
+            Action::PlacePrefab(key) => self.place_prefab(key, false),
+            Action::PlaceChildPrefab(key) => self.place_prefab(key, true),
+            Action::PrefabMenu(e) => self.prefab_menu(e),
+            Action::ComponentMenu(e, component) => self.component_menu(e, component),
+            Action::Revert(e, about) => self.revert_prefab(e, about),
+            Action::AskApply(e, about) => self.ask_apply(e, about),
+            Action::Apply(e, about, target) => self.apply_to(e, about, target),
+            Action::SaveVariant(e) => self.save_variant(e),
+            Action::Unpack(e, how) => self.unpack_prefab(e, how),
             Action::CopyPrefab(key) => self.copy_prefab(key),
             Action::AskDeletePrefab(key) => self.confirm = Some(Confirm::DeletePrefab(key)),
             Action::SaveScene => {
@@ -1496,7 +1555,21 @@ impl Editor {
                             h: 36.0 * u,
                         };
                         ui.button(Some(panel), button, label, own, Action::ToggleDisabled(e));
-                        let title_w = (inner.w - bw - 8.0 * u).max(0.0);
+                        let mut taken = bw;
+                        // On a prefab instance, the button beside it offers
+                        // what can be done with that.
+                        let placed = mid_prefab::instance_root(self.world.world(), e);
+                        if placed.is_some() {
+                            let pw = ui.measure.width("Prefab", 15.0 * u) + 24.0 * u;
+                            let prefab = Area {
+                                x: button.x - pw - 6.0 * u,
+                                w: pw,
+                                ..button
+                            };
+                            ui.button(Some(panel), prefab, "Prefab", false, Action::PrefabMenu(e));
+                            taken += pw + 6.0 * u;
+                        }
+                        let title_w = (inner.w - taken - 8.0 * u).max(0.0);
                         let title_color = if self.world.is_effectively_disabled(e) {
                             DISABLED_TEXT
                         } else {
@@ -1561,7 +1634,10 @@ impl Editor {
                 listed = true;
                 let at = prefab_view::Place { panel, inner, list };
                 let reveal = self.reveal_prefab.take();
-                prefab_view::paint_list(&mut ui, &self.shelf, &mut self.scroll, reveal, at);
+                let child = self
+                    .selected
+                    .is_some_and(|e| self.world.world().is_alive(e));
+                prefab_view::paint_list(&mut ui, &self.shelf, &mut self.scroll, reveal, child, at);
             }
             Tab::Project if self.project == ProjectView::Scene => {
                 ui.panel(p);
@@ -1793,9 +1869,15 @@ impl Editor {
             }
         });
         ui.hot.keypad_over(keypad, KEYPAD_GAP * u);
-        // The add menu: what it offers depends on what is selected.
+        // The menu that is open: choices about a prefab, or the add menu, whose
+        // offer depends on what is selected.
         let mut items: Vec<(String, Action)> = Vec::new();
-        if self.menu && add_anchor.is_some() {
+        let mut menu_at = None;
+        if let Some(choices) = &self.choices {
+            items.clone_from(choices);
+            menu_at = Some(self.anchor);
+        } else if self.menu && add_anchor.is_some() {
+            menu_at = add_anchor;
             let selected = self.selected.filter(|e| self.world.world().is_alive(*e));
             for (verb, child) in [("New", false), ("Child", true)] {
                 if child && selected.is_none() {
@@ -1814,7 +1896,7 @@ impl Editor {
             self.menu = false;
         }
         ui.hot.menu_over(
-            add_anchor.filter(|_| self.menu).map(|a| (a, items.len())),
+            menu_at.map(|a| (a, items.len())),
             MENU_WIDTH * u,
             MENU_ROW * u,
             MENU_PAD * u,
@@ -1825,7 +1907,7 @@ impl Editor {
         ui.hot.dialog_over(dialog, 40.0 * u, 12.0 * u);
         ui.hot.end();
         if let (Some(d), Some(ask)) = (ui.hot.dialog(), self.confirm) {
-            let (title, cost, yes) = ask.words(&self.shelf);
+            let (title, [cost, more], yes) = ask.words(&self.shelf);
             let frame = ui.hot.rect(d.root);
             let buttons: Vec<Option<Area>> = d.buttons.iter().map(|&n| ui.hot.rect(n)).collect();
             let nodes = d.buttons.clone();
@@ -1838,7 +1920,8 @@ impl Editor {
                 ui.out.rect(f.x, f.y, f.w, f.h, BAR, r);
                 let inside = f.w - 32.0 * u;
                 ui.text_fit(f.x + 16.0 * u, f.y + 18.0 * u, 18.0 * u, TEXT, inside, &title);
-                ui.text_fit(f.x + 16.0 * u, f.y + 56.0 * u, 14.0 * u, DIM, inside, cost);
+                ui.text_fit(f.x + 16.0 * u, f.y + 52.0 * u, 14.0 * u, DIM, inside, &cost);
+                ui.text_fit(f.x + 16.0 * u, f.y + 74.0 * u, 14.0 * u, DIM, inside, &more);
             }
             for ((a, node), (label, fill)) in buttons
                 .into_iter()
@@ -2023,7 +2106,26 @@ impl InspectorLine<'_> {
             )
         });
         let off = row.toggle.is_some_and(|t| !t.on);
-        let right = check.map_or(inner.x + inner.w, |(a, _)| a.x - 4.0 * u);
+        let mut right = check.map_or(inner.x + inner.w, |(a, _)| a.x - 4.0 * u);
+        // A component that differs from what was spawned says so, and a tap on
+        // that offers to put it back or to write it into the prefab.
+        if let Some(component) = row.changed {
+            let w = ui.measure.width("changed", 12.0 * u) + 14.0 * u;
+            let mark = Area {
+                x: right - w,
+                y: y + 4.0 * u,
+                w,
+                h: rh - 8.0 * u,
+            };
+            right = mark.x - 4.0 * u;
+            let action = Action::ComponentMenu(entity, component);
+            ui.target(Some(list), mark, action);
+            if seen {
+                ui.out
+                    .rect(mark.x, mark.y, mark.w, mark.h, ACTIVE, ROW_RADIUS * u);
+                ui.centered(mark, 12.0 * u, TEXT, "changed");
+            }
+        }
         let x = inner.x + 14.0 * u * f32::from(row.indent);
         let value_x = inner.x + inner.w * 0.42;
         let ty = y + (rh - ts) * 0.5;

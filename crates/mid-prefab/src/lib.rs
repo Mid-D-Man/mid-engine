@@ -10,6 +10,12 @@
 //! held by the world names them, which is what the C API and the remote
 //! protocol use.
 //!
+//! A prefab may be a variant of another, or have others nested in it, and
+//! holds only what it changes: [`Override`]s. A spawned instance can be
+//! compared with what was spawned ([`changes`]), put back ([`revert()`]),
+//! written into a prefab ([`PrefabLibrary::apply`]), saved as a variant or
+//! turned into ordinary entities ([`unpack()`]).
+//!
 //! ```
 //! use mid_ecs::reflect::register_core_components;
 //! use mid_ecs::World;
@@ -31,23 +37,41 @@
 //! assert_eq!(world.children(spawned.root).len(), 1);
 //! ```
 
+mod apply;
 mod capture;
+mod compose;
 pub mod ffi;
+mod instance;
 mod library;
+#[cfg(test)]
+mod linked_tests;
+mod live;
 #[cfg(feature = "dixscript")]
 mod load;
 mod member;
 mod prefab;
+mod record;
+mod reference;
+mod resolve;
+mod revert;
 mod scene;
 mod spawn;
+mod unpack;
 mod write;
 
 #[cfg(test)]
 mod testing;
 
+pub use apply::ApplyTo;
 pub use capture::Captured;
+pub use instance::{changes, instance_root, Changes, Scope};
 pub use library::{PrefabLibrary, WorldPrefabs};
-pub use member::{register, PrefabMember, MEMBER_TYPE};
+pub use member::{register, PrefabInstance, PrefabMember, INSTANCE_TYPE, MEMBER_TYPE};
+pub use mid_storage::AssetId;
 pub use prefab::{Node, Prefab, PrefabError, FORMAT_VERSION};
+pub use reference::{Change, Override, PrefabRef};
+pub use resolve::{Stale, StaleKind};
+pub use revert::revert;
 pub use scene::{CapturedScene, Scene, SpawnedScene};
-pub use spawn::Spawned;
+pub use spawn::{Flattened, Spawned};
+pub use unpack::{unpack, Unpack};

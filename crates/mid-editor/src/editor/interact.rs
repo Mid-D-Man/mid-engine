@@ -148,13 +148,20 @@ impl Editor {
                         self.perform(action);
                     }
                 }
-                MenuEvent::Dismissed => self.menu = false,
+                MenuEvent::Dismissed => {
+                    self.menu = false;
+                    self.choices = None;
+                }
             }
             return;
         }
         match self.hot.key_of(node) {
             Some(Widget::Button(action)) => {
                 let action = *action;
+                // Where a menu that the button opens goes.
+                if let Some(area) = self.hot.rect(node) {
+                    self.anchor = area;
+                }
                 self.perform(action);
             }
             Some(Widget::Field(_)) => self.field_event(node, kind, events),

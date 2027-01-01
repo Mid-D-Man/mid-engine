@@ -5,7 +5,9 @@ The C functions, declared in `ffi-smoke-test/mid_prefab.h`.
 ## What it does
 
 `mid_prefab_capture`, `spawn`, `node`, `remove`, `count`, `name_at`, `to_mdix`,
-`to_json`, `load_mdix` and `load_json` work on a `mid_ecs` world. Prefabs are named,
+`to_json`, `load_mdix` and `load_json` work on a `mid_ecs` world. For variants, nesting
+and placed prefabs there are `mid_prefab_capture_with`, `changes`, `revert`,
+`apply_targets`, `apply`, `unpack`, `save_variant`, `stale` and `id`. Prefabs are named,
 so there is nothing to free. C cannot register component types, so a prefab made from
 C keeps the hierarchy, names and transforms.
 

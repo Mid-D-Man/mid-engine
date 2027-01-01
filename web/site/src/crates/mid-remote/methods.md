@@ -19,6 +19,9 @@ The operations a client can ask for.
 | `world.set_component_enabled` | Switch one component of an entity off or on without removing it; queries read it as absent unless `include_toggled` names it |
 | `world.capture_prefab`, `world.add_prefab`, `world.spawn_prefab` | Keep an entity tree as a prefab, take one as JSON, and spawn one |
 | `world.list_prefabs`, `world.get_prefab`, `world.remove_prefab` | The prefabs kept, one of them as JSON and `.mdix`, and forgetting one |
+| `world.prefab_changes`, `world.revert_prefab` | What a spawned instance changed, and putting it back |
+| `world.prefab_apply_targets`, `world.apply_prefab` | Which prefab the changes fit, and writing them into it |
+| `world.unpack_prefab`, `world.save_prefab_variant` | Turning an instance into ordinary entities, or into a variant |
 | `world.resolve_path`, `world.entity_path` | The entity at a path, and the path of an entity |
 | `world.list_resources`, `world.get_resources`, `world.insert_resources`, `world.remove_resources`, `world.mutate_resources` | Resources |
 | `world.get_components+watch`, `world.query+watch`, `world.unwatch` | Change notifications |

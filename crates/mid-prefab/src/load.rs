@@ -67,6 +67,12 @@ impl Prefab {
 
 #[cfg(test)]
 mod tests {
+    use mid_storage::AssetId;
+
+    use super::*;
+    use crate::prefab::Node;
+    use crate::reference::{Change, Override, PrefabRef};
+
     #[test]
     fn an_unreadable_file_is_said_to_be_one_once() {
         let error = crate::Prefab::from_mdix("@DATA(\n  name = x y\n)\n")
@@ -75,18 +81,15 @@ mod tests {
         assert_eq!(error.matches("cannot read the file").count(), 1, "{error}");
     }
 
-    use super::*;
-    use crate::prefab::Node;
-
     fn one(value: Value) -> Prefab {
-        Prefab {
-            name: "p".into(),
-            nodes: vec![Node {
+        Prefab::new(
+            "p",
+            vec![Node {
                 id: "n".into(),
                 components: vec![("t".into(), Some(value))],
                 ..Node::default()
             }],
-        }
+        )
     }
 
     /// Equal, except that the order of map entries does not count.
@@ -335,9 +338,9 @@ mod tests {
     #[test]
     fn a_whole_prefab_round_trips_with_odd_names() {
         let name = "Bad \"name\" \\ with\nlines";
-        let prefab = Prefab {
-            name: name.into(),
-            nodes: vec![
+        let prefab = Prefab::new(
+            name,
+            vec![
                 Node {
                     id: name.into(),
                     components: vec![("a::Tag".into(), None)],
@@ -351,7 +354,7 @@ mod tests {
                     ..Node::default()
                 },
             ],
-        };
+        );
         assert_eq!(Prefab::from_mdix(&prefab.to_mdix()), Ok(prefab));
     }
 
@@ -376,10 +379,105 @@ mod tests {
         ] {
             assert!(Prefab::from_mdix(text).is_err(), "{text:?}");
         }
-        let variant = "@DATA(\n  name = \"a\"\n  base = \"b\"\n  nodes::\n    { id = \"a\" }\n)\n";
-        assert_eq!(
-            Prefab::from_mdix(variant),
-            Err(PrefabError::NotSupported("a variant"))
-        );
+    }
+
+    #[test]
+    fn a_file_that_reaches_outside_its_text_is_refused() {
+        for section in ["@IMPORTS", "@DLM", "@SECURITY"] {
+            let text = format!(
+                "{section}(\n)\n@DATA(\n  name = \"a\"\n  nodes::\n    {{ id = \"a\" }}\n)\n"
+            );
+            let error = Prefab::from_mdix(&text).unwrap_err().to_string();
+            assert!(error.contains(section), "{error}");
+        }
+    }
+
+    #[test]
+    fn variants_and_nested_prefabs_round_trip_through_dixscript() {
+        let mut rng = Rng(0x2545_F491_4F6C_DD1D);
+        for _ in 0..300 {
+            let prefab = linked(&mut rng);
+            prefab
+                .validate()
+                .unwrap_or_else(|e| panic!("{e}\n{prefab:?}"));
+            let text = prefab.to_mdix();
+            let back = Prefab::from_mdix(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+            assert_eq!(back.to_mdix(), text);
+            assert_eq!(back.id, prefab.id);
+            assert_eq!(back.name, prefab.name);
+            assert_eq!(back.base, prefab.base);
+            assert_eq!(back.nodes, prefab.nodes);
+            assert_eq!(back.overrides.len(), prefab.overrides.len());
+            for (a, b) in prefab.overrides.iter().zip(&back.overrides) {
+                assert_eq!(a.node, b.node, "{text}");
+                assert!(same(&a.to_value(), &b.to_value()), "{a:?}\n{b:?}\n{text}");
+            }
+        }
+    }
+
+    fn reference(rng: &mut Rng, name: &str) -> PrefabRef {
+        PrefabRef {
+            id: (rng.below(2) == 0)
+                .then(|| AssetId::from_u128(u128::from(rng.below(u64::MAX - 8)) + 8).unwrap()),
+            name: format!("{name}{}", rng.text()),
+        }
+    }
+
+    /// A variant, or a plain prefab with a nested one, with any of the kinds
+    /// of override.
+    fn linked(rng: &mut Rng) -> Prefab {
+        let variant = rng.below(2) == 0;
+        let base = variant.then(|| reference(rng, "base"));
+        let mut nodes = Vec::new();
+        if !variant {
+            nodes.push(Node {
+                id: "root".into(),
+                ..Node::default()
+            });
+        }
+        if !variant || rng.below(2) == 0 {
+            nodes.push(Node {
+                id: "inner".into(),
+                parent: Some("root".into()),
+                prefab: Some(reference(rng, "nested")),
+                ..Node::default()
+            });
+        }
+        let overrides = (0..rng.below(5))
+            .map(|_| {
+                let component = format!("c{}", rng.below(3));
+                let change = match rng.below(5) {
+                    0 => Change::Field {
+                        component,
+                        path: "a.b".into(),
+                        value: rng.value(4),
+                    },
+                    1 => Change::Set {
+                        component,
+                        value: (rng.below(3) > 0).then(|| rng.value(4)),
+                    },
+                    2 => Change::Remove { component },
+                    3 => Change::Switch {
+                        component,
+                        on: rng.below(2) == 0,
+                    },
+                    _ => Change::RemoveNode,
+                };
+                Override::new("inner/deep", change)
+            })
+            .collect::<Vec<_>>();
+        // A plain prefab may only override what it nests.
+        let overrides = if variant || nodes.iter().any(|n| n.prefab.is_some()) {
+            overrides
+        } else {
+            Vec::new()
+        };
+        Prefab {
+            name: "p".into(),
+            id: (rng.below(2) == 0).then(|| AssetId::from_u128(1).unwrap()),
+            base,
+            overrides,
+            nodes,
+        }
     }
 }

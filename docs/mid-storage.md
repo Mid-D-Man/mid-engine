@@ -11,8 +11,6 @@ whole-file writing and safe `.mdix` reading.
 
 Using the engine as a library needs none of this. Nothing has to be in a project folder.
 
-The asset ID type is not here yet. It is built by the prefab work and goes in its own module.
-
 ## A project on disk
 
 ```
@@ -50,6 +48,21 @@ The exports.
 
 `StorageError`, one type for the crate. `Newer` is apart from `Invalid` so that a tool can tell a
 person to update the engine.
+
+### `id.rs`
+
+`AssetId`, 128 bits, the name a file keeps when it is renamed or moved. `ParseAssetIdError` says why a
+text is not one.
+
+**Decisions:**
+- In `.mdix` it is a quoted string of 32 hex characters. DixScript has no integer that wide: it
+  refuses one above `i64::MAX`.
+- Zero is not an ID, so `Option<AssetId>` is 16 bytes and zero can mean "none" across C.
+- Written lowercase, read in either case.
+- `new_random` mixes `std`'s OS-seeded hasher keys with the time and a counter. No crate is needed,
+  and an ID is a name, not a secret.
+- `wasm32-unknown-unknown` has no source of randomness in `std`, so a loader must supply the import
+  `env.mid_storage_random_u64`, returning a `u64`.
 
 ### `mdix.rs`
 
@@ -122,7 +135,7 @@ The shared parser: with cargo 1.101, test binaries are no longer under `deps/`, 
 suites "unknown suite". The counts are right except for doc tests, and the run's result does not come
 from the parser.
 
-**Tests:** 14 without the feature, 22 with it (`tests/refused_sections.rs` holds the two for refused
+**Tests:** 18 without the feature, 26 with it (`tests/refused_sections.rs` holds the two for refused
 sections). Before this was delivered they ran on x86-64 Linux, the two cross targets were checked, and
 the 32-bit x86 step had not run.
 

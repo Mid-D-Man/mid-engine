@@ -5,8 +5,13 @@
 ## What it does
 
 `use mid_prefab::WorldPrefabs;` adds `prefabs`, `add_prefab`, `capture_prefab`,
-`spawn_prefab` and `remove_prefab` to `World`. The C API and the remote protocol use
-the same library.
+`spawn_prefab`, `remove_prefab` and the operations on a placed prefab to `World`. The C
+API and the remote protocol use the same library. Each prefab has an asset ID, so renaming
+one breaks no reference. `dependants` lists the prefabs built on one.
+
+Keeping what each instance was spawned from costs time and memory: a 64 node prefab
+spawned in about 690 µs with it and 240 µs without on an x86-64 server.
+`set_recording(false)` turns it off for a program that never reverts or applies.
 
 ## Example usage
 

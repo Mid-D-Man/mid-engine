@@ -163,12 +163,18 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `world.clone_entity` | `entity`, `subtree?`, `parent?` | `{entity, copies: [{from, to}], skipped: [..]}` |
 | `world.set_disabled` | `entity`, `disabled` | `null`. `disabled` must be a boolean; `-32001` for an entity that is not alive |
 | `world.set_component_enabled` | `entity`, `component`, `enabled` | `{changed: bool}`. `enabled` must be a boolean; `-32001` for an entity that is not alive, `-32004` when the entity lacks the component, `-32005` when the type was not opted in or is one the engine keeps structure for |
-| `world.capture_prefab` | `entity`, `name` | `{prefab, mdix, left_out: [{node, count}]}` |
+| `world.capture_prefab` | `entity`, `name`, `keep_links?` | `{prefab, mdix, left_out: [{node, count}]}`. With `keep_links`, placed prefabs stay links and an instance becomes a variant |
 | `world.add_prefab` | `prefab` | `{name, replaced}` |
-| `world.spawn_prefab` | `name?`, `prefab?`, `parent?` | `{entity, nodes: [{id, entity}], skipped: [{node, message}]}`. Exactly one of `name` and `prefab` |
+| `world.spawn_prefab` | `name?`, `prefab?`, `parent?` | `{entity, nodes: [{id, entity}], skipped: [{node, message}], stale: [{node, message}]}`. Exactly one of `name` and `prefab` |
 | `world.list_prefabs` | none | `{prefabs: [name]}` |
 | `world.get_prefab` | `name` | `{prefab, mdix}` |
 | `world.remove_prefab` | `name` | `null`. Entities spawned from it stay |
+| `world.prefab_changes` | `entity` | `{root, prefab, overrides, added: [entity], nodes: [{node, entity}]}` |
+| `world.revert_prefab` | `entity`, `scope?`, `component?` | `{reverted}`. `scope` is `instance` (the default), `entity` or `component` |
+| `world.prefab_apply_targets` | `entity`, `scope?`, `component?` | `{targets: [{to, at?}]}` |
+| `world.apply_prefab` | `entity`, `scope?`, `component?`, `into?`, `at?` | `{applied}`. `into` is `own` (the default), `base` or `nested`, which takes `at` |
+| `world.unpack_prefab` | `entity`, `completely?` | `null`. One level unless `completely` |
+| `world.save_prefab_variant` | `entity`, `name` | `{prefab, mdix}` |
 | `world.resolve_path` | `path` | `{entity}`. `path` is a string or a list of names; `-32010` when nothing is there |
 | `world.entity_path` | `entity` | The names from the root down, as a list, or `null` when the entity or an ancestor has no name |
 | `world.list_resources` | none | Every registered resource name, present or not |
@@ -258,10 +264,13 @@ Notes by method:
   backtracking. `entity_path` of an entity that is not alive is `-32001`. With twin names the path
   `entity_path` gives can lead to a different entity than the one asked about; see "Known limits"
   in `docs/mid-name.md`.
-- **Prefabs** (`docs/mid-prefab.md`) cross the wire as JSON. `get_prefab` and `capture_prefab` also
-  return the `.mdix` text. `.mdix` is never read from a client, because reading it runs its
-  `@IMPORTS`. A missing prefab is `-32004`, an unknown component name `-32002`, a variant or a newer
-  format `-32005`, any other bad prefab `-32006`. Nothing is spawned on an error.
+- **Prefabs** (`docs/mid-prefab.md`) cross the wire as JSON. `get_prefab`, `capture_prefab` and
+  `save_prefab_variant` also return the `.mdix` text. `.mdix` is never read from a client, because
+  reading it runs its `@IMPORTS`. A missing prefab, or an entity that is not part of an instance, is
+  `-32004`, an unknown component name `-32002`, a newer format `-32005`, any other bad prefab or a
+  target that the changes do not fit `-32006`. Nothing is spawned or written on an error.
+- **The instance methods take any entity of the instance.** `scope` `entity` and `component` are
+  about that entity; `instance` is about the whole instance that holds it.
 - **Naming is not a method.** `mid_name::Name` is a registered Sparse Shell component, so
   `world.insert_components`, `world.get_components`, `world.mutate_components`,
   `world.remove_components` and `world.spawn_entity` set, read, change and remove it; an empty name
@@ -466,9 +475,17 @@ an entry.
 #### `methods/prefabs.rs`
 
 **What it does:** `world.capture_prefab`, `world.add_prefab`, `world.spawn_prefab`,
-`world.list_prefabs`, `world.get_prefab` and `world.remove_prefab`. A prefab crosses the wire in
+`world.list_prefabs`, `world.get_prefab` and `world.remove_prefab` for prefabs, and
+`world.prefab_changes`, `world.revert_prefab`, `world.prefab_apply_targets`, `world.apply_prefab`,
+`world.unpack_prefab` and `world.save_prefab_variant` for instances. A prefab crosses the wire in
 its JSON form. `.mdix` text is written here when asked for and never read, so a client cannot make
 the engine run a DixScript `@IMPORTS`.
+
+**Decisions:**
+- **Parameters are strict.** `component` without the scope `component`, or `at` without `nested`, is
+  refused and not ignored.
+- **The storage check looks at the flattened prefab,** so a component that comes in through a base
+  or a nested prefab is refused like one that the prefab lists itself.
 
 ### `watch.rs`
 
@@ -605,8 +622,9 @@ method has to be added to that list.
 
 #### `tests/prefabs.rs`
 
-The six prefab methods over the wire: what a capture keeps, what a spawn makes and every refusal,
-each leaving the world and the library as they were.
+The twelve prefab methods over the wire: what a capture keeps, what a spawn makes, what each
+instance method does to a prefab with a nested one, and every refusal, each leaving the world and
+the library as they were.
 
 #### `tests/components.rs`
 
@@ -823,6 +841,11 @@ added.
 
 Sandbox, Linux x86_64, rustc 1.100. 176 tests without features and 186 with `app` pass. No CI run
 yet; `wasm32` and i686 were not run here.
+
+### Prefab instances, 2026-12-31
+
+Sandbox, Linux x86_64, rustc 1.100. 178 tests without features and 188 with `app` pass, doctests
+included. No CI run yet; `wasm32` and i686 were not run here.
 
 ## CI and Workflows
 

@@ -1,12 +1,14 @@
 # member
 
-`PrefabMember`: where an entity came from.
+`PrefabMember` and `PrefabInstance`: where an entity came from.
 
 ## What it does
 
-A Sparse Shell component on every spawned entity, holding the prefab's name and the
-node's id. Capturing the entity again keeps the id, even after a rename. It is never
-written into a prefab file. `register` makes it visible to inspectors and cloning.
+`PrefabMember` is on every spawned entity and holds the prefab's name and the node's
+address. Capturing the entity again keeps its id, even after a rename. `PrefabInstance` is
+on the root and records what was spawned. Both are Sparse Shell components, saved with a
+scene and never written into a prefab file. `register` makes them visible to inspectors
+and cloning.
 
 ## Example usage
 

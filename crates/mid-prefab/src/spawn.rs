@@ -2,7 +2,8 @@
 // NOTICE: Full documentation, design decisions, and fix history for this file
 // live in docs/mid-prefab.md, section "spawn.rs"
 // ============================================================================
-//! [`Prefab::spawn`]: data made into entities.
+//! [`Prefab::spawn`]: data made into entities. The data is worked out first
+//! (`resolve.rs`), checked whole, and only then spawned.
 
 use std::collections::HashMap;
 
@@ -14,8 +15,12 @@ use mid_name::Name;
 use mid_reflect::{Reflect, ReflectError, TypeRegistry, Value};
 
 use crate::capture::DERIVED;
-use crate::member::PrefabMember;
+use crate::library::{PrefabLibrary, WorldPrefabs};
+use crate::live::{Live, Terms};
+use crate::member::{PrefabInstance, PrefabMember};
 use crate::prefab::{Node, Prefab, PrefabError};
+use crate::record::{Record, Seen};
+use crate::resolve::{resolve, Level, Source, Stale, Types};
 
 /// What [`Prefab::spawn`] made.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +32,9 @@ pub struct Spawned {
     /// What could not be written, as the node's id and the reason. Empty when
     /// all of it was.
     pub skipped: Vec<(String, SkipReason)>,
+    /// What the prefab says that no longer has anything to apply to, because
+    /// a prefab it takes from has changed. Empty when all of it applies.
+    pub stale: Vec<Stale>,
 }
 
 impl Spawned {
@@ -38,6 +46,16 @@ impl Spawned {
             .find(|(node, _)| node == id)
             .map(|&(_, entity)| entity)
     }
+}
+
+/// A prefab with what it takes from others put in: what spawning it would
+/// make, as data.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Flattened {
+    /// Every node by address, parents first. None of them places a prefab.
+    pub nodes: Vec<Node>,
+    /// As [`Spawned::stale`].
+    pub stale: Vec<Stale>,
 }
 
 /// Turns the node ids in a value into the handles of the set being spawned.
@@ -174,6 +192,63 @@ pub(crate) struct Made {
     pub(crate) skipped: Vec<(String, SkipReason)>,
 }
 
+/// A parent that was given has to be alive.
+fn check_parent(world: &World, parent: Option<Entity>) -> Result<(), PrefabError> {
+    match parent.filter(|&p| !world.is_alive(p)) {
+        Some(parent) => Err(PrefabError::NotAlive(parent)),
+        None => Ok(()),
+    }
+}
+
+/// Checks every node against the registry and turns them into what `mid-ecs`
+/// spawns.
+fn describe_all(
+    nodes: &[Node],
+    plan: &ClonePlan,
+    registry: &TypeRegistry,
+) -> Result<Vec<DescribedEntity>, PrefabError> {
+    let index: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, node)| (node.id.as_str(), i))
+        .collect();
+    nodes
+        .iter()
+        .map(|node| describe(node, plan, registry, &index))
+        .collect()
+}
+
+/// Spawns described nodes, `ids[i]` being what node `i` is called.
+fn build(
+    world: &mut World,
+    plan: &ClonePlan,
+    set: &[DescribedEntity],
+    ids: &[&str],
+    parent: Option<Entity>,
+) -> Result<Made, PrefabError> {
+    // A name added by reflection does not mark itself (`mid-name`).
+    world.mark_structural::<Name>();
+    let report = world
+        .spawn_described(plan, set, parent)
+        .map_err(|_| PrefabError::NotAlive(parent.unwrap_or_else(Entity::dead)))?;
+
+    let nodes: Vec<(String, Entity)> = ids
+        .iter()
+        .enumerate()
+        .filter_map(|(i, id)| Some((id.to_string(), report.copy_of(described_handle(i))?)))
+        .collect();
+    // The report names what it was given by node number.
+    let skipped = report
+        .skipped
+        .into_iter()
+        .filter_map(|skip| {
+            let node = (0..ids.len()).find(|&i| described_handle(i) == skip.source)?;
+            Some((ids[node].to_string(), skip.reason))
+        })
+        .collect();
+    Ok(Made { nodes, skipped })
+}
+
 /// Checks every node against the registry, then makes them all, the roots under `parent`. On an
 /// error nothing was spawned. The nodes must have passed `check_nodes`.
 pub(crate) fn make_nodes(
@@ -181,81 +256,234 @@ pub(crate) fn make_nodes(
     nodes: &[Node],
     parent: Option<Entity>,
 ) -> Result<Made, PrefabError> {
-    if let Some(parent) = parent.filter(|&p| !world.is_alive(p)) {
-        return Err(PrefabError::NotAlive(parent));
-    }
+    check_parent(world, parent)?;
     let (plan, set) = {
         let registry = world.type_registry().ok_or(PrefabError::NoRegistry)?;
         let plan = ClonePlan::new(registry);
-        let index: HashMap<&str, usize> = nodes
-            .iter()
-            .enumerate()
-            .map(|(i, node)| (node.id.as_str(), i))
-            .collect();
-        let set = nodes
-            .iter()
-            .map(|node| describe(node, &plan, registry, &index))
-            .collect::<Result<Vec<_>, _>>()?;
+        let set = describe_all(nodes, &plan, registry)?;
         (plan, set)
     };
+    let ids: Vec<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
+    build(world, &plan, &set, &ids, parent)
+}
 
-    // A name added by reflection does not mark itself (`mid-name`).
-    world.mark_structural::<Name>();
-    let report = world
-        .spawn_described(&plan, &set, parent)
-        .map_err(|_| PrefabError::NotAlive(parent.unwrap_or_else(Entity::dead)))?;
+/// A prefab worked out and checked, ready to spawn.
+pub(crate) struct Prepared {
+    plan: ClonePlan,
+    /// `None` for a prefab that takes nothing from another: its own nodes are
+    /// then the whole of it, and are not copied.
+    level: Option<Level>,
+    /// The address of each node.
+    ids: Vec<String>,
+    set: Vec<DescribedEntity>,
+    source: Source,
+    parent: Option<Entity>,
+    /// Whether to keep what was spawned on the root.
+    record: bool,
+}
 
-    let made: Vec<(String, Entity)> = nodes
+/// Everything that can refuse the prefab, without touching the world.
+pub(crate) fn prepare(
+    prefab: &Prefab,
+    world: &World,
+    library: Option<&PrefabLibrary>,
+    parent: Option<Entity>,
+) -> Result<Prepared, PrefabError> {
+    prefab.validate()?;
+    check_parent(world, parent)?;
+    let registry = world.type_registry().ok_or(PrefabError::NoRegistry)?;
+    let plan = ClonePlan::new(registry);
+    let types = Types {
+        plan: &plan,
+        registry,
+    };
+    let level = match prefab.is_linked() {
+        true => Some(resolve(prefab, library, types)?),
+        false => None,
+    };
+    let (ids, set) = {
+        let taken: Vec<Node>;
+        let nodes = match &level {
+            Some(level) => {
+                taken = level.nodes.iter().map(|n| n.to_node()).collect();
+                &taken
+            }
+            None => &prefab.nodes,
+        };
+        let ids = nodes.iter().map(|n| n.id.clone()).collect();
+        (ids, describe_all(nodes, &plan, registry)?)
+    };
+    Ok(Prepared {
+        plan,
+        set,
+        ids,
+        level,
+        source: Source {
+            name: prefab.name.clone(),
+            id: prefab.id,
+        },
+        parent,
+        record: library.map(PrefabLibrary::is_recording).unwrap_or(true),
+    })
+}
+
+/// Spawns what was prepared.
+pub(crate) fn commit(world: &mut World, ready: Prepared) -> Result<Spawned, PrefabError> {
+    let Prepared {
+        plan,
+        level,
+        ids,
+        set,
+        source,
+        parent,
+        record,
+    } = ready;
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let Made { nodes, skipped } = build(world, &plan, &set, &ids, parent)?;
+    for (id, entity) in &nodes {
+        world.insert(
+            *entity,
+            PrefabMember {
+                prefab: source.name.clone(),
+                node: id.clone(),
+            },
+        );
+    }
+    // A hook may have despawned it already; the handle says so itself.
+    let root = nodes.first().map_or_else(Entity::dead, |&(_, e)| e);
+    if record && world.is_alive(root) {
+        let record = spawned_record(world, &plan, level.as_ref(), source, root, &nodes)?;
+        world.insert(root, PrefabInstance::of(&record));
+    }
+    Ok(Spawned {
+        root,
+        nodes,
+        skipped,
+        stale: level.map(|level| level.stale).unwrap_or_default(),
+    })
+}
+
+/// What has just been spawned, read back.
+fn spawned_record(
+    world: &World,
+    plan: &ClonePlan,
+    level: Option<&Level>,
+    source: Source,
+    root: Entity,
+    nodes: &[(String, Entity)],
+) -> Result<Record, PrefabError> {
+    let registry = world.type_registry().ok_or(PrefabError::NoRegistry)?;
+    let types = Types { plan, registry };
+    let live = Live::read(world, plan, registry, &[root], false)?;
+    let addresses: HashMap<Entity, &str> = nodes.iter().map(|(a, e)| (*e, a.as_str())).collect();
+    // What a hook hung below the instance is not part of it.
+    let own: Vec<usize> = (0..live.entities.len())
+        .filter(|&i| addresses.contains_key(&live.entities[i]))
+        .collect();
+    let position: HashMap<Entity, usize> = own
         .iter()
         .enumerate()
-        .filter_map(|(i, node)| Some((node.id.clone(), report.copy_of(described_handle(i))?)))
+        .map(|(at, &i)| (live.entities[i], at))
         .collect();
-    // The report names what it was given by node number.
-    let skipped = report
-        .skipped
-        .into_iter()
-        .filter_map(|skip| {
-            let node = (0..nodes.len()).find(|&i| described_handle(i) == skip.source)?;
-            Some((nodes[node].id.clone(), skip.reason))
+
+    let handle = |e: Entity| match addresses.get(&e) {
+        Some(address) => Value::Str(address.to_string()),
+        None => Entity::dead().to_value(),
+    };
+    let number = |e: Entity| {
+        position
+            .get(&e)
+            .map_or_else(Entity::dead, |&at| described_handle(at))
+    };
+    let terms = Terms {
+        handle: &handle,
+        number: &number,
+    };
+    let captured = own
+        .iter()
+        .map(|&i| {
+            let entity = live.entities[i];
+            let parent = live.described[i]
+                .parent
+                .and_then(|p| addresses.get(&live.entities[p]))
+                .map(|a| a.to_string());
+            let address = addresses[&entity].to_string();
+            live.node(plan, i, address, parent, &terms)
         })
-        .collect();
-    Ok(Made {
-        nodes: made,
-        skipped,
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let (mut links, mut base) = (Vec::new(), None);
+    if let Some(level) = level {
+        let seen = Seen::new(&captured, level);
+        for (at, source, sub) in &level.links {
+            links.push((at.clone(), seen.pure(sub, source, Some(at), types)?));
+        }
+        if let Some((source, of)) = &level.base {
+            base = Some(Box::new(seen.pure(of, source, None, types)?));
+        }
+    }
+    Ok(Record {
+        source,
+        nodes: captured,
+        links,
+        base,
     })
 }
 
 impl Prefab {
     /// Makes the prefab's entities, the root as a child of `parent` if one is
-    /// given.
+    /// given. A variant and nested prefabs are taken from the world's
+    /// [`PrefabLibrary`].
     ///
     /// Everything is checked first, so on an error nothing was spawned. A
     /// component that another requires, and that a node neither lists nor
     /// lists as removed, is added with its default. Every entity made gets a
-    /// [`PrefabMember`].
+    /// [`PrefabMember`], and the root a [`PrefabInstance`].
     ///
     /// # Errors
-    /// [`PrefabError`]: a prefab that is not well formed, a component name or
-    /// value the registry refuses, no registry, or a dead `parent`.
+    /// [`PrefabError`]: a prefab that is not well formed, one it names that is
+    /// not there, a component name or value the registry refuses, no registry,
+    /// or a dead `parent`.
     pub fn spawn(&self, world: &mut World, parent: Option<Entity>) -> Result<Spawned, PrefabError> {
-        self.validate()?;
-        let Made { nodes, skipped } = make_nodes(world, &self.nodes, parent)?;
-        for (id, entity) in &nodes {
-            world.insert(
-                *entity,
-                PrefabMember {
-                    prefab: self.name.clone(),
-                    node: id.clone(),
-                },
-            );
-        }
-        // A hook may have despawned it already; the handle says so itself.
-        let root = nodes.first().map_or_else(Entity::dead, |&(_, e)| e);
-        Ok(Spawned {
-            root,
-            nodes,
-            skipped,
+        let ready = prepare(self, world, world.prefabs(), parent)?;
+        commit(world, ready)
+    }
+
+    /// What spawning from `library` would make, without spawning it.
+    ///
+    /// # Errors
+    /// As [`Prefab::spawn_from`].
+    pub fn flatten(
+        &self,
+        world: &World,
+        library: Option<&PrefabLibrary>,
+    ) -> Result<Flattened, PrefabError> {
+        let ready = prepare(self, world, library, None)?;
+        Ok(match ready.level {
+            Some(level) => Flattened {
+                nodes: level.nodes.iter().map(|n| n.to_node()).collect(),
+                stale: level.stale,
+            },
+            None => Flattened {
+                nodes: self.nodes.clone(),
+                stale: Vec::new(),
+            },
         })
+    }
+
+    /// [`Prefab::spawn`] taking other prefabs from `library` and not from the
+    /// world.
+    ///
+    /// # Errors
+    /// As [`Prefab::spawn`].
+    pub fn spawn_from(
+        &self,
+        world: &mut World,
+        library: &PrefabLibrary,
+        parent: Option<Entity>,
+    ) -> Result<Spawned, PrefabError> {
+        let ready = prepare(self, world, Some(library), parent)?;
+        commit(world, ready)
     }
 }
 
