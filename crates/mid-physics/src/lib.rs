@@ -18,6 +18,7 @@
 
 pub mod body;
 pub mod collision;
+pub mod joints;
 pub mod math;
 pub mod solver;
 pub mod world;
@@ -30,6 +31,7 @@ pub use collision::{
     sphere_to_parry, Collider, ColliderShape, ContactManifold, ContactPoint, ParryColliderShape,
     WorldObb, MAX_MANIFOLD_POINTS,
 };
+pub use joints::{Joint, JointHandle, JointKind};
 pub use math::{world_to_sim_origin, Real, SimScalar};
 pub use solver::{ContactSolver, PgsSolver, SolverConfig, TgsSoftSolver};
 pub use world::{BodyHandle, PhysicsStats, PhysicsWorld};

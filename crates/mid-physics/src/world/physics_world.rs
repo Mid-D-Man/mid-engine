@@ -24,6 +24,7 @@ use crate::collision::{
     generate_manifold, parry_cast_shapes, parry_project_point, parry_ray_cast, Collider,
     ContactManifold,
 };
+use crate::joints::{solve_joints, Joint, JointHandle};
 use crate::solver::{ContactSolver, SolverConfig};
 
 const NULL_PROXY: u32 = u32::MAX;
@@ -63,6 +64,13 @@ pub struct PhysicsWorld {
     alive: Vec<bool>,
     generations: Vec<u32>,
     free_list: Vec<u32>,
+    joints: Vec<Joint>,
+    joint_alive: Vec<bool>,
+    joint_generations: Vec<u32>,
+    joint_free_list: Vec<u32>,
+    joint_lambda: Vec<f32>,
+    joint_active_count: usize,
+    no_collide_pairs: Vec<(u32, u32)>,
     bvh_stack: Vec<u32>,
     candidate_pairs: Vec<(u32, u32)>,
     manifolds: Vec<ContactManifold>,
@@ -93,6 +101,13 @@ impl PhysicsWorld {
             alive: Vec::new(),
             generations: Vec::new(),
             free_list: Vec::new(),
+            joints: Vec::new(),
+            joint_alive: Vec::new(),
+            joint_generations: Vec::new(),
+            joint_free_list: Vec::new(),
+            joint_lambda: Vec::new(),
+            joint_active_count: 0,
+            no_collide_pairs: Vec::new(),
             bvh_stack: Vec::with_capacity(64),
             candidate_pairs: Vec::with_capacity(128),
             manifolds: Vec::with_capacity(128),
@@ -223,6 +238,13 @@ impl PhysicsWorld {
         self.alive.clear();
         self.generations.clear();
         self.free_list.clear();
+        self.joints.clear();
+        self.joint_alive.clear();
+        self.joint_generations.clear();
+        self.joint_free_list.clear();
+        self.joint_lambda.clear();
+        self.joint_active_count = 0;
+        self.no_collide_pairs.clear();
         self.candidate_pairs.clear();
         self.manifolds.clear();
         self.prev_positions.clear();
@@ -273,8 +295,123 @@ impl PhysicsWorld {
         self.add_body_handle(body, collider).index
     }
 
+    /// Returns all joint slots (including tombstones; filter with [`Self::is_joint_alive`]).
+    pub fn joints(&self) -> &[Joint] {
+        &self.joints
+    }
+
+    /// Returns the number of currently alive joints.
+    pub fn alive_joint_count(&self) -> usize {
+        self.joint_active_count
+    }
+
+    /// Returns `true` if `handle` refers to a currently alive joint.
+    #[inline]
+    pub fn is_joint_alive(&self, handle: JointHandle) -> bool {
+        let idx = handle.index as usize;
+        idx < self.joint_alive.len()
+            && self.joint_alive[idx]
+            && self.joint_generations[idx] == handle.generation
+    }
+
+    /// Borrows the [`Joint`] referenced by `handle`, or `None` if stale.
+    #[inline]
+    pub fn get_joint(&self, handle: JointHandle) -> Option<&Joint> {
+        if self.is_joint_alive(handle) {
+            Some(&self.joints[handle.index as usize])
+        } else {
+            None
+        }
+    }
+
+    /// Mutably borrows the [`Joint`] referenced by `handle`, or `None` if stale.
+    #[inline]
+    pub fn get_joint_mut(&mut self, handle: JointHandle) -> Option<&mut Joint> {
+        if self.is_joint_alive(handle) {
+            Some(&mut self.joints[handle.index as usize])
+        } else {
+            None
+        }
+    }
+
+    fn rebuild_no_collide_pairs(&mut self) {
+        self.no_collide_pairs.clear();
+        for (i, joint) in self.joints.iter().enumerate() {
+            if !self.joint_alive[i] || !joint.enabled || joint.collide_connected {
+                continue;
+            }
+            let a = joint.body_a.index;
+            let b = joint.body_b.index;
+            let pair = if a < b { (a, b) } else { (b, a) };
+            self.no_collide_pairs.push(pair);
+        }
+        self.no_collide_pairs.sort_unstable();
+        self.no_collide_pairs.dedup();
+    }
+
+    /// Adds a joint between two distinct alive bodies and wakes both.
+    ///
+    /// Returns `None` if either handle is stale or both refer to the same body.
+    pub fn add_joint(&mut self, joint: Joint) -> Option<JointHandle> {
+        if joint.body_a.index == joint.body_b.index
+            || !self.is_alive(joint.body_a)
+            || !self.is_alive(joint.body_b)
+        {
+            return None;
+        }
+        self.bodies[joint.body_a.index as usize].wake();
+        self.bodies[joint.body_b.index as usize].wake();
+        let handle = if let Some(id) = self.joint_free_list.pop() {
+            let idx = id as usize;
+            self.joints[idx] = joint;
+            self.joint_alive[idx] = true;
+            self.joint_lambda[idx] = 0.0;
+            JointHandle {
+                index: id,
+                generation: self.joint_generations[idx],
+            }
+        } else {
+            let id = self.joints.len() as u32;
+            self.joints.push(joint);
+            self.joint_alive.push(true);
+            self.joint_generations.push(0);
+            self.joint_lambda.push(0.0);
+            JointHandle {
+                index: id,
+                generation: 0,
+            }
+        };
+        self.joint_active_count += 1;
+        self.rebuild_no_collide_pairs();
+        Some(handle)
+    }
+
+    /// Removes a joint by handle, waking its connected bodies if still alive.
+    pub fn remove_joint(&mut self, handle: JointHandle) -> bool {
+        if !self.is_joint_alive(handle) {
+            return false;
+        }
+        let idx = handle.index as usize;
+        let ba = self.joints[idx].body_a;
+        let bb = self.joints[idx].body_b;
+        self.joint_alive[idx] = false;
+        self.joint_generations[idx] = self.joint_generations[idx].wrapping_add(1);
+        self.joint_free_list.push(handle.index);
+        self.joint_lambda[idx] = 0.0;
+        self.joint_active_count = self.joint_active_count.saturating_sub(1);
+        if self.is_alive(ba) {
+            self.bodies[ba.index as usize].wake();
+        }
+        if self.is_alive(bb) {
+            self.bodies[bb.index as usize].wake();
+        }
+        self.rebuild_no_collide_pairs();
+        true
+    }
+
     /// Removes a body identified by `handle`, leaving a tombstone so surviving
-    /// body indices remain stable. Returns `true` if the body was alive and removed.
+    /// body indices remain stable. Automatically removes any joints attached
+    /// to this body and wakes surviving partners. Returns `true` if removed.
     pub fn remove_body(&mut self, handle: BodyHandle) -> bool {
         if !self.is_alive(handle) {
             return false;
@@ -287,6 +424,31 @@ impl PhysicsWorld {
                 self.active_proxies.swap_remove(pos);
             }
             self.proxies[idx] = NULL_PROXY;
+        }
+        let mut removed_joint = false;
+        for j in 0..self.joints.len() {
+            if !self.joint_alive[j] {
+                continue;
+            }
+            let ba = self.joints[j].body_a;
+            let bb = self.joints[j].body_b;
+            if ba == handle || bb == handle {
+                self.joint_alive[j] = false;
+                self.joint_generations[j] = self.joint_generations[j].wrapping_add(1);
+                self.joint_free_list.push(j as u32);
+                self.joint_lambda[j] = 0.0;
+                self.joint_active_count = self.joint_active_count.saturating_sub(1);
+                if ba != handle && self.is_alive(ba) {
+                    self.bodies[ba.index as usize].wake();
+                }
+                if bb != handle && self.is_alive(bb) {
+                    self.bodies[bb.index as usize].wake();
+                }
+                removed_joint = true;
+            }
+        }
+        if removed_joint {
+            self.rebuild_no_collide_pairs();
         }
         self.alive[idx] = false;
         self.bodies[idx] = RigidBody::new_static(Vec3::ZERO);
@@ -526,6 +688,15 @@ impl PhysicsWorld {
             let b = self.manifolds[idx].body_b;
             self.union_dynamic(a, b);
         }
+        let j_len = self.joints.len();
+        for j in 0..j_len {
+            if !self.joint_alive[j] || !self.joints[j].enabled {
+                continue;
+            }
+            let a = self.joints[j].body_a.index;
+            let b = self.joints[j].body_b.index;
+            self.union_dynamic(a, b);
+        }
     }
 
     /// Advances the simulation by one fixed timestep `dt` using `solver`.
@@ -588,6 +759,11 @@ impl PhysicsWorld {
                 continue;
             }
             if self.colliders[ia].is_sensor || self.colliders[ib].is_sensor {
+                continue;
+            }
+            if !self.no_collide_pairs.is_empty()
+                && self.no_collide_pairs.binary_search(&(a_id, b_id)).is_ok()
+            {
                 continue;
             }
             if let Some(mut mf) = generate_manifold(
@@ -661,6 +837,19 @@ impl PhysicsWorld {
                 sub == 0,
                 true,
             );
+            if self.joint_active_count > 0 {
+                let joint_iters = self.config.velocity_iterations.max(4);
+                let beta = 0.25;
+                solve_joints(
+                    &mut self.bodies,
+                    &self.joints,
+                    &self.joint_alive,
+                    &mut self.joint_lambda,
+                    h,
+                    joint_iters,
+                    beta,
+                );
+            }
             for i in 0..n_bodies {
                 if self.alive[i] {
                     self.bodies[i].integrate_position(h);
