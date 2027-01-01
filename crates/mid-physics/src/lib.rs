@@ -25,7 +25,8 @@ pub mod world;
 
 pub use body::{integrate, PhysicsMaterial, RigidBody};
 pub use collision::{
-    aabb_from_parry, aabb_to_parry, capsule_to_parry, collider_to_parry, generate_manifold,
+    aabb_from_parry, aabb_to_parry, capsule_to_parry, ccd_min_extent, collider_to_parry,
+    generate_manifold, swept_aabb, CcdHit, CCD_SKIN_FRACTION,
     obb_to_parry, parry_cast_shapes, parry_contact, parry_distance, parry_intersects,
     parry_project_point, parry_ray_cast, parry_world_aabb,
     sphere_to_parry, Collider, ColliderShape, ContactManifold, ContactPoint, ParryColliderShape,

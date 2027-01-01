@@ -54,6 +54,16 @@ EXPECTED = {
             [256],
             ["sphere_sphere", "sphere_obb", "obb_obb"],
         ),
+        "joints_step": (
+            "ticks",
+            [60],
+            ["mid_physics_chain", "mid_physics_mixed", "rapier3d_chain"],
+        ),
+        "ccd_bullet_sweep": (
+            "ticks",
+            [60],
+            ["mid_physics_ccd", "rapier3d_ccd"],
+        ),
     },
     "avian": {
         "avian_step_stack": ("ticks", [60], ["avian3d"]),
@@ -65,6 +75,8 @@ BASELINE_VARIANT = {
     "broadphase_dynamic_overlap": "mid_geom_bvh",
     "rigid_body_step_stack": "mid_physics_tgs",
     "rigid_body_step_shower": "mid_physics_tgs",
+    "joints_step": "mid_physics_chain",
+    "ccd_bullet_sweep": "mid_physics_ccd",
 }
 
 
@@ -169,6 +181,11 @@ def run_selftest() -> int:
             "narrowphase_manifold/sphere_sphere/256 time: [1.20 µs 1.25 µs 1.30 µs]",
             "narrowphase_manifold/sphere_obb/256 time: [3.10 µs 3.20 µs 3.30 µs]",
             "narrowphase_manifold/obb_obb/256 time: [8.40 µs 8.60 µs 8.90 µs]",
+            "joints_step/mid_physics_chain/60 time: [900.0 µs 920.0 µs 940.0 µs]",
+            "joints_step/mid_physics_mixed/60 time: [410.0 µs 420.0 µs 430.0 µs]",
+            "joints_step/rapier3d_chain/60 time: [500.0 µs 510.0 µs 520.0 µs]",
+            "ccd_bullet_sweep/mid_physics_ccd/60 time: [350.0 µs 360.0 µs 370.0 µs]",
+            "ccd_bullet_sweep/rapier3d_ccd/60 time: [290.0 µs 300.0 µs 310.0 µs]",
         ]
     )
     parsed = parse_results(sample)

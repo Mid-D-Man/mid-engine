@@ -4,10 +4,12 @@
 // ============================================================================
 //! Collider shape descriptors and deterministic narrowphase contact manifolds.
 
+pub mod ccd;
 pub mod collider;
 pub mod narrowphase;
 pub mod parry_adapter;
 
+pub use ccd::{ccd_min_extent, swept_aabb, CcdHit, CCD_SKIN_FRACTION};
 pub use collider::{Collider, ColliderShape, WorldObb};
 pub use narrowphase::{generate_manifold, ContactManifold, ContactPoint, MAX_MANIFOLD_POINTS};
 pub use parry_adapter::{

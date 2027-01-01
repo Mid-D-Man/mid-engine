@@ -58,6 +58,8 @@ pub struct RigidBody {
     pub gravity_scale: f32,
     pub sleep_timer: f32,
     pub sleeping: bool,
+    /// Enables opt-in swept-shape continuous collision detection (CCD) for fast bodies.
+    pub ccd_enabled: bool,
     pub material: PhysicsMaterial,
 }
 
@@ -85,6 +87,7 @@ impl RigidBody {
             gravity_scale: 1.0,
             sleep_timer: 0.0,
             sleeping: false,
+            ccd_enabled: false,
             material: PhysicsMaterial::default(),
         }
     }
@@ -104,6 +107,7 @@ impl RigidBody {
             gravity_scale: 0.0,
             sleep_timer: 0.0,
             sleeping: true,
+            ccd_enabled: false,
             material: PhysicsMaterial::default(),
         }
     }

@@ -15,14 +15,16 @@
 
 use mid_geom::{DynamicBvh, AABB};
 use mid_math::{Quat, Vec3};
-use mid_parry::query::{PointProjection, RayIntersection, ShapeCastHit, ShapeCastOptions};
+use mid_parry::query::{
+    PointProjection, RayIntersection, ShapeCastHit, ShapeCastOptions, ShapeCastStatus,
+};
 
 use crate::body::{
     RigidBody, SLEEP_ANGULAR_SPEED_SQ, SLEEP_LINEAR_SPEED_SQ, SLEEP_TIME_THRESHOLD,
 };
 use crate::collision::{
-    generate_manifold, parry_cast_shapes, parry_project_point, parry_ray_cast, Collider,
-    ContactManifold,
+    ccd_min_extent, generate_manifold, parry_cast_shapes, parry_project_point, parry_ray_cast,
+    swept_aabb, CcdHit, Collider, ContactManifold, CCD_SKIN_FRACTION,
 };
 use crate::joints::{solve_joints, Joint, JointHandle};
 use crate::solver::{ContactSolver, SolverConfig};
@@ -78,6 +80,10 @@ pub struct PhysicsWorld {
     island_parent: Vec<u32>,
     island_rank: Vec<u8>,
     island_min_timer: Vec<f32>,
+    ccd_start_pos: Vec<Vec3>,
+    ccd_start_rot: Vec<Quat>,
+    ccd_candidates: Vec<u32>,
+    last_ccd_hits: u32,
     stats: PhysicsStats,
 }
 
@@ -115,6 +121,10 @@ impl PhysicsWorld {
             island_parent: Vec::new(),
             island_rank: Vec::new(),
             island_min_timer: Vec::new(),
+            ccd_start_pos: Vec::new(),
+            ccd_start_rot: Vec::new(),
+            ccd_candidates: Vec::new(),
+            last_ccd_hits: 0,
             stats: PhysicsStats::default(),
         }
     }
@@ -132,6 +142,8 @@ impl PhysicsWorld {
         self.island_parent.reserve(body_capacity);
         self.island_rank.reserve(body_capacity);
         self.island_min_timer.reserve(body_capacity);
+        self.ccd_start_pos.reserve(body_capacity);
+        self.ccd_start_rot.reserve(body_capacity);
         self.bvh.reserve(body_capacity);
     }
 
@@ -169,6 +181,12 @@ impl PhysicsWorld {
 
     pub fn stats(&self) -> PhysicsStats {
         self.stats
+    }
+
+    /// Number of swept-shape CCD impacts resolved during the most recent [`Self::step`].
+    #[inline]
+    pub fn last_ccd_hits(&self) -> u32 {
+        self.last_ccd_hits
     }
 
     /// Returns the number of currently alive bodies (excluding removed tombstones).
@@ -251,6 +269,10 @@ impl PhysicsWorld {
         self.island_parent.clear();
         self.island_rank.clear();
         self.island_min_timer.clear();
+        self.ccd_start_pos.clear();
+        self.ccd_start_rot.clear();
+        self.ccd_candidates.clear();
+        self.last_ccd_hits = 0;
         self.stats = PhysicsStats::default();
     }
 
@@ -710,6 +732,7 @@ impl PhysicsWorld {
     ///    integrate velocity by `h`, solve velocities, integrate position by `h`,
     ///    refresh contact penetrations & contact arms between substeps
     /// 6. Relaxation pass (TGS Soft) or positional projection (PGS)
+    /// 6b. Opt-in single-pass swept-shape CCD (skipped entirely if no awake body enables it)
     /// 7. Island-synchronized sleep update and stats
     pub fn step(&mut self, dt: f32, solver: &mut dyn ContactSolver) {
         if dt <= 0.0 {
@@ -717,6 +740,26 @@ impl PhysicsWorld {
         }
 
         let n_bodies = self.bodies.len();
+        self.last_ccd_hits = 0;
+        let mut any_ccd = false;
+        for i in 0..n_bodies {
+            if self.alive[i]
+                && !self.bodies[i].is_static()
+                && !self.bodies[i].sleeping
+                && self.bodies[i].ccd_enabled
+            {
+                any_ccd = true;
+                break;
+            }
+        }
+        if any_ccd {
+            self.ccd_start_pos.resize(n_bodies, Vec3::ZERO);
+            self.ccd_start_rot.resize(n_bodies, Quat::IDENTITY);
+            for i in 0..n_bodies {
+                self.ccd_start_pos[i] = self.bodies[i].position;
+                self.ccd_start_rot[i] = self.bodies[i].rotation;
+            }
+        }
 
         // 1. BVH leaf updates.
         let mut reinsertions: u32 = 0;
@@ -894,6 +937,11 @@ impl PhysicsWorld {
             solver.solve_positions(&mut self.bodies, &self.manifolds, &self.config);
         }
 
+        // 6b. Opt-in swept-shape CCD (single-pass earliest TOI per CCD body).
+        if any_ccd {
+            self.resolve_ccd(n_bodies);
+        }
+
         // 7. Island-synchronized sleep update: every dynamic body in a connected
         //    component sleeps together once ALL members have been calm long enough.
         for i in 0..n_bodies {
@@ -962,5 +1010,181 @@ impl PhysicsWorld {
             manifold_count: self.manifolds.len() as u32,
             bvh_reinsertions: reinsertions,
         };
+    }
+
+    /// Single-pass earliest-TOI continuous collision sweep for bodies with
+    /// [`RigidBody::ccd_enabled`]. Uses the already-populated dynamic BVH and
+    /// reusable scratch buffers for zero steady-state heap allocations.
+    ///
+    /// Note: symmetric CCD-vs-CCD pairs are evaluated once in canonical `(min, max)`
+    /// body index order. A full multi-event iterative TOI queue is left for a
+    /// future milestone if scenes require chained high-speed ricochets within a
+    /// single tick.
+    fn resolve_ccd(&mut self, n_bodies: usize) {
+        let rest_threshold = self.config.restitution_threshold;
+        for i in 0..n_bodies {
+            if !self.alive[i] {
+                continue;
+            }
+            if self.bodies[i].is_static()
+                || self.bodies[i].sleeping
+                || !self.bodies[i].ccd_enabled
+            {
+                continue;
+            }
+            if self.colliders[i].is_sensor {
+                continue;
+            }
+            let start_pos_a = self.ccd_start_pos[i];
+            let start_rot_a = self.ccd_start_rot[i];
+            let end_pos_a = self.bodies[i].position;
+            let end_rot_a = self.bodies[i].rotation;
+            let disp_a = end_pos_a - start_pos_a;
+            let min_ext = ccd_min_extent(&self.colliders[i]).max(0.0);
+            let min_disp = min_ext * 0.5;
+            if !disp_a.is_finite() || disp_a.length_sq() <= min_disp * min_disp {
+                continue;
+            }
+
+            let swept = swept_aabb(
+                &self.colliders[i],
+                start_pos_a,
+                start_rot_a,
+                end_pos_a,
+                end_rot_a,
+            );
+            self.ccd_candidates.clear();
+            let cands = &mut self.ccd_candidates;
+            self.bvh.query_aabb(&swept, &mut self.bvh_stack, |user_id| {
+                cands.push(user_id);
+            });
+
+            let mut best_hit: Option<CcdHit> = None;
+            let mut best_t = 1.0_f32;
+            let mut best_disp_b = Vec3::ZERO;
+            let col_a = self.colliders[i];
+
+            for idx_c in 0..self.ccd_candidates.len() {
+                let j_u32 = self.ccd_candidates[idx_c];
+                let j = j_u32 as usize;
+                if j == i || j >= n_bodies || !self.alive[j] {
+                    continue;
+                }
+                if self.colliders[j].is_sensor {
+                    continue;
+                }
+                // Avoid double-resolving symmetric CCD-CCD pairs.
+                if !self.bodies[j].is_static() && self.bodies[j].ccd_enabled && j < i {
+                    continue;
+                }
+                let pair = if i < j {
+                    (i as u32, j_u32)
+                } else {
+                    (j_u32, i as u32)
+                };
+                if !self.no_collide_pairs.is_empty()
+                    && self.no_collide_pairs.binary_search(&pair).is_ok()
+                {
+                    continue;
+                }
+
+                let start_pos_b = self.ccd_start_pos[j];
+                let start_rot_b = self.ccd_start_rot[j];
+                let disp_b = if self.bodies[j].is_static() || self.bodies[j].sleeping {
+                    Vec3::ZERO
+                } else {
+                    self.bodies[j].position - start_pos_b
+                };
+
+                let opts = ShapeCastOptions {
+                    max_time_of_impact: best_t,
+                    target_distance: 0.0,
+                    stop_at_penetration: true,
+                    compute_impact_geometry_on_penetration: true,
+                };
+                if let Some(hit) = parry_cast_shapes(
+                    &col_a,
+                    start_pos_a,
+                    start_rot_a,
+                    disp_a,
+                    &self.colliders[j],
+                    start_pos_b,
+                    start_rot_b,
+                    disp_b,
+                    opts,
+                ) {
+                    // Already-overlapping shapes belong to the contact solver.
+                    if hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist {
+                        continue;
+                    }
+                    let t = hit.time_of_impact;
+                    if t >= 0.0 && t < best_t {
+                        let normal_raw = start_rot_a.rotate(hit.normal1);
+                        if normal_raw.length_sq() > 1e-6 {
+                            let normal = normal_raw.normalize_or(Vec3::X);
+                            best_t = t;
+                            best_disp_b = disp_b;
+                            best_hit = Some(CcdHit {
+                                body_a: i as u32,
+                                body_b: j_u32,
+                                time_of_impact: t,
+                                normal,
+                            });
+                        }
+                    }
+                }
+            }
+
+            if let Some(hit) = best_hit {
+                let j = hit.body_b as usize;
+                let t_clamped = (hit.time_of_impact * CCD_SKIN_FRACTION).max(0.0);
+                let new_pos_a = start_pos_a + disp_a * t_clamped;
+                self.bodies[i].position = new_pos_a;
+                let tight_a = self.colliders[i].world_aabb(new_pos_a, self.bodies[i].rotation);
+                self.bvh.update(self.proxies[i], tight_a, Vec3::ZERO);
+
+                let b_is_static = self.bodies[j].is_static();
+                if !b_is_static {
+                    self.bodies[j].wake();
+                    if best_disp_b.length_sq() > 0.0 {
+                        let new_pos_b = self.ccd_start_pos[j] + best_disp_b * t_clamped;
+                        self.bodies[j].position = new_pos_b;
+                        let tight_b = self.colliders[j]
+                            .world_aabb(new_pos_b, self.bodies[j].rotation);
+                        self.bvh.update(self.proxies[j], tight_b, Vec3::ZERO);
+                    }
+                }
+
+                // `normal` points outward from A toward B, so v_n > 0 means approaching.
+                let vel_a = self.bodies[i].linear_velocity;
+                let vel_b = if b_is_static {
+                    Vec3::ZERO
+                } else {
+                    self.bodies[j].linear_velocity
+                };
+                let v_n = (vel_a - vel_b).dot(hit.normal);
+                if v_n > 0.0 {
+                    let mat_e = self.bodies[i]
+                        .material
+                        .restitution
+                        .max(self.bodies[j].material.restitution);
+                    let e = if v_n > rest_threshold { mat_e } else { 0.0 };
+                    if b_is_static {
+                        self.bodies[i].linear_velocity -= hit.normal * ((1.0 + e) * v_n);
+                    } else {
+                        let inv_m_a = self.bodies[i].inv_mass;
+                        let inv_m_b = self.bodies[j].inv_mass;
+                        let denom = inv_m_a + inv_m_b;
+                        if denom > 0.0 {
+                            let j_imp = (1.0 + e) * v_n / denom;
+                            self.bodies[i].linear_velocity -= hit.normal * (j_imp * inv_m_a);
+                            self.bodies[j].linear_velocity += hit.normal * (j_imp * inv_m_b);
+                        }
+                    }
+                }
+
+                self.last_ccd_hits = self.last_ccd_hits.saturating_add(1);
+            }
+        }
     }
 }

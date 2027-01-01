@@ -6,6 +6,8 @@
 //! - `rigid_body_step_stack/{mid_physics_tgs,mid_physics_pgs,rapier3d}/60`
 //! - `rigid_body_step_shower/{mid_physics_tgs,mid_physics_pgs,rapier3d}/{64,256}`
 //! - `narrowphase_manifold/{sphere_sphere,sphere_obb,obb_obb}/256`
+//! - `joints_step/{mid_physics_chain,mid_physics_mixed,rapier3d_chain}/60`
+//! - `ccd_bullet_sweep/{mid_physics_ccd,rapier3d_ccd}/60`
 //!
 //! IDs follow `group/variant/param` so `scripts/bench_physics_vs_crates.py`
 //! parses and prints ratio tables cleanly.
@@ -15,7 +17,9 @@
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use mid_geom::{DynamicBvh, AABB};
 use mid_math::{Quat, Vec3};
-use mid_physics::{generate_manifold, Collider, PgsSolver, PhysicsWorld, RigidBody, TgsSoftSolver};
+use mid_physics::{
+    generate_manifold, Collider, Joint, PgsSolver, PhysicsWorld, RigidBody, TgsSoftSolver,
+};
 use parry3d::bounding_volume::Aabb as ParryAabb;
 use parry3d::math::Vector as ParryVec;
 use parry3d::partitioning::{Bvh as ParryBvh, BvhBuildStrategy};
@@ -536,11 +540,264 @@ fn bench_narrowphase(c: &mut Criterion) {
     group.finish();
 }
 
+
+// ── 4. Joints step ───────────────────────────────────────────────────────────
+
+fn build_mid_joint_chain() -> PhysicsWorld {
+    let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
+    let mut prev = world.add_body_handle(
+        RigidBody::new_static(Vec3::new(0.0, 10.0, 0.0)),
+        Collider::sphere(0.2),
+    );
+    for i in 1..=8 {
+        let mut b = RigidBody::new_dynamic(Vec3::new(i as f32 * 0.9, 10.0, 0.0), 1.0);
+        b.set_box_inertia(Vec3::new(0.35, 0.15, 0.15));
+        let cur = world.add_body_handle(b, Collider::box_half(Vec3::new(0.35, 0.15, 0.15)));
+        let anchor_a = if i == 1 {
+            Vec3::ZERO
+        } else {
+            Vec3::new(0.45, 0.0, 0.0)
+        };
+        world.add_joint(Joint::ball_socket(
+            prev,
+            cur,
+            anchor_a,
+            Vec3::new(-0.45, 0.0, 0.0),
+        ));
+        prev = cur;
+    }
+    world
+}
+
+fn build_mid_joint_mixed() -> PhysicsWorld {
+    let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
+    let anchor = world.add_body_handle(
+        RigidBody::new_static(Vec3::new(0.0, 8.0, 0.0)),
+        Collider::box_half(Vec3::splat(0.3)),
+    );
+
+    let mut b_fixed = RigidBody::new_dynamic(Vec3::new(1.5, 8.0, 0.0), 1.0);
+    b_fixed.set_box_inertia(Vec3::splat(0.3));
+    let h_fixed = world.add_body_handle(b_fixed, Collider::box_half(Vec3::splat(0.3)));
+    world.add_joint(Joint::fixed(
+        anchor,
+        h_fixed,
+        Vec3::ZERO,
+        Vec3::new(-1.5, 0.0, 0.0),
+        Quat::IDENTITY,
+        Quat::IDENTITY,
+    ));
+
+    let mut b_hinge = RigidBody::new_dynamic(Vec3::new(0.0, 8.0, 2.0), 1.0);
+    b_hinge.set_box_inertia(Vec3::splat(0.3));
+    let h_hinge = world.add_body_handle(b_hinge, Collider::box_half(Vec3::splat(0.3)));
+    world.add_joint(Joint::hinge(
+        anchor,
+        h_hinge,
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(0.0, 0.0, -1.0),
+        Vec3::Z,
+        Vec3::Z,
+    ));
+
+    let mut b_dist = RigidBody::new_dynamic(Vec3::new(-1.5, 6.5, 0.0), 1.0);
+    b_dist.set_sphere_inertia(0.25);
+    let h_dist = world.add_body_handle(b_dist, Collider::sphere(0.25));
+    world.add_joint(Joint::distance(anchor, h_dist, Vec3::ZERO, Vec3::ZERO, 2.0));
+
+    let mut b_slider = RigidBody::new_dynamic(Vec3::new(0.0, 6.0, -2.0), 1.0);
+    b_slider.set_box_inertia(Vec3::splat(0.3));
+    let h_slider = world.add_body_handle(b_slider, Collider::box_half(Vec3::splat(0.3)));
+    world.add_joint(Joint::prismatic(
+        anchor,
+        h_slider,
+        Vec3::new(0.0, 0.0, -2.0),
+        Vec3::ZERO,
+        Vec3::Y,
+    ));
+
+    world
+}
+
+fn build_rapier_joint_chain() -> RapierWorld {
+    let mut rw = RapierWorld::new();
+    let mut prev = rw
+        .bodies
+        .insert(RigidBodyBuilder::fixed().translation(Vector::new(0.0, 10.0, 0.0)));
+    rw.colliders
+        .insert_with_parent(ColliderBuilder::ball(0.2), prev, &mut rw.bodies);
+    for i in 1..=8 {
+        let cur = rw.bodies.insert(
+            RigidBodyBuilder::dynamic().translation(Vector::new(i as f32 * 0.9, 10.0, 0.0)),
+        );
+        rw.colliders.insert_with_parent(
+            ColliderBuilder::cuboid(0.35, 0.15, 0.15),
+            cur,
+            &mut rw.bodies,
+        );
+        let anchor1 = if i == 1 {
+            Vector::new(0.0, 0.0, 0.0)
+        } else {
+            Vector::new(0.45, 0.0, 0.0)
+        };
+        let joint = SphericalJointBuilder::new()
+            .local_anchor1(anchor1)
+            .local_anchor2(Vector::new(-0.45, 0.0, 0.0));
+        rw.impulse_joints.insert(prev, cur, joint, true);
+        prev = cur;
+    }
+    rw
+}
+
+fn bench_joints(c: &mut Criterion) {
+    let mut group = c.benchmark_group("joints_step");
+    let ticks = 60usize;
+
+    group.bench_with_input(BenchmarkId::new("mid_physics_chain", ticks), &ticks, |b, &t| {
+        b.iter_batched(
+            || (build_mid_joint_chain(), TgsSoftSolver::new()),
+            |(mut w, mut s)| {
+                for _ in 0..t {
+                    w.step(FIXED_DT, &mut s);
+                }
+                black_box(w.bodies()[8].position.y)
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.bench_with_input(BenchmarkId::new("mid_physics_mixed", ticks), &ticks, |b, &t| {
+        b.iter_batched(
+            || (build_mid_joint_mixed(), TgsSoftSolver::new()),
+            |(mut w, mut s)| {
+                for _ in 0..t {
+                    w.step(FIXED_DT, &mut s);
+                }
+                black_box(w.alive_joint_count())
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.bench_with_input(BenchmarkId::new("rapier3d_chain", ticks), &ticks, |b, &t| {
+        b.iter_batched(
+            build_rapier_joint_chain,
+            |mut rw| {
+                for _ in 0..t {
+                    rw.step();
+                }
+                black_box(rw.impulse_joints.len())
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.finish();
+}
+
+// ── 5. Continuous Collision Detection (CCD) ──────────────────────────────────
+
+fn build_mid_ccd_bullets() -> PhysicsWorld {
+    let mut world = PhysicsWorld::new(Vec3::ZERO);
+    for i in 0..8 {
+        let z = i as f32 * 3.0;
+        for side in [-2.5_f32, 2.5_f32] {
+            let mut wall = RigidBody::new_static(Vec3::new(side, 0.0, z));
+            wall.material.restitution = 1.0;
+            wall.material.friction = 0.0;
+            world.add_body(wall, Collider::box_half(Vec3::new(0.05, 1.5, 1.0)));
+        }
+        let mut bullet = RigidBody::new_dynamic(Vec3::new(0.0, 0.0, z), 1.0);
+        bullet.set_sphere_inertia(0.1);
+        bullet.linear_velocity = Vec3::new(180.0, 0.0, 0.0);
+        bullet.linear_damping = 0.0;
+        bullet.angular_damping = 0.0;
+        bullet.material.restitution = 1.0;
+        bullet.material.friction = 0.0;
+        bullet.ccd_enabled = true;
+        world.add_body(bullet, Collider::sphere(0.1));
+    }
+    world
+}
+
+fn build_rapier_ccd_bullets() -> RapierWorld {
+    let mut rw = RapierWorld::new();
+    rw.gravity = Vector::new(0.0, 0.0, 0.0);
+    for i in 0..8 {
+        let z = i as f32 * 3.0;
+        for side in [-2.5_f32, 2.5_f32] {
+            let wall = rw
+                .bodies
+                .insert(RigidBodyBuilder::fixed().translation(Vector::new(side, 0.0, z)));
+            rw.colliders.insert_with_parent(
+                ColliderBuilder::cuboid(0.05, 1.5, 1.0)
+                    .restitution(1.0)
+                    .friction(0.0),
+                wall,
+                &mut rw.bodies,
+            );
+        }
+        let bullet = rw.bodies.insert(
+            RigidBodyBuilder::dynamic()
+                .translation(Vector::new(0.0, 0.0, z))
+                .linvel(Vector::new(180.0, 0.0, 0.0))
+                .linear_damping(0.0)
+                .angular_damping(0.0)
+                .ccd_enabled(true),
+        );
+        rw.colliders.insert_with_parent(
+            ColliderBuilder::ball(0.1)
+                .restitution(1.0)
+                .friction(0.0),
+            bullet,
+            &mut rw.bodies,
+        );
+    }
+    rw
+}
+
+fn bench_ccd(c: &mut Criterion) {
+    let mut group = c.benchmark_group("ccd_bullet_sweep");
+    let ticks = 60usize;
+
+    group.bench_with_input(BenchmarkId::new("mid_physics_ccd", ticks), &ticks, |b, &t| {
+        b.iter_batched(
+            || (build_mid_ccd_bullets(), TgsSoftSolver::new()),
+            |(mut w, mut s)| {
+                let mut hits = 0u32;
+                for _ in 0..t {
+                    w.step(FIXED_DT, &mut s);
+                    hits = hits.wrapping_add(w.last_ccd_hits());
+                }
+                black_box(hits)
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.bench_with_input(BenchmarkId::new("rapier3d_ccd", ticks), &ticks, |b, &t| {
+        b.iter_batched(
+            build_rapier_ccd_bullets,
+            |mut rw| {
+                for _ in 0..t {
+                    rw.step();
+                }
+                black_box(rw.bodies.len())
+            },
+            BatchSize::SmallInput,
+        );
+    });
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_broadphase,
     bench_stack,
     bench_shower,
-    bench_narrowphase
+    bench_narrowphase,
+    bench_joints,
+    bench_ccd
 );
 criterion_main!(benches);
