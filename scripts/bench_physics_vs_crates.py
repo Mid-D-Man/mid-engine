@@ -64,6 +64,11 @@ EXPECTED = {
             [60],
             ["mid_physics_ccd", "rapier3d_ccd"],
         ),
+        "character_controller": (
+            "ticks",
+            [60],
+            ["mid_physics", "rapier3d"],
+        ),
     },
     "avian": {
         "avian_step_stack": ("ticks", [60], ["avian3d"]),
@@ -77,6 +82,7 @@ BASELINE_VARIANT = {
     "rigid_body_step_shower": "mid_physics_tgs",
     "joints_step": "mid_physics_chain",
     "ccd_bullet_sweep": "mid_physics_ccd",
+    "character_controller": "mid_physics",
 }
 
 
@@ -186,6 +192,8 @@ def run_selftest() -> int:
             "joints_step/rapier3d_chain/60 time: [500.0 µs 510.0 µs 520.0 µs]",
             "ccd_bullet_sweep/mid_physics_ccd/60 time: [350.0 µs 360.0 µs 370.0 µs]",
             "ccd_bullet_sweep/rapier3d_ccd/60 time: [290.0 µs 300.0 µs 310.0 µs]",
+            "character_controller/mid_physics/60 time: [220.0 µs 230.0 µs 240.0 µs]",
+            "character_controller/rapier3d/60 time: [180.0 µs 190.0 µs 200.0 µs]",
         ]
     )
     parsed = parse_results(sample)

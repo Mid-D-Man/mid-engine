@@ -17,6 +17,7 @@
 #![forbid(unsafe_code)]
 
 pub mod body;
+pub mod character;
 pub mod collision;
 pub mod joints;
 pub mod math;
@@ -24,6 +25,7 @@ pub mod solver;
 pub mod world;
 
 pub use body::{integrate, PhysicsMaterial, RigidBody};
+pub use character::{CharacterConfig, CharacterMoveResult, KinematicCharacterController};
 pub use collision::{
     aabb_from_parry, aabb_to_parry, capsule_to_parry, ccd_min_extent, collider_to_parry,
     generate_manifold, swept_aabb, CcdHit, CCD_SKIN_FRACTION,

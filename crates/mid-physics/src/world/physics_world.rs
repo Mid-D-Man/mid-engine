@@ -579,6 +579,22 @@ impl PhysicsWorld {
         vel: Vec3,
         options: ShapeCastOptions,
     ) -> Option<(BodyHandle, ShapeCastHit)> {
+        self.shape_cast_filtered(collider, pos, rot, vel, options, None, false)
+    }
+
+    /// Linearly sweeps `collider` along `vel` against alive bodies, optionally
+    /// skipping a specific [`BodyHandle`] and/or sensor colliders.
+    #[allow(clippy::too_many_arguments)]
+    pub fn shape_cast_filtered(
+        &self,
+        collider: &Collider,
+        pos: Vec3,
+        rot: Quat,
+        vel: Vec3,
+        options: ShapeCastOptions,
+        exclude: Option<BodyHandle>,
+        ignore_sensors: bool,
+    ) -> Option<(BodyHandle, ShapeCastHit)> {
         let swept_bounds = if options.max_time_of_impact.is_finite()
             && options.max_time_of_impact >= 0.0
             && options.max_time_of_impact <= 1.0e6
@@ -610,6 +626,14 @@ impl PhysicsWorld {
         for i in 0..self.bodies.len() {
             if !self.alive[i] {
                 continue;
+            }
+            if ignore_sensors && self.colliders[i].is_sensor {
+                continue;
+            }
+            if let Some(ex) = exclude {
+                if ex.index as usize == i && ex.generation == self.generations[i] {
+                    continue;
+                }
             }
             if let Some(ref region) = swept_bounds {
                 if let Some(fat) = self.bvh.fat_aabb(self.proxies[i]) {

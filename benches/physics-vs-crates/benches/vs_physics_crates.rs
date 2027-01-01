@@ -8,6 +8,7 @@
 //! - `narrowphase_manifold/{sphere_sphere,sphere_obb,obb_obb}/256`
 //! - `joints_step/{mid_physics_chain,mid_physics_mixed,rapier3d_chain}/60`
 //! - `ccd_bullet_sweep/{mid_physics_ccd,rapier3d_ccd}/60`
+//! - `character_controller/{mid_physics,rapier3d}/60`
 //!
 //! IDs follow `group/variant/param` so `scripts/bench_physics_vs_crates.py`
 //! parses and prints ratio tables cleanly.
@@ -18,11 +19,13 @@ use criterion::{black_box, criterion_group, criterion_main, BatchSize, Benchmark
 use mid_geom::{DynamicBvh, AABB};
 use mid_math::{Quat, Vec3};
 use mid_physics::{
-    generate_manifold, Collider, Joint, PgsSolver, PhysicsWorld, RigidBody, TgsSoftSolver,
+    generate_manifold, Collider, Joint, KinematicCharacterController, PgsSolver, PhysicsWorld,
+    RigidBody, TgsSoftSolver,
 };
 use parry3d::bounding_volume::Aabb as ParryAabb;
 use parry3d::math::Vector as ParryVec;
 use parry3d::partitioning::{Bvh as ParryBvh, BvhBuildStrategy};
+use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController as RapierCharacter};
 use rapier3d::prelude::*;
 use rstar::{RTree, RTreeObject, AABB as RStarAabb};
 
@@ -791,6 +794,119 @@ fn bench_ccd(c: &mut Criterion) {
     group.finish();
 }
 
+
+// ── 6. Kinematic character controller ────────────────────────────────────────
+
+fn build_mid_character_course() -> PhysicsWorld {
+    let mut world = PhysicsWorld::new(Vec3::new(0.0, -9.81, 0.0));
+    world.add_body(
+        RigidBody::new_static(Vec3::new(0.0, -0.5, 0.0)),
+        Collider::box_half(Vec3::new(25.0, 0.5, 25.0)),
+    );
+    // Three 0.25 m stairs along +X.
+    for s in 0..3 {
+        let h = (s + 1) as f32 * 0.25;
+        world.add_body(
+            RigidBody::new_static(Vec3::new(2.0 + s as f32 * 1.4, h * 0.5, 0.0)),
+            Collider::box_half(Vec3::new(0.7, h * 0.5, 4.0)),
+        );
+    }
+    // Side guide wall to slide against.
+    world.add_body(
+        RigidBody::new_static(Vec3::new(2.0, 2.0, 2.0)),
+        Collider::box_half(Vec3::new(10.0, 2.0, 0.5)),
+    );
+    world
+}
+
+fn build_rapier_character_course() -> RapierWorld {
+    let mut rw = RapierWorld::new();
+    let floor = rw
+        .bodies
+        .insert(RigidBodyBuilder::fixed().translation(Vector::new(0.0, -0.5, 0.0)));
+    rw.colliders.insert_with_parent(
+        ColliderBuilder::cuboid(25.0, 0.5, 25.0),
+        floor,
+        &mut rw.bodies,
+    );
+    for s in 0..3 {
+        let h = (s + 1) as f32 * 0.25;
+        let step = rw.bodies.insert(
+            RigidBodyBuilder::fixed().translation(Vector::new(2.0 + s as f32 * 1.4, h * 0.5, 0.0)),
+        );
+        rw.colliders.insert_with_parent(
+            ColliderBuilder::cuboid(0.7, h * 0.5, 4.0),
+            step,
+            &mut rw.bodies,
+        );
+    }
+    let wall = rw
+        .bodies
+        .insert(RigidBodyBuilder::fixed().translation(Vector::new(2.0, 2.0, 2.0)));
+    rw.colliders.insert_with_parent(
+        ColliderBuilder::cuboid(10.0, 2.0, 0.5),
+        wall,
+        &mut rw.bodies,
+    );
+    // Populate BroadPhaseBvh once before running queries.
+    rw.step();
+    rw
+}
+
+fn bench_character(c: &mut Criterion) {
+    let mut group = c.benchmark_group("character_controller");
+    let ticks = 60usize;
+
+    group.bench_with_input(BenchmarkId::new("mid_physics", ticks), &ticks, |b, &t| {
+        let world = build_mid_character_course();
+        let cc = KinematicCharacterController::default();
+        b.iter(|| {
+            let mut pos = Vec3::new(0.0, 0.92, 0.0);
+            for _ in 0..t {
+                let res = cc.move_character(&world, pos, Vec3::new(0.08, -0.02, 0.03), None);
+                pos = res.position;
+            }
+            black_box(pos.x + pos.y)
+        });
+    });
+
+    group.bench_with_input(BenchmarkId::new("rapier3d", ticks), &ticks, |b, &t| {
+        let rw = build_rapier_character_course();
+        let cc = RapierCharacter {
+            autostep: Some(CharacterAutostep {
+                max_height: CharacterLength::Absolute(0.35),
+                min_width: CharacterLength::Absolute(0.2),
+                include_dynamic_bodies: true,
+            }),
+            ..Default::default()
+        };
+        let shape = rapier3d::parry::shape::Capsule::new_y(0.5, 0.4);
+        b.iter(|| {
+            let queries = rw.broad_phase.as_query_pipeline(
+                rw.narrow_phase.query_dispatcher(),
+                &rw.bodies,
+                &rw.colliders,
+                QueryFilter::default(),
+            );
+            let mut pos = Pose::from_translation(Vector::new(0.0, 0.92, 0.0));
+            for _ in 0..t {
+                let eff = cc.move_shape(
+                    FIXED_DT,
+                    &queries,
+                    &shape,
+                    &pos,
+                    Vector::new(0.08, -0.02, 0.03),
+                    |_| {},
+                );
+                pos.translation += eff.translation;
+            }
+            black_box(pos.translation.x + pos.translation.y)
+        });
+    });
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_broadphase,
@@ -798,6 +914,7 @@ criterion_group!(
     bench_shower,
     bench_narrowphase,
     bench_joints,
-    bench_ccd
+    bench_ccd,
+    bench_character
 );
 criterion_main!(benches);
