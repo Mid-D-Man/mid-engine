@@ -62,7 +62,7 @@ struct Kept {
 }
 
 /// The prefabs the editor holds, and the file each is kept in.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Shelf {
     library: PrefabLibrary,
     /// One entry per prefab of the library, by the same name.
@@ -72,6 +72,21 @@ pub struct Shelf {
     unread: BTreeSet<String>,
     requests: VecDeque<HostRequest>,
     next_key: u32,
+}
+
+impl Default for Shelf {
+    /// An editor reverts and applies, so its library records what it spawns.
+    fn default() -> Self {
+        let mut library = PrefabLibrary::default();
+        library.set_recording(true);
+        Shelf {
+            library,
+            kept: BTreeMap::new(),
+            unread: BTreeSet::new(),
+            requests: VecDeque::new(),
+            next_key: 0,
+        }
+    }
 }
 
 impl Shelf {
@@ -480,6 +495,11 @@ mod tests {
 
     fn drain(shelf: &mut Shelf) -> Vec<HostRequest> {
         std::iter::from_fn(|| shelf.next_request()).collect()
+    }
+
+    #[test]
+    fn the_shelf_records_what_is_spawned_from_it() {
+        assert!(Shelf::default().library().is_recording());
     }
 
     #[test]

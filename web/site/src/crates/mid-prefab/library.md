@@ -10,8 +10,8 @@ API and the remote protocol use the same library. Each prefab has an asset ID, s
 one breaks no reference. `dependants` lists the prefabs built on one.
 
 Keeping what each instance was spawned from costs time and memory: a 64 node prefab
-spawned in about 690 µs with it and 240 µs without on an x86-64 server.
-`set_recording(false)` turns it off for a program that never reverts or applies.
+spawned in about 690 µs with it and 240 µs without on an x86-64 server. So it is off until
+turned on, with `set_prefab_recording(true)`. A tool that reverts or applies turns it on.
 
 ## Example usage
 
@@ -21,6 +21,8 @@ use mid_prefab::WorldPrefabs;
 
 fn stamp(world: &mut World, source: Entity) {
     world.capture_prefab(source, "Crate").unwrap();
+    // Only an authoring tool needs this.
+    world.set_prefab_recording(true);
     for _ in 0..10 {
         world.spawn_prefab("Crate", None).unwrap();
     }

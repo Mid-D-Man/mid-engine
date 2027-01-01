@@ -23,7 +23,7 @@ use crate::unpack::{unpack, Unpack};
 #[derive(Debug, Clone, Default)]
 pub struct PrefabLibrary {
     prefabs: BTreeMap<String, Prefab>,
-    unrecorded: bool,
+    recording: bool,
 }
 
 impl PrefabLibrary {
@@ -146,18 +146,20 @@ impl PrefabLibrary {
         prefab.spawn_from(world, self, parent)
     }
 
-    /// Whether spawning keeps, on each instance's root, what was spawned. It
-    /// does unless turned off. Without it spawning is cheaper, and an instance
-    /// cannot be reverted, applied or saved as a variant; its entities still
-    /// say which prefab they came from.
+    /// Whether spawning keeps, on each instance's root, what was spawned. Off
+    /// until turned on, which an authoring tool does and a game usually does
+    /// not. Without it spawning is cheaper, and an instance cannot be reverted,
+    /// applied, saved as a variant or kept as a link by a capture; its entities
+    /// still say which prefab they came from. It counts for what is spawned
+    /// afterwards.
     pub fn set_recording(&mut self, on: bool) {
-        self.unrecorded = !on;
+        self.recording = on;
     }
 
     /// See [`PrefabLibrary::set_recording`].
     #[must_use]
     pub fn is_recording(&self) -> bool {
-        !self.unrecorded
+        self.recording
     }
 
     /// Takes the prefab called `name` out.
@@ -193,6 +195,10 @@ pub trait WorldPrefabs {
     /// # Errors
     /// [`PrefabError::Invalid`].
     fn add_prefab(&mut self, prefab: Prefab) -> Result<(), PrefabError>;
+
+    /// [`PrefabLibrary::set_recording`] on the world's library, which is made
+    /// if there is none.
+    fn set_prefab_recording(&mut self, on: bool);
 
     /// [`Prefab::capture`] straight into the library. Returns how many
     /// components were left out as unregistered. Placed prefabs are copied in.
@@ -286,6 +292,10 @@ impl WorldPrefabs for World {
             self.insert_resource(library);
         }
         Ok(())
+    }
+
+    fn set_prefab_recording(&mut self, on: bool) {
+        with_library(self, |library, _| library.set_recording(on));
     }
 
     fn capture_prefab(&mut self, root: Entity, name: &str) -> Result<usize, PrefabError> {

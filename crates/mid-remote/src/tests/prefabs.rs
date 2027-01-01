@@ -244,6 +244,7 @@ fn a_world_without_a_registry_says_so() {
 /// A `tank` that links a `gun` with a `Barrel`, and one spawned copy: its
 /// root, gun and barrel.
 fn linked(f: &mut Fixture) -> (Entity, Entity, Entity) {
+    f.ok("world.set_prefab_recording", r#"{"on":true}"#);
     let gun = f.named("Gun", None);
     f.named("Barrel", Some(gun));
     f.ok("world.capture_prefab", r#"{"entity":"Gun","name":"gun"}"#);
@@ -360,6 +361,36 @@ fn an_instance_is_listed_reverted_applied_saved_and_unpacked() {
     let listed = stale.get("stale").unwrap().as_list().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].get("node"), Some(&Value::from("gone")));
+}
+
+#[test]
+fn only_what_is_spawned_while_recording_can_be_compared() {
+    let mut f = fixture();
+    let _ = tank(&mut f);
+    f.ok("world.capture_prefab", r#"{"entity":"Tank","name":"tank"}"#);
+    let spawn = |f: &mut Fixture| {
+        let spawned = f.ok("world.spawn_prefab", r#"{"name":"tank"}"#);
+        format!(r#"{{"entity":{}}}"#, id(entity_in(&spawned, "entity")))
+    };
+    let before = spawn(&mut f);
+    assert_eq!(f.code("world.prefab_changes", &before), code::NOT_PRESENT);
+
+    let on = f.ok("world.set_prefab_recording", r#"{"on":true}"#);
+    assert_eq!(on.to_json(), r#"{"recording":true}"#);
+    let after = spawn(&mut f);
+    f.ok("world.prefab_changes", &after);
+    assert_eq!(f.code("world.prefab_changes", &before), code::NOT_PRESENT);
+
+    f.ok("world.set_prefab_recording", r#"{"on":false}"#);
+    let last = spawn(&mut f);
+    assert_eq!(f.code("world.prefab_changes", &last), code::NOT_PRESENT);
+    for params in ["{}", r#"{"on":1}"#] {
+        assert_eq!(
+            f.code("world.set_prefab_recording", params),
+            code::INVALID_PARAMS,
+            "{params}"
+        );
+    }
 }
 
 #[test]

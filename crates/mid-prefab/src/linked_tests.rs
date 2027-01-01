@@ -78,6 +78,7 @@ fn add(world: &mut World, json: &str) {
 fn garage() -> World {
     let mut world = world();
     world.register_toggleable::<Health>().unwrap();
+    world.set_prefab_recording(true);
     for json in [GUN, TANK, RED, RUSTY, DEPOT] {
         add(&mut world, json);
     }
@@ -912,17 +913,48 @@ fn unpacking_one_level_leaves_a_prefab_placed_on_the_instance_as_it_is() {
 }
 
 #[test]
-fn a_library_that_does_not_record_spawns_marked_entities_only() {
+fn a_library_records_only_once_told_to() {
     let mut library = PrefabLibrary::default();
     library.insert(Prefab::from_json(GUN).unwrap()).unwrap();
-    assert!(library.is_recording());
-    library.set_recording(false);
     assert!(!library.is_recording());
     let mut world = world();
-    let spawned = library.spawn(&mut world, "Gun", None).unwrap();
-    assert!(world.get::<PrefabInstance>(spawned.root).is_none());
-    assert!(world.get::<PrefabMember>(spawned.root).is_some());
-    assert!(world.prefab_changes(spawned.root).is_err());
+    let before = library.spawn(&mut world, "Gun", None).unwrap();
+    assert!(world.get::<PrefabInstance>(before.root).is_none());
+    assert!(world.get::<PrefabMember>(before.root).is_some());
+    let why = world.prefab_changes(before.root).unwrap_err().to_string();
+    assert!(why.contains("while recording was on"), "{why}");
+
+    library.set_recording(true);
+    assert!(library.is_recording());
+    let after = library.spawn(&mut world, "Gun", None).unwrap();
+    assert!(world.get::<PrefabInstance>(after.root).is_some());
+    assert!(world.prefab_changes(after.root).unwrap().is_empty());
+    // It counts for what is spawned afterwards.
+    assert!(world.prefab_changes(before.root).is_err());
+
+    library.set_recording(false);
+    let last = library.spawn(&mut world, "Gun", None).unwrap();
+    assert!(world.get::<PrefabInstance>(last.root).is_none());
+}
+
+#[test]
+fn turning_recording_on_in_a_world_makes_its_library() {
+    let mut world = world();
+    assert!(world.prefabs().is_none());
+    world.set_prefab_recording(true);
+    assert!(world.prefabs().unwrap().is_recording());
+    add(&mut world, GUN);
+    let gun = spawn(&mut world, "Gun");
+    assert!(world.get::<PrefabInstance>(gun.root).is_some());
+    // A prefab that is not in the library goes by the same switch.
+    let loose = Prefab::from_json(GUN)
+        .unwrap()
+        .spawn(&mut world, None)
+        .unwrap();
+    assert!(world.get::<PrefabInstance>(loose.root).is_some());
+    world.set_prefab_recording(false);
+    let unrecorded = spawn(&mut world, "Gun");
+    assert!(world.get::<PrefabInstance>(unrecorded.root).is_none());
 }
 
 #[test]
@@ -944,4 +976,20 @@ fn removing_the_last_nested_prefab_drops_overrides_that_have_nothing_left_to_cha
         .apply_prefab(rack.root, &Scope::Instance, &ApplyTo::Own)
         .unwrap();
     assert!(spawn(&mut world, "Rack").stale.is_empty());
+}
+
+#[test]
+fn without_a_record_a_placed_prefab_is_copied_and_there_is_nothing_to_unpack() {
+    let mut world = world();
+    add(&mut world, GUN);
+    let rig = world.spawn_named("Rig").unwrap();
+    let gun = world.spawn_prefab("Gun", Some(rig)).unwrap();
+    world.capture_prefab_linked(rig, "rig").unwrap();
+    let kept = world.prefabs().unwrap().get("rig").unwrap().to_json();
+    assert!(kept.contains("Barrel"), "copied in: {kept}");
+    assert!(!kept.contains(r#""prefab""#), "not a link: {kept}");
+    assert!(matches!(
+        world.unpack_prefab(gun.root, Unpack::OneLevel),
+        Err(PrefabError::NotAnInstance(_))
+    ));
 }

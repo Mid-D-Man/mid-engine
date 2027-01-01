@@ -100,7 +100,11 @@ impl fmt::Display for PrefabError {
             PrefabError::NoRegistry => write!(f, "the world holds no type registry"),
             PrefabError::NotAlive(e) => write!(f, "{e} is not alive"),
             PrefabError::NotAnInstance(e) => {
-                write!(f, "{e} is not part of a prefab instance that can be edited")
+                write!(
+                    f,
+                    "{e} is not part of a prefab instance that can be edited; \
+                     only one spawned while recording was on can be"
+                )
             }
             PrefabError::NoSuchPrefab(name) => write!(f, "there is no prefab called `{name}`"),
             PrefabError::Invalid(why) => write!(f, "not valid: {why}"),

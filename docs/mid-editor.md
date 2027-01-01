@@ -371,6 +371,8 @@ read, and the writes and copies the host is asked for.
 - The editor core does no I/O. The host does the files and the clipboard, so another host changes
   nothing here.
 - The shelf is not part of the world, so resetting the scene or leaving play keeps the prefabs.
+- Its library records what it spawns, which the engine's default does not: the editor reverts and
+  applies.
 - Files are `<name>.prefab.mdix`. Characters a file system may refuse are replaced, and names are
   compared without regard to case.
 - A file that could not be read is never written over. A second file with a taken prefab name or

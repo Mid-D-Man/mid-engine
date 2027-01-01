@@ -44,6 +44,11 @@ static void linked_prefabs(void) {
 
     uint64_t placed = 0, root = 0, muzzle = 0;
     CHECK(mid_prefab_capture(world, gun, "gun", NULL, err, sizeof err) == MID_ECS_OK, "capture the gun");
+    uint64_t unrecorded = 0;
+    CHECK(mid_prefab_spawn(world, "gun", 0, &unrecorded, err, sizeof err) == MID_ECS_OK, "spawn before recording");
+    CHECK(mid_prefab_changes(world, unrecorded, buf, sizeof buf) == MID_ECS_NOT_FOUND, "nothing was kept of it");
+    CHECK(mid_prefab_set_recording(NULL, true) == MID_ECS_NULL_POINTER, "recording: NULL world");
+    CHECK(mid_prefab_set_recording(world, true) == MID_ECS_OK, "turn recording on");
     CHECK(mid_prefab_spawn(world, "gun", tank, &placed, err, sizeof err) == MID_ECS_OK, "place it on the tank");
     CHECK(mid_prefab_capture_with(world, tank, "tank", MID_PREFAB_KEEP_LINKS, NULL, err, sizeof err) == MID_ECS_OK, "capture the tank, keeping the link");
     CHECK(mid_prefab_id(world, "gun", id, sizeof id) == 32, "the gun has an ID");

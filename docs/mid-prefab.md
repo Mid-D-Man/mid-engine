@@ -115,10 +115,16 @@ nested ones comes to at most 65,536 nodes.
 
 ## Instances
 
-Spawning marks every entity with `PrefabMember` and the root with `PrefabInstance`, which holds a
-*record* of what was spawned. The changes of an instance are what differs from that record, not from
-the prefab as it is now. Editing a prefab changes what is spawned afterwards, and applying writes
-only what was changed on that instance.
+Spawning marks every entity with `PrefabMember`. While the library is recording, it also marks the
+root with `PrefabInstance`, which holds a *record* of what was spawned. The changes of an instance
+are what differs from that record, not from the prefab as it is now. Editing a prefab changes what is
+spawned afterwards, and applying writes only what was changed on that instance.
+
+Recording is **off until turned on**: `World::set_prefab_recording` or
+`PrefabLibrary::set_recording` in Rust, `mid_prefab_set_recording` in C,
+`world.set_prefab_recording` in JSON-RPC. The editor turns it on. An entity spawned while it was off
+cannot be listed, reverted, applied, saved as a variant or unpacked, and a capture that keeps links
+copies it in.
 
 | Operation | Rust | What it does |
 |---|---|---|
@@ -147,8 +153,7 @@ gives a variant when the root is itself an instance.
   | 8 | 27 µs | 77 µs | 2 KB |
   | 64 | 240 µs | 690 µs | 16 KB |
 
-  `PrefabLibrary::set_recording(false)` turns it off for a runtime that never reverts or applies.
-  It is a Rust method only.
+  Recording is therefore off until turned on.
 - `changes` on 64 nodes took 0.23 ms and on 512 nodes 1.9 ms, on the same machine. A tool that
   shows marks every frame has to keep the answer.
 - Not measured on a phone.
@@ -175,7 +180,7 @@ gives a variant when the root is itself an instance.
 - The record is JSON text in a field, so that it is cloned, saved with a scene and read back like
   any other component.
 - Neither is written into a prefab file. A scene keeps both, so a loaded level can still list,
-  revert and apply its instances.
+  revert and apply the instances that had a record when it was saved.
 
 ### `prefab.rs`
 
@@ -213,7 +218,7 @@ gives a variant when the root is itself an instance.
 
 ### `spawn.rs`
 
-**What it does:** checks nodes against the world's registry, then makes their entities (`make_nodes`, for a prefab and a scene). `Prefab::spawn` then marks them and records what was made. `Prefab::flatten` gives the same nodes without spawning.
+**What it does:** checks nodes against the world's registry, then makes their entities (`make_nodes`, for a prefab and a scene). `Prefab::spawn` then marks them and, if the library is recording, records what was made. `Prefab::flatten` gives the same nodes without spawning.
 
 **Decisions:**
 - Everything is checked before anything is made. An error leaves the world as it was.
@@ -267,7 +272,8 @@ gives a variant when the root is itself an instance.
   `dependants` lets a tool ask first.
 - A prefab with the same name as a removed one but another ID is not taken for it. The error says
   that it is a different prefab.
-- Recording is on unless turned off, because every operation on an instance needs it.
+- Recording is off until turned on. A game spawns many times and seldom reverts or applies, and
+  keeping the record more than doubles the cost of a spawn. The tool that needs it asks for it.
 
 **Tests:** in the file.
 

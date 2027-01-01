@@ -76,6 +76,12 @@ int32_t mid_prefab_capture_with(MidEcsWorld *world, uint64_t root, const char *n
 int32_t mid_prefab_spawn(MidEcsWorld *world, const char *name, uint64_t parent,
                          uint64_t *out_root, char *err, size_t err_capacity);
 
+// Turns on or off keeping, on each instance's root, what was spawned. Off until
+// turned on. Only an instance spawned while it was on can be reverted, applied,
+// saved as a variant or compared with what was spawned. Returns MID_ECS_OK or
+// MID_ECS_NULL_POINTER.
+int32_t mid_prefab_set_recording(MidEcsWorld *world, bool on);
+
 // Finds, in root and below, the entity spawned for the node id. Returns
 // MID_ECS_OK, MID_ECS_NULL_POINTER, MID_ECS_INVALID_ARGUMENT,
 // MID_ECS_NOT_ALIVE (root) or MID_ECS_NOT_FOUND.

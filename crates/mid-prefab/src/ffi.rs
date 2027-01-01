@@ -259,6 +259,27 @@ pub unsafe extern "C" fn mid_prefab_spawn(
     })
 }
 
+/// Turns on or off keeping, on each instance's root, what was spawned. It is off
+/// until turned on. Only an instance spawned while it was on can be reverted,
+/// applied, saved as a variant or compared with what was spawned.
+///
+/// Returns `Ok` (0) or `NullPointer`.
+///
+/// # Safety
+/// `world` must be a live handle no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn mid_prefab_set_recording(world: *mut MidEcsWorld, on: bool) -> i32 {
+    if world.is_null() {
+        return NULL_POINTER;
+    }
+    guard(|| {
+        // SAFETY: `world` is live and not shared during the call.
+        let world = unsafe { &mut *world }.world_mut();
+        world.set_prefab_recording(on);
+        OK
+    })
+}
+
 /// Finds, in `root` and below, the entity spawned for the node `id`, and writes
 /// it to `*out_entity`.
 ///
@@ -1137,6 +1158,7 @@ mod tests {
             };
 
             assert_eq!(capture(gun.as_ffi(), &gun_name, 0), OK);
+            assert_eq!(mid_prefab_set_recording(world, true), OK);
             spawn(&gun_name, tank.as_ffi());
             assert_eq!(capture(tank.as_ffi(), &tank_name, KEEP_LINKS), OK);
             assert!(mdix_of(&tank_name).contains("prefab"), "a link");
@@ -1294,6 +1316,17 @@ mod tests {
                 OK
             );
             let mut root = 0;
+            assert_eq!(
+                mid_prefab_spawn(world, name.as_ptr(), 0, &mut root, ptr::null_mut(), 0),
+                OK
+            );
+            // Nothing was kept of one spawned before recording was turned on.
+            assert_eq!(revert(root, SCOPE_INSTANCE, null), NOT_FOUND);
+            assert_eq!(
+                mid_prefab_set_recording(ptr::null_mut(), true),
+                NULL_POINTER
+            );
+            assert_eq!(mid_prefab_set_recording(world, true), OK);
             assert_eq!(
                 mid_prefab_spawn(world, name.as_ptr(), 0, &mut root, ptr::null_mut(), 0),
                 OK

@@ -169,6 +169,7 @@ exception noted under `world.query`. For `value`, `null` is data.
 | `world.list_prefabs` | none | `{prefabs: [name]}` |
 | `world.get_prefab` | `name` | `{prefab, mdix}` |
 | `world.remove_prefab` | `name` | `null`. Entities spawned from it stay |
+| `world.set_prefab_recording` | `on` | `{recording}`. Off at first. Only what is spawned while it is on can be used with the methods below |
 | `world.prefab_changes` | `entity` | `{root, prefab, overrides, added: [entity], nodes: [{node, entity}]}` |
 | `world.revert_prefab` | `entity`, `scope?`, `component?` | `{reverted}`. `scope` is `instance` (the default), `entity` or `component` |
 | `world.prefab_apply_targets` | `entity`, `scope?`, `component?` | `{targets: [{to, at?}]}` |
@@ -475,8 +476,8 @@ an entry.
 #### `methods/prefabs.rs`
 
 **What it does:** `world.capture_prefab`, `world.add_prefab`, `world.spawn_prefab`,
-`world.list_prefabs`, `world.get_prefab` and `world.remove_prefab` for prefabs, and
-`world.prefab_changes`, `world.revert_prefab`, `world.prefab_apply_targets`, `world.apply_prefab`,
+`world.list_prefabs`, `world.get_prefab` and `world.remove_prefab` for prefabs,
+`world.set_prefab_recording`, and `world.prefab_changes`, `world.revert_prefab`, `world.prefab_apply_targets`, `world.apply_prefab`,
 `world.unpack_prefab` and `world.save_prefab_variant` for instances. A prefab crosses the wire in
 its JSON form. `.mdix` text is written here when asked for and never read, so a client cannot make
 the engine run a DixScript `@IMPORTS`.

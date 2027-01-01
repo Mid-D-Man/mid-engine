@@ -2896,6 +2896,7 @@ mod tests {
         let cube = w.find("Cube").unwrap();
         let (prefab, _) = w.capture_prefab(cube, "Cube", None).unwrap();
         let mut library = PrefabLibrary::default();
+        library.set_recording(true);
         library.insert(prefab).unwrap();
         let prefab = library.get("Cube").unwrap();
         let root = w

@@ -323,7 +323,7 @@ pub(crate) fn prepare(
             id: prefab.id,
         },
         parent,
-        record: library.map(PrefabLibrary::is_recording).unwrap_or(true),
+        record: library.is_some_and(PrefabLibrary::is_recording),
     })
 }
 
@@ -438,7 +438,8 @@ impl Prefab {
     /// Everything is checked first, so on an error nothing was spawned. A
     /// component that another requires, and that a node neither lists nor
     /// lists as removed, is added with its default. Every entity made gets a
-    /// [`PrefabMember`], and the root a [`PrefabInstance`].
+    /// [`PrefabMember`], and the root a [`PrefabInstance`] if the library is
+    /// recording ([`PrefabLibrary::set_recording`]).
     ///
     /// # Errors
     /// [`PrefabError`]: a prefab that is not well formed, one it names that is

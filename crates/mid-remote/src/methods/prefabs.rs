@@ -34,6 +34,13 @@ pub(super) const METHODS: &[Method] = &[
         run: spawn,
     },
     Method {
+        name: "world.set_prefab_recording",
+        summary:
+            "Keeps what is spawned on each instance, which revert and apply need. Off at first.",
+        params: &[required("on")],
+        run: set_recording,
+    },
+    Method {
         name: "world.list_prefabs",
         summary: "The names of the prefabs kept, sorted.",
         params: &[],
@@ -276,6 +283,12 @@ fn spawn(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> 
         ("skipped", Value::List(skipped.collect())),
         ("stale", Value::List(stale.collect())),
     ]))
+}
+
+fn set_recording(context: &mut Context<'_>, params: &Params) -> Result<Value, RpcError> {
+    let on = params.bool_or("on", false)?;
+    context.world.set_prefab_recording(on);
+    Ok(Value::map([("recording", Value::Bool(on))]))
 }
 
 fn list(context: &mut Context<'_>, _: &Params) -> Result<Value, RpcError> {

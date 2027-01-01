@@ -229,7 +229,7 @@ fn error_messages_name_what_was_wrong() {
     assert!(missing.data.is_none());
 }
 
-const BASE_METHODS: [&str; 38] = [
+const BASE_METHODS: [&str; 39] = [
     "rpc.discover",
     "registry.schema",
     "world.stats",
@@ -251,6 +251,7 @@ const BASE_METHODS: [&str; 38] = [
     "world.capture_prefab",
     "world.add_prefab",
     "world.spawn_prefab",
+    "world.set_prefab_recording",
     "world.list_prefabs",
     "world.get_prefab",
     "world.remove_prefab",
