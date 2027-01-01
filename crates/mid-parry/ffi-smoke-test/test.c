@@ -102,7 +102,8 @@ int main(void) {
     float dist = -1.0f;
     CHECK(mid_parry_distance_ball_ball(&origin, &ball, &p_right, &ball, &dist) == MID_PARRY_OK && NEAR(dist, 3.0f, 1e-4f), "distance_ball_ball");
     CHECK(mid_parry_distance_ball_cuboid(&p_right, &ball, &origin, &box, &dist) == MID_PARRY_OK && NEAR(dist, 3.0f, 1e-4f), "distance_ball_cuboid");
-    CHECK(mid_parry_distance_capsule_cuboid(&p_right, &cap, &origin, &box, &dist) == MID_PARRY_OK && NEAR(dist, 3.5f, 1e-4f), "distance_capsule_cuboid");
+    // GJK terminates when gap <= sqrt(10 * FLT_EPSILON) * dist (~3.8e-3 at dist = 3.5).
+    CHECK(mid_parry_distance_capsule_cuboid(&p_right, &cap, &origin, &box, &dist) == MID_PARRY_OK && NEAR(dist, 3.5f, 5e-3f), "distance_capsule_cuboid");
     CHECK(mid_parry_distance_cuboid_cuboid(&origin, &box, &p_right, &box, &dist) == MID_PARRY_OK && NEAR(dist, 3.0f, 1e-4f), "distance_cuboid_cuboid");
 
     // Contact queries

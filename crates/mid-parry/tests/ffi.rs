@@ -213,7 +213,8 @@ fn intersections_distances_and_contacts() {
         assert_eq!(mid_parry_distance_ball_cuboid(&right, &ball, &origin, &cuboid, &mut d), 0);
         assert!((d - 3.0).abs() < 1e-4);
         assert_eq!(mid_parry_distance_capsule_cuboid(&right, &capsule, &origin, &cuboid, &mut d), 0);
-        assert!((d - 3.5).abs() < 1e-4);
+        // GJK terminates when gap <= sqrt(10 * f32::EPSILON) * dist (~3.8e-3 at dist = 3.5).
+        assert!((d - 3.5).abs() < 5e-3, "got d = {d}");
         assert_eq!(mid_parry_distance_cuboid_cuboid(&origin, &cuboid, &right, &cuboid, &mut d), 0);
         assert!((d - 3.0).abs() < 1e-4);
 
