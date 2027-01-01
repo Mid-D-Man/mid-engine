@@ -1021,6 +1021,25 @@ impl PhysicsWorld {
     /// future milestone if scenes require chained high-speed ricochets within a
     /// single tick.
     fn resolve_ccd(&mut self, n_bodies: usize) {
+        // Ensure every moving dynamic body's BVH leaf covers its full swept
+        // trajectory [start, end]. Step 1 calls `bvh.update` with the start
+        // AABB, which early-returns if it fits inside the existing fat margin
+        // without expanding the leaf along `displacement`.
+        for k in 0..n_bodies {
+            if !self.alive[k] || self.bodies[k].is_static() || self.bodies[k].sleeping {
+                continue;
+            }
+            let sp = self.ccd_start_pos[k];
+            let sr = self.ccd_start_rot[k];
+            let ep = self.bodies[k].position;
+            let er = self.bodies[k].rotation;
+            if (ep - sp).length_sq() <= 1e-8 && er == sr {
+                continue;
+            }
+            let swept_k = swept_aabb(&self.colliders[k], sp, sr, ep, er);
+            self.bvh.update(self.proxies[k], swept_k, Vec3::ZERO);
+        }
+
         let rest_threshold = self.config.restitution_threshold;
         for i in 0..n_bodies {
             if !self.alive[i] {
