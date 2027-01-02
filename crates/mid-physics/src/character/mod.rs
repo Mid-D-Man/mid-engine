@@ -1,17 +1,28 @@
 // crates/mid-physics/src/character/mod.rs
-// Added by Mid Engine (Apache-2.0): kinematic capsule character controller (Step 5, fix v1).
+// Added by Mid Engine (Apache-2.0): kinematic capsule character controller (Step 5, fix v2).
 //! Deterministic, zero-allocation kinematic capsule character controller built
 //! on [`PhysicsWorld`] and `mid-parry` linear shape casts.
 //!
 //! Uses `ShapeCastOptions::target_distance = skin_width` so contacts stop at the
-//! skin margin without discarding tangential motion along `remaining`, and
-//! validates stair treads past the riser corner before landing cleanly on top.
+//! skin margin without discarding tangential motion along `remaining`, resolves
+//! exact geometric outward normals via [`parry_contact`] (avoiding inaccurate
+//! raw GJK `ldir` normals at small TOIs >= `1e-4`), skips separating/tangent
+//! grazing hits so already-contacted surfaces cannot mask real obstacles or
+//! stall movement, and validates stair treads past the riser corner before
+//! landing cleanly on top.
 
+use mid_geom::AABB;
 use mid_math::{Quat, Vec3};
-use mid_parry::query::ShapeCastOptions;
+use mid_parry::query::{ShapeCastHit, ShapeCastOptions};
 
-use crate::collision::Collider;
+use crate::collision::{parry_cast_shapes, parry_contact, Collider};
 use crate::world::{BodyHandle, PhysicsWorld};
+
+/// Maximum number of grazing/separating bodies skipped in a single sweep pass.
+const MAX_IGNORED_GRAZING: usize = 16;
+
+/// Relative dot-product threshold below which motion is considered approaching a surface.
+const SEPARATING_DOT_EPS: f32 = -1.0e-5;
 
 /// Tuning parameters for [`KinematicCharacterController`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -67,6 +78,13 @@ pub struct CharacterMoveResult {
     pub hit_count: u32,
 }
 
+/// Resolved contact hit returned by [`KinematicCharacterController::sweep_non_separating`].
+#[derive(Debug, Clone, Copy)]
+struct ResolvedHit {
+    toi: f32,
+    normal: Vec3,
+}
+
 /// Stateless kinematic capsule character controller.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct KinematicCharacterController {
@@ -110,6 +128,7 @@ impl KinematicCharacterController {
         let mut ground_normal = up;
         let mut sliding_down_slope = false;
         let mut hit_count: u32 = 0;
+        let mut prev_plane: Option<Vec3> = None;
 
         for _ in 0..max_slides {
             let rem_sq = remaining.length_sq();
@@ -118,29 +137,24 @@ impl KinematicCharacterController {
             }
             let rem_len = rem_sq.sqrt();
 
-            let Some((_hit_body, hit)) = world.shape_cast_filtered(
+            let Some(hit) = self.sweep_non_separating(
+                world,
                 &capsule,
                 pos,
-                Quat::IDENTITY,
                 remaining,
+                rem_len,
                 cast_opts,
+                up,
+                skin,
                 exclude,
-                true,
             ) else {
                 pos += remaining;
                 break;
             };
 
-            let t = hit.time_of_impact.clamp(0.0, 1.0);
-            // `hit.normal1` points outward from capsule toward obstacle; negate for surface normal.
-            let n = (-hit.normal1).normalize_or(up);
+            let t = hit.toi;
+            let n = hit.normal;
             let slope_dot = n.dot(up);
-
-            // Guard against already-touching separating/tangential contacts at t == 0.
-            if t == 0.0 && remaining.dot(n) >= 0.0 {
-                pos += remaining;
-                break;
-            }
 
             hit_count = hit_count.saturating_add(1);
             let dist = t * rem_len;
@@ -190,11 +204,22 @@ impl KinematicCharacterController {
             }
 
             let vn = rem_after.dot(n);
-            remaining = if vn < 0.0 {
+            let mut slid = if vn < 0.0 {
                 rem_after - n * vn
             } else {
                 rem_after
             };
+
+            // On non-orthogonal two-plane creases, slide along their intersection edge
+            // so the capsule does not bounce between the two planes.
+            if let Some(prev_n) = prev_plane {
+                if slid.dot(prev_n) < -1.0e-6 {
+                    let crease = prev_n.cross(n).normalize_or(Vec3::ZERO);
+                    slid = crease * rem_after.dot(crease);
+                }
+            }
+            remaining = slid;
+            prev_plane = Some(n);
 
             // Prevent climbing up slopes steeper than `max_slope_angle`, while preserving strafe.
             if slope_dot > 0.01 && slope_dot < cos_max_slope {
@@ -213,20 +238,21 @@ impl KinematicCharacterController {
         // Ground snap: keep the capsule attached when walking down gentle slopes or small drops.
         if !grounded && self.config.snap_to_ground > 0.0 && desired_translation.dot(up) <= 0.01 {
             let max_snap = self.config.snap_to_ground;
-            if let Some((_h, hit)) = world.shape_cast_filtered(
+            if let Some(hit) = self.sweep_non_separating(
+                world,
                 &capsule,
                 pos,
-                Quat::IDENTITY,
                 -up * max_snap,
+                max_snap,
                 cast_opts,
+                up,
+                skin,
                 exclude,
-                true,
             ) {
-                let n = (-hit.normal1).normalize_or(up);
-                if n.dot(up) >= cos_max_slope {
-                    pos -= up * (hit.time_of_impact.clamp(0.0, 1.0) * max_snap);
+                if hit.normal.dot(up) >= cos_max_slope {
+                    pos -= up * (hit.toi * max_snap);
                     grounded = true;
-                    ground_normal = n;
+                    ground_normal = hit.normal;
                 }
             }
         }
@@ -241,6 +267,176 @@ impl KinematicCharacterController {
         }
     }
 
+    /// Resolves an exact outward surface normal for `hit_body` at `query_pos` via
+    /// [`parry_contact`]. Falls back to `-raw_hit.normal1` only if contact fails.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_surface_normal(
+        world: &PhysicsWorld,
+        capsule: &Collider,
+        query_pos: Vec3,
+        hit_body: BodyHandle,
+        raw_hit: &ShapeCastHit,
+        up: Vec3,
+        skin: f32,
+    ) -> Vec3 {
+        if let (Some(body), Some(col)) = (world.get_body(hit_body), world.get_collider(hit_body)) {
+            let prediction = 1.0_f32.max(skin * 8.0 + 0.5);
+            if let Some(contact) = parry_contact(
+                capsule,
+                query_pos,
+                Quat::IDENTITY,
+                col,
+                body.position,
+                body.rotation,
+                prediction,
+            ) {
+                // `contact.normal1` points outward from capsule toward obstacle.
+                return (-contact.normal1).normalize_or(up);
+            }
+        }
+        (-raw_hit.normal1).normalize_or(up)
+    }
+
+    /// Sweeps `capsule` along `vel` and returns the earliest hit whose exact geometric
+    /// surface normal genuinely opposes `vel`, ignoring spurious small-TOI grazing hits
+    /// produced by GJK `ldir` when moving tangent to or away from an already-touched surface.
+    #[allow(clippy::too_many_arguments)]
+    fn sweep_non_separating(
+        &self,
+        world: &PhysicsWorld,
+        capsule: &Collider,
+        pos: Vec3,
+        vel: Vec3,
+        vel_len: f32,
+        opts: ShapeCastOptions,
+        up: Vec3,
+        skin: f32,
+        exclude: Option<BodyHandle>,
+    ) -> Option<ResolvedHit> {
+        let sep_threshold = SEPARATING_DOT_EPS * vel_len;
+
+        // Fast path: single world sweep covers non-grazing hits with zero extra scanning.
+        let (first_body, first_hit) =
+            world.shape_cast_filtered(capsule, pos, Quat::IDENTITY, vel, opts, exclude, true)?;
+        let first_t = first_hit.time_of_impact.clamp(0.0, 1.0);
+        let first_n = Self::resolve_surface_normal(
+            world,
+            capsule,
+            pos + vel * first_t,
+            first_body,
+            &first_hit,
+            up,
+            skin,
+        );
+        if vel.dot(first_n) < sep_threshold {
+            return Some(ResolvedHit {
+                toi: first_t,
+                normal: first_n,
+            });
+        }
+
+        // Fallback: the earliest raw hit was tangent or separating (common at floor/wall
+        // corners when `target_distance == skin`). Skip it and find the earliest real hit.
+        let mut ignored: [Option<BodyHandle>; MAX_IGNORED_GRAZING] = [None; MAX_IGNORED_GRAZING];
+        ignored[0] = Some(first_body);
+        let mut ignored_len = 1usize;
+
+        let start = capsule.world_aabb(pos, Quat::IDENTITY);
+        let end_min = start.min + vel;
+        let end_max = start.max + vel;
+        let pad = skin.max(0.0) + 1.0e-3;
+        let swept = AABB::new(
+            Vec3::new(
+                start.min.x.min(end_min.x) - pad,
+                start.min.y.min(end_min.y) - pad,
+                start.min.z.min(end_min.z) - pad,
+            ),
+            Vec3::new(
+                start.max.x.max(end_max.x) + pad,
+                start.max.y.max(end_max.y) + pad,
+                start.max.z.max(end_max.z) + pad,
+            ),
+        );
+
+        let bodies = world.bodies();
+        let colliders = world.colliders();
+
+        while ignored_len <= MAX_IGNORED_GRAZING {
+            let mut best_toi = opts.max_time_of_impact;
+            let mut best: Option<(BodyHandle, ShapeCastHit)> = None;
+
+            for i in 0..bodies.len() {
+                let Some(handle) = world.handle_for_index(i as u32) else {
+                    continue;
+                };
+                if exclude == Some(handle) {
+                    continue;
+                }
+                let col = &colliders[i];
+                if col.is_sensor {
+                    continue;
+                }
+                let mut skip = false;
+                for item in &ignored[..ignored_len] {
+                    if *item == Some(handle) {
+                        skip = true;
+                        break;
+                    }
+                }
+                if skip {
+                    continue;
+                }
+                let body = &bodies[i];
+                if !col.world_aabb(body.position, body.rotation).intersects_aabb(&swept) {
+                    continue;
+                }
+                let local_opts = ShapeCastOptions {
+                    max_time_of_impact: best_toi,
+                    ..opts
+                };
+                if let Some(hit) = parry_cast_shapes(
+                    capsule,
+                    pos,
+                    Quat::IDENTITY,
+                    vel,
+                    col,
+                    body.position,
+                    body.rotation,
+                    Vec3::ZERO,
+                    local_opts,
+                ) {
+                    if hit.time_of_impact < best_toi || best.is_none() {
+                        best_toi = hit.time_of_impact;
+                        best = Some((handle, hit));
+                    }
+                }
+            }
+
+            let (body_handle, hit) = best?;
+            let t = hit.time_of_impact.clamp(0.0, 1.0);
+            let n = Self::resolve_surface_normal(
+                world,
+                capsule,
+                pos + vel * t,
+                body_handle,
+                &hit,
+                up,
+                skin,
+            );
+            if vel.dot(n) < sep_threshold {
+                return Some(ResolvedHit { toi: t, normal: n });
+            }
+            if ignored_len == MAX_IGNORED_GRAZING {
+                return None;
+            }
+            ignored[ignored_len] = Some(body_handle);
+            ignored_len += 1;
+        }
+        None
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn probe_ground(
         &self,
         world: &PhysicsWorld,
@@ -258,18 +454,19 @@ impl KinematicCharacterController {
             stop_at_penetration: false,
             compute_impact_geometry_on_penetration: true,
         };
-        let (_h, hit) = world.shape_cast_filtered(
+        let hit = self.sweep_non_separating(
+            world,
             capsule,
             pos,
-            Quat::IDENTITY,
             -up * probe_len,
+            probe_len,
             opts,
+            up,
+            skin,
             exclude,
-            true,
         )?;
-        let n = (-hit.normal1).normalize_or(up);
-        if n.dot(up) >= cos_max_slope {
-            Some(n)
+        if hit.normal.dot(up) >= cos_max_slope {
+            Some(hit.normal)
         } else {
             None
         }
@@ -297,16 +494,18 @@ impl KinematicCharacterController {
         };
 
         // 1. Cast upward by `step_height`.
-        let up_gain = if let Some((_h, hit)) = world.shape_cast_filtered(
+        let up_gain = if let Some(hit) = self.sweep_non_separating(
+            world,
             capsule,
             pos,
-            Quat::IDENTITY,
             up * step_h,
+            step_h,
             opts,
+            up,
+            skin,
             exclude,
-            true,
         ) {
-            hit.time_of_impact.clamp(0.0, 1.0) * step_h
+            hit.toi * step_h
         } else {
             step_h
         };
@@ -318,16 +517,18 @@ impl KinematicCharacterController {
         // 2. Advance horizontally at the elevated height.
         let horiz_len = horiz.length_sq().sqrt();
         let horiz_dir = horiz * (1.0 / horiz_len);
-        let fwd_dist = if let Some((_h, hit)) = world.shape_cast_filtered(
+        let fwd_dist = if let Some(hit) = self.sweep_non_separating(
+            world,
             capsule,
             up_pos,
-            Quat::IDENTITY,
             horiz,
+            horiz_len,
             opts,
+            up,
+            skin,
             exclude,
-            true,
         ) {
-            hit.time_of_impact.clamp(0.0, 1.0) * horiz_len
+            hit.toi * horiz_len
         } else {
             horiz_len
         };
@@ -339,51 +540,57 @@ impl KinematicCharacterController {
         // 3. Probe further onto the step tread to confirm a walkable flat surface
         //    (avoids rejecting the step when the capsule bottom overhangs the sharp lip).
         let probe_len = (self.config.radius * 0.75).max(horiz_len);
-        let probe_dist = if let Some((_h, hit)) = world.shape_cast_filtered(
+        let probe_dist = if let Some(hit) = self.sweep_non_separating(
+            world,
             capsule,
             up_pos,
-            Quat::IDENTITY,
             horiz_dir * probe_len,
+            probe_len,
             opts,
+            up,
+            skin,
             exclude,
-            true,
         ) {
-            hit.time_of_impact.clamp(0.0, 1.0) * probe_len
+            hit.toi * probe_len
         } else {
             probe_len
         };
         let probe_pos = up_pos + horiz_dir * probe_dist;
 
         let down_len = up_gain + skin * 2.0;
-        let (_h, tread_hit) = world.shape_cast_filtered(
+        let tread_hit = self.sweep_non_separating(
+            world,
             capsule,
             probe_pos,
-            Quat::IDENTITY,
             -up * down_len,
+            down_len,
             opts,
+            up,
+            skin,
             exclude,
-            true,
         )?;
-        let tread_n = (-tread_hit.normal1).normalize_or(up);
+        let tread_n = tread_hit.normal;
         if tread_n.dot(up) < cos_max_slope {
             return None;
         }
-        let tread_rise = ((probe_pos - up * (tread_hit.time_of_impact.clamp(0.0, 1.0) * down_len)) - pos).dot(up);
+        let tread_rise = ((probe_pos - up * (tread_hit.toi * down_len)) - pos).dot(up);
         if tread_rise < -skin || tread_rise > step_h + skin {
             return None;
         }
 
         // 4. Land cleanly at the actual horizontal position `fwd_pos`.
-        let (_h, land_hit) = world.shape_cast_filtered(
+        let land_hit = self.sweep_non_separating(
+            world,
             capsule,
             fwd_pos,
-            Quat::IDENTITY,
             -up * down_len,
+            down_len,
             opts,
+            up,
+            skin,
             exclude,
-            true,
         )?;
-        let land_pos = fwd_pos - up * (land_hit.time_of_impact.clamp(0.0, 1.0) * down_len);
+        let land_pos = fwd_pos - up * (land_hit.toi * down_len);
         let rise = (land_pos - pos).dot(up);
         if rise < -skin || rise > step_h + skin {
             return None;
