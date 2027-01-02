@@ -1,5 +1,5 @@
 // crates/mid-physics/src/character/mod.rs
-// Added by Mid Engine (Apache-2.0): kinematic capsule character controller (Step 5, fix v2).
+// Added by Mid Engine (Apache-2.0): kinematic capsule character controller (Step 5, fix v3).
 //! Deterministic, zero-allocation kinematic capsule character controller built
 //! on [`PhysicsWorld`] and `mid-parry` linear shape casts.
 //!
@@ -315,125 +315,259 @@ impl KinematicCharacterController {
         exclude: Option<BodyHandle>,
     ) -> Option<ResolvedHit> {
         let sep_threshold = SEPARATING_DOT_EPS * vel_len;
-
-        // Fast path: single world sweep covers non-grazing hits with zero extra scanning.
-        let (first_body, first_hit) =
-            world.shape_cast_filtered(capsule, pos, Quat::IDENTITY, vel, opts, exclude, true)?;
-        let first_t = first_hit.time_of_impact.clamp(0.0, 1.0);
-        let first_n = Self::resolve_surface_normal(
-            world,
-            capsule,
-            pos + vel * first_t,
-            first_body,
-            &first_hit,
-            up,
-            skin,
-        );
-        if vel.dot(first_n) < sep_threshold {
-            return Some(ResolvedHit {
-                toi: first_t,
-                normal: first_n,
-            });
-        }
-
-        // Fallback: the earliest raw hit was tangent or separating (common at floor/wall
-        // corners when `target_distance == skin`). Skip it and find the earliest real hit.
-        let mut ignored: [Option<BodyHandle>; MAX_IGNORED_GRAZING] = [None; MAX_IGNORED_GRAZING];
-        ignored[0] = Some(first_body);
-        let mut ignored_len = 1usize;
-
-        let start = capsule.world_aabb(pos, Quat::IDENTITY);
-        let end_min = start.min + vel;
-        let end_max = start.max + vel;
-        let pad = skin.max(0.0) + 1.0e-3;
-        let swept = AABB::new(
-            Vec3::new(
-                start.min.x.min(end_min.x) - pad,
-                start.min.y.min(end_min.y) - pad,
-                start.min.z.min(end_min.z) - pad,
-            ),
-            Vec3::new(
-                start.max.x.max(end_max.x) + pad,
-                start.max.y.max(end_max.y) + pad,
-                start.max.z.max(end_max.z) + pad,
-            ),
-        );
-
         let bodies = world.bodies();
         let colliders = world.colliders();
+        let skin_pad = skin.max(0.0) + 1.0e-3;
+        let touch_tol = skin + 1.0e-4;
 
-        while ignored_len <= MAX_IGNORED_GRAZING {
-            let mut best_toi = opts.max_time_of_impact;
-            let mut best: Option<(BodyHandle, ShapeCastHit)> = None;
+        let start = capsule.world_aabb(pos, Quat::IDENTITY);
+        let start_padded = AABB::new(
+            start.min - Vec3::new(skin_pad, skin_pad, skin_pad),
+            start.max + Vec3::new(skin_pad, skin_pad, skin_pad),
+        );
 
-            for i in 0..bodies.len() {
-                let Some(handle) = world.handle_for_index(i as u32) else {
-                    continue;
-                };
-                if exclude == Some(handle) {
-                    continue;
-                }
-                let col = &colliders[i];
-                if col.is_sensor {
-                    continue;
-                }
-                let mut skip = false;
-                for item in &ignored[..ignored_len] {
-                    if *item == Some(handle) {
-                        skip = true;
-                        break;
-                    }
-                }
-                if skip {
-                    continue;
-                }
-                let body = &bodies[i];
-                if !col.world_aabb(body.position, body.rotation).intersects_aabb(&swept) {
-                    continue;
-                }
-                let local_opts = ShapeCastOptions {
-                    max_time_of_impact: best_toi,
-                    ..opts
-                };
-                if let Some(hit) = parry_cast_shapes(
-                    capsule,
-                    pos,
-                    Quat::IDENTITY,
-                    vel,
-                    col,
-                    body.position,
-                    body.rotation,
-                    Vec3::ZERO,
-                    local_opts,
-                ) {
-                    if hit.time_of_impact < best_toi || best.is_none() {
-                        best_toi = hit.time_of_impact;
-                        best = Some((handle, hit));
+        // 1. Exact start-contact check: when the capsule is already within `skin` of a
+        //    surface and moving into it, report `toi = 0.0` directly from `parry_contact`.
+        //    This bypasses `gjk::minkowski_ray_cast`, which can return a false miss or
+        //    noisy `ldir` near `target_distance` on large boxes (where `_eps_rel * max_bound`
+        //    reaches centimeters).
+        let mut best_start: Option<(f32, Vec3)> = None;
+        for i in 0..bodies.len() {
+            let Some(handle) = world.handle_for_index(i as u32) else {
+                continue;
+            };
+            if exclude == Some(handle) {
+                continue;
+            }
+            let col = &colliders[i];
+            if col.is_sensor {
+                continue;
+            }
+            let body = &bodies[i];
+            if !col
+                .world_aabb(body.position, body.rotation)
+                .intersects_aabb(&start_padded)
+            {
+                continue;
+            }
+            if let Some(contact) = parry_contact(
+                capsule,
+                pos,
+                Quat::IDENTITY,
+                col,
+                body.position,
+                body.rotation,
+                touch_tol,
+            ) {
+                if contact.dist <= touch_tol {
+                    let n = (-contact.normal1).normalize_or(up);
+                    if vel.dot(n) < sep_threshold {
+                        let replace = match best_start {
+                            None => true,
+                            Some((best_d, _)) => contact.dist < best_d,
+                        };
+                        if replace {
+                            best_start = Some((contact.dist, n));
+                        }
                     }
                 }
             }
+        }
+        if let Some((_dist, n)) = best_start {
+            return Some(ResolvedHit { toi: 0.0, normal: n });
+        }
 
-            let (body_handle, hit) = best?;
-            let t = hit.time_of_impact.clamp(0.0, 1.0);
-            let n = Self::resolve_surface_normal(
+        // 2. Fast path: single world sweep covers non-grazing mid-step hits.
+        let end_min = start.min + vel;
+        let end_max = start.max + vel;
+        let end_padded = AABB::new(
+            end_min - Vec3::new(skin_pad, skin_pad, skin_pad),
+            end_max + Vec3::new(skin_pad, skin_pad, skin_pad),
+        );
+        let swept = AABB::new(
+            Vec3::new(
+                start.min.x.min(end_min.x) - skin_pad,
+                start.min.y.min(end_min.y) - skin_pad,
+                start.min.z.min(end_min.z) - skin_pad,
+            ),
+            Vec3::new(
+                start.max.x.max(end_max.x) + skin_pad,
+                start.max.y.max(end_max.y) + skin_pad,
+                start.max.z.max(end_max.z) + skin_pad,
+            ),
+        );
+
+        if let Some((first_body, first_hit)) =
+            world.shape_cast_filtered(capsule, pos, Quat::IDENTITY, vel, opts, exclude, true)
+        {
+            let first_t = first_hit.time_of_impact.clamp(0.0, 1.0);
+            let first_n = Self::resolve_surface_normal(
                 world,
                 capsule,
-                pos + vel * t,
-                body_handle,
-                &hit,
+                pos + vel * first_t,
+                first_body,
+                &first_hit,
                 up,
                 skin,
             );
-            if vel.dot(n) < sep_threshold {
-                return Some(ResolvedHit { toi: t, normal: n });
+            if vel.dot(first_n) < sep_threshold {
+                return Some(ResolvedHit {
+                    toi: first_t,
+                    normal: first_n,
+                });
             }
-            if ignored_len == MAX_IGNORED_GRAZING {
-                return None;
+            let mut ignored: [Option<BodyHandle>; MAX_IGNORED_GRAZING] =
+                [None; MAX_IGNORED_GRAZING];
+            ignored[0] = Some(first_body);
+            let mut ignored_len = 1usize;
+
+            // Fallback: the earliest raw hit was tangent or separating (common at floor/wall
+            // corners when `target_distance == skin`). Skip it and find the earliest real hit.
+            while ignored_len <= MAX_IGNORED_GRAZING {
+                let mut best_toi = opts.max_time_of_impact;
+                let mut best: Option<(BodyHandle, ShapeCastHit)> = None;
+
+                for i in 0..bodies.len() {
+                    let Some(handle) = world.handle_for_index(i as u32) else {
+                        continue;
+                    };
+                    if exclude == Some(handle) {
+                        continue;
+                    }
+                    let col = &colliders[i];
+                    if col.is_sensor {
+                        continue;
+                    }
+                    let mut skip = false;
+                    for item in &ignored[..ignored_len] {
+                        if *item == Some(handle) {
+                            skip = true;
+                            break;
+                        }
+                    }
+                    if skip {
+                        continue;
+                    }
+                    let body = &bodies[i];
+                    if !col
+                        .world_aabb(body.position, body.rotation)
+                        .intersects_aabb(&swept)
+                    {
+                        continue;
+                    }
+                    let local_opts = ShapeCastOptions {
+                        max_time_of_impact: best_toi,
+                        ..opts
+                    };
+                    if let Some(hit) = parry_cast_shapes(
+                        capsule,
+                        pos,
+                        Quat::IDENTITY,
+                        vel,
+                        col,
+                        body.position,
+                        body.rotation,
+                        Vec3::ZERO,
+                        local_opts,
+                    ) {
+                        if hit.time_of_impact < best_toi || best.is_none() {
+                            best_toi = hit.time_of_impact;
+                            best = Some((handle, hit));
+                        }
+                    }
+                }
+
+                let Some((body_handle, hit)) = best else {
+                    break;
+                };
+                let t = hit.time_of_impact.clamp(0.0, 1.0);
+                let n = Self::resolve_surface_normal(
+                    world,
+                    capsule,
+                    pos + vel * t,
+                    body_handle,
+                    &hit,
+                    up,
+                    skin,
+                );
+                if vel.dot(n) < sep_threshold {
+                    return Some(ResolvedHit { toi: t, normal: n });
+                }
+                if ignored_len == MAX_IGNORED_GRAZING {
+                    break;
+                }
+                ignored[ignored_len] = Some(body_handle);
+                ignored_len += 1;
             }
-            ignored[ignored_len] = Some(body_handle);
-            ignored_len += 1;
         }
-        None
+
+        // 3. Endpoint safety check: guard against a false `None` from GJK ray-casting when
+        //    moving onto a large box surface within `skin`.
+        let end_pos = pos + vel;
+        let mut best_end: Option<ResolvedHit> = None;
+        let est_pred = 1.0_f32.max(vel_len + skin * 8.0 + 0.5);
+        for i in 0..bodies.len() {
+            let Some(handle) = world.handle_for_index(i as u32) else {
+                continue;
+            };
+            if exclude == Some(handle) {
+                continue;
+            }
+            let col = &colliders[i];
+            if col.is_sensor {
+                continue;
+            }
+            let body = &bodies[i];
+            if !col
+                .world_aabb(body.position, body.rotation)
+                .intersects_aabb(&end_padded)
+            {
+                continue;
+            }
+            if let Some(end_contact) = parry_contact(
+                capsule,
+                end_pos,
+                Quat::IDENTITY,
+                col,
+                body.position,
+                body.rotation,
+                skin_pad,
+            ) {
+                if end_contact.dist < skin - 1.0e-4 {
+                    let n = (-end_contact.normal1).normalize_or(up);
+                    if vel.dot(n) < sep_threshold {
+                        let toi = if let Some(start_contact) = parry_contact(
+                            capsule,
+                            pos,
+                            Quat::IDENTITY,
+                            col,
+                            body.position,
+                            body.rotation,
+                            est_pred,
+                        ) {
+                            let denom = start_contact.dist - end_contact.dist;
+                            if start_contact.dist <= skin {
+                                0.0
+                            } else if denom > 1.0e-6 {
+                                ((start_contact.dist - skin) / denom).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            0.0
+                        };
+                        let replace = match best_end {
+                            None => true,
+                            Some(prev) => toi < prev.toi,
+                        };
+                        if replace {
+                            best_end = Some(ResolvedHit { toi, normal: n });
+                        }
+                    }
+                }
+            }
+        }
+        best_end
     }
 
     #[allow(clippy::too_many_arguments)]
