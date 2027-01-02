@@ -1,10 +1,11 @@
 // crates/mid-physics/src/character/mod.rs
-// Added by Mid Engine (Apache-2.0): kinematic capsule character controller (Step 5).
+// Added by Mid Engine (Apache-2.0): kinematic capsule character controller (Step 5, fix v1).
 //! Deterministic, zero-allocation kinematic capsule character controller built
 //! on [`PhysicsWorld`] and `mid-parry` linear shape casts.
 //!
-//! Supports move-and-slide wall collision, slope classification (walkable vs
-//! too steep), stair autostep, ground snapping, and self/sensor exclusion.
+//! Uses `ShapeCastOptions::target_distance = skin_width` so contacts stop at the
+//! skin margin without discarding tangential motion along `remaining`, and
+//! validates stair treads past the riser corner before landing cleanly on top.
 
 use mid_math::{Quat, Vec3};
 use mid_parry::query::ShapeCastOptions;
@@ -88,10 +89,20 @@ impl KinematicCharacterController {
         exclude: Option<BodyHandle>,
     ) -> CharacterMoveResult {
         let up = self.config.up.normalize_or(Vec3::Y);
-        let cos_max_slope = self.config.max_slope_angle.clamp(0.0, core::f32::consts::FRAC_PI_2).cos();
+        let cos_max_slope = self
+            .config
+            .max_slope_angle
+            .clamp(0.0, core::f32::consts::FRAC_PI_2)
+            .cos();
         let skin = self.config.skin_width.max(1.0e-3);
         let capsule = Collider::capsule(self.config.radius, self.config.half_height);
         let max_slides = self.config.max_slides.max(1);
+        let cast_opts = ShapeCastOptions {
+            max_time_of_impact: 1.0,
+            target_distance: skin,
+            stop_at_penetration: false,
+            compute_impact_geometry_on_penetration: true,
+        };
 
         let mut pos = start_pos;
         let mut remaining = desired_translation;
@@ -107,19 +118,12 @@ impl KinematicCharacterController {
             }
             let rem_len = rem_sq.sqrt();
 
-            let opts = ShapeCastOptions {
-                max_time_of_impact: 1.0,
-                target_distance: 0.0,
-                stop_at_penetration: false,
-                compute_impact_geometry_on_penetration: true,
-            };
-
             let Some((_hit_body, hit)) = world.shape_cast_filtered(
                 &capsule,
                 pos,
                 Quat::IDENTITY,
                 remaining,
-                opts,
+                cast_opts,
                 exclude,
                 true,
             ) else {
@@ -132,7 +136,7 @@ impl KinematicCharacterController {
             let n = (-hit.normal1).normalize_or(up);
             let slope_dot = n.dot(up);
 
-            // Guard against already-touching separating contacts at t == 0.
+            // Guard against already-touching separating/tangential contacts at t == 0.
             if t == 0.0 && remaining.dot(n) >= 0.0 {
                 pos += remaining;
                 break;
@@ -140,10 +144,8 @@ impl KinematicCharacterController {
 
             hit_count = hit_count.saturating_add(1);
             let dist = t * rem_len;
-            let safe_dist = (dist - skin).max(0.0);
-            let safe_t = safe_dist / rem_len;
 
-            // Attempt autostep when walking into a vertical/steep obstacle while grounded.
+            // Attempt autostep when walking into a vertical/steep obstacle or stair lip.
             let horiz = remaining - up * remaining.dot(up);
             if self.config.step_height > 0.0
                 && slope_dot < cos_max_slope
@@ -151,6 +153,7 @@ impl KinematicCharacterController {
                 && horiz.length_sq() > 1.0e-6
             {
                 let on_floor = grounded
+                    || slope_dot > 0.0
                     || self
                         .probe_ground(world, pos, up, skin, cos_max_slope, &capsule, exclude)
                         .is_some();
@@ -174,7 +177,9 @@ impl KinematicCharacterController {
                 }
             }
 
-            pos += remaining * safe_t;
+            // `target_distance: skin` already stops the shape `skin` meters from the surface,
+            // so advance by the full `t` without discarding tangential motion.
+            pos += remaining * t;
             let rem_after = remaining * (1.0 - t);
 
             if slope_dot >= cos_max_slope {
@@ -207,27 +212,19 @@ impl KinematicCharacterController {
 
         // Ground snap: keep the capsule attached when walking down gentle slopes or small drops.
         if !grounded && self.config.snap_to_ground > 0.0 && desired_translation.dot(up) <= 0.01 {
-            let max_snap = self.config.snap_to_ground + skin;
-            let down = -up * max_snap;
-            let opts = ShapeCastOptions {
-                max_time_of_impact: 1.0,
-                target_distance: 0.0,
-                stop_at_penetration: false,
-                compute_impact_geometry_on_penetration: true,
-            };
+            let max_snap = self.config.snap_to_ground;
             if let Some((_h, hit)) = world.shape_cast_filtered(
                 &capsule,
                 pos,
                 Quat::IDENTITY,
-                down,
-                opts,
+                -up * max_snap,
+                cast_opts,
                 exclude,
                 true,
             ) {
                 let n = (-hit.normal1).normalize_or(up);
                 if n.dot(up) >= cos_max_slope {
-                    let snap_dist = (hit.time_of_impact * max_snap - skin).max(0.0);
-                    pos -= up * snap_dist;
+                    pos -= up * (hit.time_of_impact.clamp(0.0, 1.0) * max_snap);
                     grounded = true;
                     ground_normal = n;
                 }
@@ -254,10 +251,10 @@ impl KinematicCharacterController {
         capsule: &Collider,
         exclude: Option<BodyHandle>,
     ) -> Option<Vec3> {
-        let probe_len = self.config.snap_to_ground.max(skin * 3.0) + skin;
+        let probe_len = self.config.snap_to_ground.max(skin * 3.0);
         let opts = ShapeCastOptions {
             max_time_of_impact: 1.0,
-            target_distance: 0.0,
+            target_distance: skin,
             stop_at_penetration: false,
             compute_impact_geometry_on_penetration: true,
         };
@@ -294,7 +291,7 @@ impl KinematicCharacterController {
         let step_h = self.config.step_height;
         let opts = ShapeCastOptions {
             max_time_of_impact: 1.0,
-            target_distance: 0.0,
+            target_distance: skin,
             stop_at_penetration: false,
             compute_impact_geometry_on_penetration: true,
         };
@@ -309,17 +306,18 @@ impl KinematicCharacterController {
             exclude,
             true,
         ) {
-            (hit.time_of_impact * step_h - skin).max(0.0)
+            hit.time_of_impact.clamp(0.0, 1.0) * step_h
         } else {
             step_h
         };
-        if up_gain < skin * 2.0 {
+        if up_gain < skin {
             return None;
         }
         let up_pos = pos + up * up_gain;
 
-        // 2. Cast horizontally at the elevated height.
+        // 2. Advance horizontally at the elevated height.
         let horiz_len = horiz.length_sq().sqrt();
+        let horiz_dir = horiz * (1.0 / horiz_len);
         let fwd_dist = if let Some((_h, hit)) = world.shape_cast_filtered(
             capsule,
             up_pos,
@@ -329,18 +327,54 @@ impl KinematicCharacterController {
             exclude,
             true,
         ) {
-            (hit.time_of_impact * horiz_len - skin).max(0.0)
+            hit.time_of_impact.clamp(0.0, 1.0) * horiz_len
         } else {
             horiz_len
         };
-        if fwd_dist <= blocked_dist + 1.0e-3 {
+        if fwd_dist <= blocked_dist + 1.0e-4 {
             return None;
         }
-        let fwd_pos = up_pos + horiz * (fwd_dist / horiz_len);
+        let fwd_pos = up_pos + horiz_dir * fwd_dist;
 
-        // 3. Cast downward to land cleanly on a walkable step tread.
+        // 3. Probe further onto the step tread to confirm a walkable flat surface
+        //    (avoids rejecting the step when the capsule bottom overhangs the sharp lip).
+        let probe_len = (self.config.radius * 0.75).max(horiz_len);
+        let probe_dist = if let Some((_h, hit)) = world.shape_cast_filtered(
+            capsule,
+            up_pos,
+            Quat::IDENTITY,
+            horiz_dir * probe_len,
+            opts,
+            exclude,
+            true,
+        ) {
+            hit.time_of_impact.clamp(0.0, 1.0) * probe_len
+        } else {
+            probe_len
+        };
+        let probe_pos = up_pos + horiz_dir * probe_dist;
+
         let down_len = up_gain + skin * 2.0;
-        let (_h, down_hit) = world.shape_cast_filtered(
+        let (_h, tread_hit) = world.shape_cast_filtered(
+            capsule,
+            probe_pos,
+            Quat::IDENTITY,
+            -up * down_len,
+            opts,
+            exclude,
+            true,
+        )?;
+        let tread_n = (-tread_hit.normal1).normalize_or(up);
+        if tread_n.dot(up) < cos_max_slope {
+            return None;
+        }
+        let tread_rise = ((probe_pos - up * (tread_hit.time_of_impact.clamp(0.0, 1.0) * down_len)) - pos).dot(up);
+        if tread_rise < -skin || tread_rise > step_h + skin {
+            return None;
+        }
+
+        // 4. Land cleanly at the actual horizontal position `fwd_pos`.
+        let (_h, land_hit) = world.shape_cast_filtered(
             capsule,
             fwd_pos,
             Quat::IDENTITY,
@@ -349,16 +383,11 @@ impl KinematicCharacterController {
             exclude,
             true,
         )?;
-        let step_n = (-down_hit.normal1).normalize_or(up);
-        if step_n.dot(up) < cos_max_slope {
-            return None;
-        }
-        let drop_dist = (down_hit.time_of_impact * down_len - skin).max(0.0);
-        let land_pos = fwd_pos - up * drop_dist;
+        let land_pos = fwd_pos - up * (land_hit.time_of_impact.clamp(0.0, 1.0) * down_len);
         let rise = (land_pos - pos).dot(up);
         if rise < -skin || rise > step_h + skin {
             return None;
         }
-        Some((land_pos, step_n))
+        Some((land_pos, tread_n))
     }
 }
